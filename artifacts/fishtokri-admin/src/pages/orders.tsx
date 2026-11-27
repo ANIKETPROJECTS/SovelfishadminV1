@@ -2806,6 +2806,7 @@ export default function Orders() {
     }
     return list;
   }, [orders, payFilter, payModeFilter]);
+  const hasFtwOrdersOnPage = displayedOrders.some(isFtwOrder);
 
   const selectedBatchOrders = useMemo(() => {
     const selected = new Set(batchSelectedIds);
@@ -4199,6 +4200,7 @@ export default function Orders() {
                   {showBatchSelection && <th className="px-2 py-4 text-center">Batch</th>}
                   <th className="px-3 py-4 text-center">Customer</th>
                   <th className="px-3 py-4 text-center">Items</th>
+                  {hasFtwOrdersOnPage && <th className="px-3 py-4 text-left">Notes</th>}
                   <th className="px-3 py-4 text-center">Total</th>
                   <th className="px-3 py-4 text-center">Payment</th>
                   <th className="px-3 py-4 text-center">Sub Hub</th>
@@ -4272,6 +4274,26 @@ export default function Orders() {
                           </div>
                         )}
                       </td>
+                      {hasFtwOrdersOnPage && (
+                        <td className="px-3 py-4 align-top">
+                          {isFtwOrder(o) && typeof o.notes === "string" && o.notes.trim() ? (
+                            <p
+                              className="max-w-[240px] text-xs text-gray-700 whitespace-pre-wrap break-words"
+                              title={o.notes.trim()}
+                              style={{
+                                display: "-webkit-box",
+                                WebkitBoxOrient: "vertical",
+                                WebkitLineClamp: 3,
+                                overflow: "hidden",
+                              }}
+                            >
+                              {o.notes.trim()}
+                            </p>
+                          ) : (
+                            <span className="text-sm text-gray-400">—</span>
+                          )}
+                        </td>
+                      )}
                       <td className="px-3 py-4">
                         <span className="font-bold text-black text-sm">{formatRupees(total)}</span>
                         {(Number(o.slotCharge) > 0) && <p className="text-xs text-orange-600">+{formatRupees(Number(o.slotCharge))} delivery</p>}
