@@ -4278,7 +4278,7 @@ export default function Orders() {
                         <td className="px-3 py-4 align-top">
                           {isFtwOrder(o) && typeof o.notes === "string" && o.notes.trim() ? (
                             <p
-                              className="max-w-[240px] text-xs text-gray-700 whitespace-pre-wrap break-words"
+                              className="max-w-[240px] text-sm font-medium text-gray-700 whitespace-pre-wrap break-words"
                               title={o.notes.trim()}
                               style={{
                                 display: "-webkit-box",
