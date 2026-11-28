@@ -36,6 +36,7 @@ import {
 } from "../services/ftw-order-lifecycle.js";
 import { DIRECT_ORDER_ONLY, TIMESLOT_FEATURE_ENABLED } from "../lib/feature-flags.js";
 import { ensureCityAreasInitialized } from "../services/city-areas.mjs";
+import { deleteOrderVoiceNoteFiles } from "../services/order-voice-note-storage.mjs";
 
 const router = Router();
 router.use(requireAuth as any);
@@ -2974,6 +2975,34 @@ router.put("/:id", async (req: ScopedRequest, res) => {
       { returnDocument: "after" }
     );
     if (!result) { res.status(404).json({ error: "NotFound", message: "Order not found" }); return; }
+
+    const previousStatus = String(prev.status ?? "").trim().toLowerCase();
+    const completedStatus = String((result as any).status ?? "").trim().toLowerCase();
+    const entersCompletedState =
+      ["delivered", "takeaway"].includes(completedStatus) &&
+      !["delivered", "takeaway"].includes(previousStatus);
+    const voiceNoteId = String((prev as any).voiceNoteId ?? "").trim();
+    if (entersCompletedState && voiceNoteId) {
+      try {
+        await deleteOrderVoiceNoteFiles(voiceNoteId);
+        const cleanupRef = await conn.db!.collection(COLLECTION).updateOne(
+          { _id: oid, voiceNoteId },
+          { $unset: { voiceNoteId: "" } },
+        );
+        if (cleanupRef.modifiedCount > 0) delete (result as any).voiceNoteId;
+        req.log.info(
+          { orderId: String((result as any).orderId ?? ""), voiceNoteId },
+          "Deleted voice note files after order completion",
+        );
+      } catch (cleanupError) {
+        // Completion must succeed even if storage is temporarily unavailable.
+        // Keep voiceNoteId on the order so cleanup can be retried later.
+        req.log.error(
+          { err: cleanupError, orderId: String((result as any).orderId ?? ""), voiceNoteId },
+          "Could not delete voice note files after order completion",
+        );
+      }
+    }
 
     // Sync inventory if status transitioned between active/cancelled.
     try {
