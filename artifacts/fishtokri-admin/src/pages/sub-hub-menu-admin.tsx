@@ -7,7 +7,7 @@ import { SortableContext, useSortable, verticalListSortingStrategy, arrayMove } 
 import { CSS } from "@dnd-kit/utilities";
 import {
   ArrowLeft, Plus, Edit2, Trash2, Search, X, Package, Tag, Ticket,
-  Database, AlertCircle, Check, CheckCircle, XCircle, Image, Video,
+  Database, AlertCircle, Check, CheckCircle, XCircle, Image, Video, Headphones,
   LayoutList, ShoppingBag, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, GripVertical,
   LayoutGrid, List, SlidersHorizontal, ArrowUpDown, Clock,
   Download, Upload, FilePen, CalendarDays, Copy,
@@ -38,6 +38,7 @@ import { PaginationBar } from "@/components/pagination-bar";
 import { usePaginated } from "@/hooks/use-paginated";
 import { ImageUpload } from "@/components/image-upload";
 import { BannerVideosTab } from "@/components/BannerVideosTab";
+import { AudioRecordingsTab } from "@/components/AudioRecordingsTab";
 import { ProductVariantsManager, type ProductVariantsManagerHandle } from "@/components/product-variants-manager";
 import { formatVariantLabelWithUnit, normalizeProductUnit } from "@/lib/product-units";
 import {
@@ -165,7 +166,7 @@ async function apiFetch(path: string, options?: RequestInit) {
   return res.json();
 }
 
-type Tab = "products" | "categories" | "combos" | "coupons" | "carousels" | "sections" | "timeslots" | "cityAreas";
+type Tab = "products" | "categories" | "combos" | "coupons" | "carousels" | "audioRecordings" | "sections" | "timeslots" | "cityAreas";
 type Layout = "list" | "grid";
 
 type BatchForm = {
@@ -212,6 +213,7 @@ const TABS = ([
   { key: "combos", label: "Combos", icon: ShoppingBag },
   { key: "coupons", label: "Coupons", icon: Ticket },
   { key: "carousels", label: "Banner Videos", icon: Video },
+  { key: "audioRecordings", label: "Audio recordings", icon: Headphones },
   { key: "sections", label: "Sections", icon: LayoutList },
   { key: "timeslots", label: "Time Slots", icon: Clock },
   { key: "cityAreas", label: "Area/City", icon: Database },
@@ -606,6 +608,7 @@ export default function SubHubMenuAdmin() {
     { label: "Combos", value: stats?.combos ?? 0, img: iconMenuCombos },
     { label: "Coupons", value: stats?.coupons ?? 0, img: iconMenuCoupons },
     { label: "Banner Videos", value: stats?.bannerVideos ?? 0, img: iconMenuBanners },
+    { label: "Audio recordings", value: stats?.audioRecordings ?? 0, icon: Headphones },
     { label: "Sections", value: stats?.sections ?? 0, img: iconMenuSections },
     ...(TIMESLOT_FEATURE_ENABLED ? [{ label: "Time Slots", value: stats?.timeslots ?? 0, img: iconMenuTimeslots }] : []),
     { label: "Area/City", value: cityAreasCount, img: iconPin },
@@ -661,17 +664,17 @@ export default function SubHubMenuAdmin() {
         </div>
       )}
 
-      <div className={`grid grid-cols-4 ${TIMESLOT_FEATURE_ENABLED ? "md:grid-cols-8" : "md:grid-cols-7"} gap-3`}>
+      <div className={`grid grid-cols-4 ${TIMESLOT_FEATURE_ENABLED ? "md:grid-cols-8 xl:grid-cols-9" : "md:grid-cols-7 xl:grid-cols-8"} gap-3`}>
         {loadingStats
-          ? Array.from({ length: TIMESLOT_FEATURE_ENABLED ? 8 : 7 }, (_, i) => i + 1).map((i) => <Skeleton key={i} className="h-24 rounded-xl" />)
-          : statCards.map(({ label, value, img }) => (
+          ? Array.from({ length: statCards.length }, (_, i) => i + 1).map((i) => <Skeleton key={i} className="h-24 rounded-xl" />)
+          : statCards.map(({ label, value, img, icon: Icon }) => (
             <button
               key={label}
               onClick={() => setTab(TABS.find((t) => t.label === label)?.key ?? tab)}
               className={`bg-white rounded-xl border shadow-sm px-3 py-3 flex flex-col gap-2 text-left transition-all hover:shadow-md ${tab === TABS.find((t) => t.label === label)?.key ? "border-[#1A56DB] ring-1 ring-[#1A56DB]/20" : "border-gray-100"}`}
               style={{ fontFamily: "Poppins, sans-serif" }}
             >
-              <img src={img} alt={label} className="w-9 h-9 object-contain" />
+              {img ? <img src={img} alt={label} className="w-9 h-9 object-contain" /> : Icon ? <span className="flex h-9 w-9 items-center justify-center text-[#1A56DB]"><Icon className="h-7 w-7" /></span> : null}
               <p className="text-2xl font-bold text-black leading-none">{value}</p>
               <p className="text-sm font-semibold text-black">{label}</p>
             </button>
@@ -685,6 +688,7 @@ export default function SubHubMenuAdmin() {
           {!statsError && tab === "combos" && <CombosTab subHubId={subHubId} onSetExcel={setExcelBar} />}
           {!statsError && tab === "coupons" && <CouponsTab subHubId={subHubId} onSetExcel={setExcelBar} />}
           {!statsError && tab === "carousels" && <BannerVideosTab subHubId={subHubId} />}
+          {!statsError && tab === "audioRecordings" && <AudioRecordingsTab subHubId={subHubId} />}
           {!statsError && tab === "sections" && <SectionsTab subHubId={subHubId} onSetExcel={setExcelBar} />}
           {TIMESLOT_FEATURE_ENABLED && !statsError && tab === "timeslots" && <TimeSlotsTab subHubId={subHubId} onSetExcel={setExcelBar} />}
           {tab === "cityAreas" && <CityAreasTab subHubId={subHubId} onCountChange={setCityAreasCount} />}

@@ -7,7 +7,10 @@ import { loadScope, type ScopedRequest } from "../middlewares/scope.js";
 import { TIMESLOT_FEATURE_ENABLED } from "../lib/feature-flags.js";
 import { ensureCityAreasInitialized } from "../services/city-areas.mjs";
 import { countVideoFiles, BANNER_VIDEO_DIRECTORY_SETTING_ID } from "../services/banner-video-storage.mjs";
+import { countOrderVoiceNoteAudioFiles } from "../services/order-voice-note-storage.mjs";
+import { getConfiguredAudioRecordingsDirectory } from "../services/sub-hub-audio-recordings.js";
 import bannerVideosRouter from "./sub-hub-banner-videos.js";
+import audioRecordingsRouter from "./sub-hub-audio-recordings.js";
 import {
   formatBulkPortionRangeLabel,
   formatBulkPortionWeightLabel,
@@ -18,6 +21,7 @@ const router: IRouter = Router({ mergeParams: true });
 router.use(requireAuth as any);
 router.use(loadScope as any);
 router.use("/banner-videos", bannerVideosRouter);
+router.use("/audio-recordings", audioRecordingsRouter);
 
 // Keep legacy timeslot handlers in place, but make the API unavailable until
 // scheduling is explicitly re-enabled in the feature flags.
@@ -182,7 +186,16 @@ router.get("/stats", async (req, res) => {
     } catch (err) {
       req.log.warn({ err }, "Could not count banner videos for sub hub stats");
     }
-    res.json({ stats: { products, categories, combos, coupons, carousels, bannerVideos, cityAreas, sections, timeslots, dbName: ctx.sub.dbName } });
+    let audioRecordings = 0;
+    try {
+      const audioDirectory = await getConfiguredAudioRecordingsDirectory(db);
+      if (audioDirectory) {
+        audioRecordings = await countOrderVoiceNoteAudioFiles(audioDirectory);
+      }
+    } catch (err) {
+      req.log.warn({ err }, "Could not count audio recordings for sub hub stats");
+    }
+    res.json({ stats: { products, categories, combos, coupons, carousels, bannerVideos, audioRecordings, cityAreas, sections, timeslots, dbName: ctx.sub.dbName } });
   } catch (err) {
     req.log.error({ err }, "Failed to get sub hub menu stats");
     res.status(500).json({ error: "InternalError", message: "Failed to get stats" });

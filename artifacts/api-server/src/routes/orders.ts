@@ -37,6 +37,7 @@ import {
 import { DIRECT_ORDER_ONLY, TIMESLOT_FEATURE_ENABLED } from "../lib/feature-flags.js";
 import { ensureCityAreasInitialized } from "../services/city-areas.mjs";
 import { deleteOrderVoiceNoteFiles } from "../services/order-voice-note-storage.mjs";
+import { getOrderVoiceNotesDirectoryForSubHub } from "../services/sub-hub-audio-recordings.js";
 
 const router = Router();
 router.use(requireAuth as any);
@@ -2984,7 +2985,8 @@ router.put("/:id", async (req: ScopedRequest, res) => {
     const voiceNoteId = String((prev as any).voiceNoteId ?? "").trim();
     if (entersCompletedState && voiceNoteId) {
       try {
-        await deleteOrderVoiceNoteFiles(voiceNoteId);
+        const voiceNotesDirectory = await getOrderVoiceNotesDirectoryForSubHub((prev as any).subHubId);
+        await deleteOrderVoiceNoteFiles(voiceNoteId, voiceNotesDirectory);
         const cleanupRef = await conn.db!.collection(COLLECTION).updateOne(
           { _id: oid, voiceNoteId },
           { $unset: { voiceNoteId: "" } },

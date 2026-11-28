@@ -4,11 +4,11 @@ import { getSubHubDbConnection } from "../db/sub-hub-connections.js";
 import { requireAuth } from "../middlewares/auth.js";
 import { loadScope, type ScopedRequest } from "../middlewares/scope.js";
 import {
-  getOrderVoiceNotesDirectory,
   listOrderVoiceNoteFiles,
   ORDER_VOICE_NOTE_AUDIO_EXTENSIONS,
   ORDER_VOICE_NOTE_ID_PATTERN,
 } from "../services/order-voice-note-storage.mjs";
+import { getOrderVoiceNotesDirectoryForSubHub } from "../services/sub-hub-audio-recordings.js";
 
 const router = Router();
 router.use(requireAuth as any);
@@ -52,7 +52,7 @@ router.get("/:voiceNoteId", async (req: ScopedRequest, res) => {
       return;
     }
 
-    const voiceNotesDir = getOrderVoiceNotesDirectory();
+    const voiceNotesDir = await getOrderVoiceNotesDirectoryForSubHub(order.subHubId);
     const files = await listOrderVoiceNoteFiles(voiceNoteId, voiceNotesDir).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return [];
       throw error;
