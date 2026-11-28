@@ -7,6 +7,7 @@ import {
   countOrderVoiceNoteAudioFiles,
   deleteOrderVoiceNoteFiles,
   ensureOrderVoiceNotesDirectory,
+  listOrderVoiceNoteAudioRecordings,
   listOrderVoiceNoteFiles,
   normalizeOrderVoiceNotesDirectory,
 } from "../src/services/order-voice-note-storage.mjs";
@@ -70,5 +71,11 @@ test("audio directory can be created and reports supported UUID recordings only"
     fs.writeFile(path.join(directory, "notes.txt"), "ignored"),
   ]);
 
+  const recordings = await listOrderVoiceNoteAudioRecordings(directory);
   assert.equal(await countOrderVoiceNoteAudioFiles(directory), 2);
+  assert.deepEqual(
+    new Set(recordings.map((recording) => recording.voiceNoteId)),
+    new Set([voiceNoteId, otherVoiceNoteId]),
+  );
+  assert.ok(recordings.every((recording) => recording.size === 5 && recording.modifiedAt));
 });

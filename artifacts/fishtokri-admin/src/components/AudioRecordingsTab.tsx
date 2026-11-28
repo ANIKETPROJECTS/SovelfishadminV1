@@ -1,10 +1,126 @@
 import { useCallback, useEffect, useState } from "react";
-import { FolderCog, HardDrive, Headphones, RefreshCw } from "lucide-react";
+import { Download, FileAudio, FolderCog, HardDrive, Headphones, Play, RefreshCw } from "lucide-react";
 import { apiFetch, getCurrentAdminScope } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
+
+type AudioRecording = {
+  voiceNoteId: string;
+  filename: string;
+  size: number;
+  modifiedAt: string;
+  order: null | {
+    orderId: string;
+    customerName: string;
+    phone: string;
+    status: string;
+    createdAt: string | null;
+    deliveryDate: string | null;
+  };
+};
+
+function getBase() {
+  return import.meta.env.BASE_URL?.replace(/\/$/, "") || "";
+}
+
+function formatBytes(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatDate(value: string | null | undefined) {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString();
+}
+
+function AudioRecordingPlayer({ recording }: { recording: AudioRecording }) {
+  const [loading, setLoading] = useState(false);
+  const [audioUrl, setAudioUrl] = useState("");
+  const [audioExtension, setAudioExtension] = useState("");
+  const [error, setError] = useState("");
+
+  useEffect(() => () => {
+    if (audioUrl) URL.revokeObjectURL(audioUrl);
+  }, [audioUrl]);
+
+  const handlePlay = async () => {
+    if (!recording.order || loading) return;
+    if (audioUrl) {
+      const audio = document.getElementById(`audio-${recording.voiceNoteId}`) as HTMLAudioElement | null;
+      await audio?.play().catch(() => undefined);
+      return;
+    }
+
+    setLoading(true);
+    setError("");
+    try {
+      const response = await fetch(`${getBase()}/api/order-voice-notes/${encodeURIComponent(recording.voiceNoteId)}`, {
+        headers: { Authorization: `Bearer ${localStorage.getItem("fishtokri_token") || ""}` },
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.message || "Could not load this recording.");
+      }
+      const blob = await response.blob();
+      if (!blob.size) throw new Error("This recording is empty.");
+      const objectUrl = URL.createObjectURL(blob);
+      setAudioExtension(response.headers.get("X-Voice-Note-Extension") || "");
+      setAudioUrl(objectUrl);
+      window.setTimeout(() => {
+        const audio = document.getElementById(`audio-${recording.voiceNoteId}`) as HTMLAudioElement | null;
+        if (audio) {
+          audio.src = objectUrl;
+          void audio.play().catch(() => undefined);
+        }
+      }, 0);
+    } catch (loadError) {
+      setError(loadError instanceof Error ? loadError.message : "Could not load this recording.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="flex min-w-[150px] flex-col items-start gap-1.5">
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        onClick={() => void handlePlay()}
+        disabled={!recording.order || loading}
+        className="h-8 gap-1.5 px-2 text-xs"
+        title={recording.order ? "Play recording" : "This recording is not linked to an order"}
+      >
+        {loading ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+        {loading ? "Loading…" : audioUrl ? "Play again" : "Play recording"}
+      </Button>
+      <audio
+        id={`audio-${recording.voiceNoteId}`}
+        className={audioUrl ? "h-8 max-w-[260px]" : "hidden"}
+        controls={Boolean(audioUrl)}
+        preload="none"
+        src={audioUrl || undefined}
+      >
+        Your browser does not support audio playback.
+      </audio>
+      {audioUrl && (
+        <a
+          href={audioUrl}
+          download={`${recording.order?.orderId.replace(/[^a-z0-9_-]/gi, "") || "order"}-voice-note${audioExtension}`}
+          className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:underline"
+        >
+          <Download className="h-3.5 w-3.5" />
+          Download
+        </a>
+      )}
+      {error && <span role="alert" className="max-w-56 text-xs text-red-600">{error}</span>}
+    </div>
+  );
+}
 
 export function AudioRecordingsTab({ subHubId }: { subHubId: string }) {
   const { toast } = useToast();
@@ -13,6 +129,7 @@ export function AudioRecordingsTab({ subHubId }: { subHubId: string }) {
   const [directory, setDirectory] = useState("");
   const [directoryDraft, setDirectoryDraft] = useState("");
   const [total, setTotal] = useState(0);
+  const [recordings, setRecordings] = useState<AudioRecording[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -24,6 +141,7 @@ export function AudioRecordingsTab({ subHubId }: { subHubId: string }) {
       setDirectory(result.directory || "");
       setDirectoryDraft(result.directory || "");
       setTotal(Number(result.total) || 0);
+      setRecordings(Array.isArray(result.recordings) ? result.recordings : []);
       setLoadError("");
     } catch (error: any) {
       setLoadError(error.message || "Could not load the audio-recordings directory.");
@@ -44,6 +162,7 @@ export function AudioRecordingsTab({ subHubId }: { subHubId: string }) {
       setDirectory(result.directory || "");
       setDirectoryDraft(result.directory || "");
       setTotal(Number(result.total) || 0);
+      setRecordings(Array.isArray(result.recordings) ? result.recordings : []);
       setLoadError("");
       toast({
         title: result.directory ? "Audio recordings directory saved" : "Audio recordings directory cleared",
@@ -144,9 +263,55 @@ export function AudioRecordingsTab({ subHubId }: { subHubId: string }) {
           <p className="mt-1 break-all text-xs text-gray-400">Check that the saved path contains files named with their order voice-note UUID.</p>
         </div>
       ) : (
-        <div className="rounded-xl border border-emerald-100 bg-emerald-50 px-4 py-4 text-sm text-emerald-800">
-          This directory contains {total} audio recording file{total === 1 ? "" : "s"} available to matching orders.
-        </div>
+        <section className="overflow-hidden rounded-xl border border-gray-200">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 bg-slate-50 px-4 py-3">
+            <div>
+              <h3 className="text-sm font-semibold text-[#162B4D]">Available recordings</h3>
+              <p className="mt-0.5 text-xs text-gray-500">{total} audio file{total === 1 ? "" : "s"} in this folder</p>
+            </div>
+          </div>
+          <div className="hidden grid-cols-[minmax(170px,1fr)_minmax(200px,1.3fr)_120px_minmax(210px,260px)] gap-3 bg-white px-4 py-2 text-[10px] font-semibold uppercase tracking-wide text-gray-500 md:grid">
+            <span>Recording</span><span>Order</span><span>Status</span><span>Playback</span>
+          </div>
+          <div className="divide-y divide-gray-100">
+            {recordings.map((recording) => (
+              <div
+                key={recording.filename}
+                className="flex flex-col gap-3 px-4 py-3 md:grid md:grid-cols-[minmax(170px,1fr)_minmax(200px,1.3fr)_120px_minmax(210px,260px)] md:items-center md:gap-3"
+              >
+                <div className="flex min-w-0 items-center gap-3">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-700">
+                    <FileAudio className="h-5 w-5" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="break-all text-sm font-medium text-gray-800">{recording.filename}</p>
+                    <p className="mt-0.5 text-xs text-gray-500">{formatBytes(recording.size)} · {formatDate(recording.modifiedAt)}</p>
+                  </div>
+                </div>
+                <div className="min-w-0">
+                  {recording.order ? (
+                    <>
+                      <p className="break-all text-sm font-semibold text-[#162B4D]">{recording.order.orderId}</p>
+                      <p className="truncate text-xs text-gray-600">{recording.order.customerName || "Customer not recorded"}</p>
+                      {recording.order.phone && <p className="text-xs text-gray-500">{recording.order.phone}</p>}
+                      <p className="text-xs text-gray-500">Placed: {formatDate(recording.order.createdAt)}</p>
+                      {recording.order.deliveryDate && <p className="text-xs text-gray-500">Delivery: {recording.order.deliveryDate}</p>}
+                    </>
+                  ) : (
+                    <>
+                      <p className="text-sm font-medium text-amber-700">No linked order</p>
+                      <p className="break-all text-xs text-gray-500">Voice-note ID: {recording.voiceNoteId}</p>
+                    </>
+                  )}
+                </div>
+                <span className={`w-fit rounded-full px-2.5 py-1 text-xs font-medium capitalize ${recording.order ? "bg-blue-50 text-blue-700" : "bg-amber-50 text-amber-700"}`}>
+                  {recording.order?.status.replaceAll("_", " ") || "Unlinked"}
+                </span>
+                <AudioRecordingPlayer recording={recording} />
+              </div>
+            ))}
+          </div>
+        </section>
       )}
     </div>
   );

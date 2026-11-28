@@ -5,5 +5,11 @@ export function getOrderVoiceNotesDirectory(): string;
 export function normalizeOrderVoiceNotesDirectory(rawDirectory: unknown): string;
 export function ensureOrderVoiceNotesDirectory(rawDirectory: unknown): Promise<string>;
 export function listOrderVoiceNoteFiles(voiceNoteId: unknown, directory?: string): Promise<string[]>;
+export function listOrderVoiceNoteAudioRecordings(directory: string): Promise<Array<{
+  voiceNoteId: string;
+  filename: string;
+  size: number;
+  modifiedAt: string;
+}>>;
 export function countOrderVoiceNoteAudioFiles(directory: string): Promise<number>;
 export function deleteOrderVoiceNoteFiles(voiceNoteId: unknown, directory?: string): Promise<string[]>;

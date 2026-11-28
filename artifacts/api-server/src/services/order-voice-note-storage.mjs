@@ -73,10 +73,10 @@ export async function listOrderVoiceNoteFiles(voiceNoteId, directory = getOrderV
     .map((entry) => entry.name);
 }
 
-export async function countOrderVoiceNoteAudioFiles(directory) {
+export async function listOrderVoiceNoteAudioRecordings(directory) {
   const normalizedDirectory = normalizeOrderVoiceNotesDirectory(directory);
   const entries = await fs.readdir(normalizedDirectory, { withFileTypes: true });
-  let count = 0;
+  const recordings = [];
 
   for (const entry of entries) {
     if (!entry.isFile()) continue;
@@ -84,10 +84,20 @@ export async function countOrderVoiceNoteAudioFiles(directory) {
     const id = path.basename(entry.name, extension);
     if (!ORDER_VOICE_NOTE_AUDIO_EXTENSIONS.has(extension) || !ORDER_VOICE_NOTE_ID_PATTERN.test(id)) continue;
     const stat = await fs.lstat(path.join(normalizedDirectory, entry.name));
-    if (stat.isFile() && !stat.isSymbolicLink()) count += 1;
+    if (!stat.isFile() || stat.isSymbolicLink()) continue;
+    recordings.push({
+      voiceNoteId: id,
+      filename: entry.name,
+      size: stat.size,
+      modifiedAt: stat.mtime.toISOString(),
+    });
   }
 
-  return count;
+  return recordings.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt));
+}
+
+export async function countOrderVoiceNoteAudioFiles(directory) {
+  return (await listOrderVoiceNoteAudioRecordings(directory)).length;
 }
 
 export async function deleteOrderVoiceNoteFiles(voiceNoteId, directory = getOrderVoiceNotesDirectory()) {
