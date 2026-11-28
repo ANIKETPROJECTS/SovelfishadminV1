@@ -23,6 +23,7 @@ import fishCalculatorRouter from "./fish-calculator";
 import liveChatRouter from "./live-chat";
 import razorpayPaymentsRouter from "./razorpay-payments";
 import locationSearchRouter from "./location-search";
+import orderVoiceNotesRouter from "./order-voice-notes";
 
 const router: IRouter = Router();
 
@@ -50,5 +51,6 @@ router.use("/fish-calculator", fishCalculatorRouter);
 router.use("/live-chat", liveChatRouter);
 router.use(razorpayPaymentsRouter);
 router.use("/location-search", locationSearchRouter);
+router.use("/order-voice-notes", orderVoiceNotesRouter);
 
 export default router;

@@ -7,6 +7,7 @@ import {
   ShoppingBag, Building2, AlertCircle, ChevronDown, Check,
   Pencil, Trash2, Plus, Store, Home, Trash, Mail, Calendar, Tag, Ticket, Zap, RotateCcw,
   Wallet, CreditCard, Banknote, Smartphone, Landmark, FileText, Printer, MoreVertical,
+  Download, Loader2, Mic,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { InvoiceModal } from "@/components/InvoiceModal";
@@ -132,6 +133,88 @@ async function apiFetch(path: string, opts: RequestInit = {}) {
     throw new Error(err.message ?? "Request failed");
   }
   return res.json();
+}
+
+function OrderVoiceNotePlayer({ voiceNoteId, orderId }: { voiceNoteId: unknown; orderId: string }) {
+  const id = typeof voiceNoteId === "string" ? voiceNoteId.trim() : "";
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const [audioUrl, setAudioUrl] = useState("");
+  const [audioExtension, setAudioExtension] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => () => {
+    if (audioUrl) URL.revokeObjectURL(audioUrl);
+  }, [audioUrl]);
+
+  if (!id) return null;
+
+  const loadAudio = async () => {
+    if (loading) return;
+    setLoading(true);
+    setError("");
+    try {
+      const response = await fetch(`${getBase()}/api/order-voice-notes/${encodeURIComponent(id)}`, {
+        headers: { Authorization: `Bearer ${getToken()}` },
+      });
+      if (!response.ok) {
+        const result = await response.json().catch(() => ({}));
+        throw new Error(result.message || "Could not load this voice note.");
+      }
+      const blob = await response.blob();
+      if (!blob.size) throw new Error("This voice recording is empty.");
+      const nextAudioUrl = URL.createObjectURL(blob);
+      setAudioExtension(response.headers.get("X-Voice-Note-Extension") || "");
+      setAudioUrl(nextAudioUrl);
+      if (audioRef.current) {
+        audioRef.current.src = nextAudioUrl;
+        await audioRef.current.play().catch(() => undefined);
+      }
+    } catch (loadError) {
+      setError(loadError instanceof Error ? loadError.message : "Could not load this voice note.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="mt-2 flex flex-col items-start gap-1.5">
+      <audio
+        ref={audioRef}
+        className={audioUrl ? "h-8 max-w-[260px]" : "hidden"}
+        controls={Boolean(audioUrl)}
+        preload="none"
+        src={audioUrl || undefined}
+      >
+        Your browser does not support audio playback.
+      </audio>
+      {audioUrl ? (
+        <>
+          <a
+            href={audioUrl}
+            download={`${orderId.replace(/[^a-z0-9_-]/gi, "") || "order"}-voice-note${audioExtension}`}
+            className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:underline"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Download voice note
+          </a>
+        </>
+      ) : (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={loadAudio}
+          disabled={loading}
+          className="h-8 gap-1.5 px-2 text-xs"
+        >
+          {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Mic className="h-3.5 w-3.5" />}
+          {loading ? "Loading voice note…" : "Play voice note"}
+        </Button>
+      )}
+      {error && <span className="max-w-[260px] text-xs text-red-600">{error}</span>}
+    </div>
+  );
 }
 
 // ─── STATUS CONFIG ─────────────────────────────────────────────────────────────
@@ -4276,19 +4359,28 @@ export default function Orders() {
                       </td>
                       {hasFtwOrdersOnPage && (
                         <td className="px-3 py-4 align-top">
-                          {isFtwOrder(o) && typeof o.notes === "string" && o.notes.trim() ? (
-                            <p
-                              className="max-w-[240px] text-sm font-medium text-gray-700 whitespace-pre-wrap break-words"
-                              title={o.notes.trim()}
-                              style={{
-                                display: "-webkit-box",
-                                WebkitBoxOrient: "vertical",
-                                WebkitLineClamp: 3,
-                                overflow: "hidden",
-                              }}
-                            >
-                              {o.notes.trim()}
-                            </p>
+                          {isFtwOrder(o) ? (
+                            <>
+                              {typeof o.notes === "string" && o.notes.trim() ? (
+                                <p
+                                  className="max-w-[240px] text-sm font-medium text-gray-700 whitespace-pre-wrap break-words"
+                                  title={o.notes.trim()}
+                                  style={{
+                                    display: "-webkit-box",
+                                    WebkitBoxOrient: "vertical",
+                                    WebkitLineClamp: 3,
+                                    overflow: "hidden",
+                                  }}
+                                >
+                                  {o.notes.trim()}
+                                </p>
+                              ) : (
+                                <span className="text-sm text-gray-400">{o.voiceNoteId ? "Voice note attached" : "—"}</span>
+                              )}
+                              {o.voiceNoteId && (
+                                <OrderVoiceNotePlayer voiceNoteId={o.voiceNoteId} orderId={String(o.orderId ?? "")} />
+                              )}
+                            </>
                           ) : (
                             <span className="text-sm text-gray-400">—</span>
                           )}
@@ -6879,10 +6971,18 @@ export default function Orders() {
                         <p className="font-bold text-black">{selectedOrder.subHubName}</p>
                       </div>
                     )}
-                    {selectedOrder.notes && (
+                    {(selectedOrder.notes || selectedOrder.voiceNoteId) && (
                       <div className="col-span-2 pt-3 border-t border-gray-100">
                         <p className="text-xs font-bold tracking-wider text-black mb-1">CUSTOMER NOTES</p>
-                        <p className="text-sm font-medium text-black italic">"{selectedOrder.notes}"</p>
+                        {selectedOrder.notes && (
+                          <p className="text-sm font-medium text-black italic">"{selectedOrder.notes}"</p>
+                        )}
+                        {selectedOrder.voiceNoteId && (
+                          <OrderVoiceNotePlayer
+                            voiceNoteId={selectedOrder.voiceNoteId}
+                            orderId={String(selectedOrder.orderId ?? "")}
+                          />
+                        )}
                       </div>
                     )}
                   </div>
