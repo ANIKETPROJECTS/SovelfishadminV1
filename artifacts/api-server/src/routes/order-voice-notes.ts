@@ -51,7 +51,10 @@ router.get("/:voiceNoteId", async (req: ScopedRequest, res) => {
       return;
     }
 
-    const voiceNotesDir = path.resolve(process.cwd(), "uploads", "order-voice-notes");
+    const voiceNotesDir = path.resolve(
+      process.env.ORDER_VOICE_NOTES_DIR?.trim()
+        || path.join(process.cwd(), "uploads", "order-voice-notes"),
+    );
     const matchingFile = (await fs.promises.readdir(voiceNotesDir).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return [];
       throw error;

@@ -13,6 +13,7 @@ module.exports = {
         NODE_ENV: "production",
         PORT: 3024,
         BASE_URL: "http://187.127.169.225:3024",
+        ORDER_VOICE_NOTES_DIR: "/var/www/SovelfishfrontendV1/uploads/order-voice-notes",
         MONGODB_URI: process.env.MONGODB_URI,
         SESSION_SECRET: process.env.SESSION_SECRET,
         WABA_API_KEY: process.env.WABA_API_KEY,
