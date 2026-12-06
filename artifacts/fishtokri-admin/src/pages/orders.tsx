@@ -2297,11 +2297,19 @@ export default function Orders() {
     const name = newCustomer.name.trim();
     const phone = newCustomer.phone.replace(/\D/g, "").slice(0, 10);
     if (!name) {
-      toast({ title: "Customer name required", variant: "destructive" });
+      toast({
+        title: "Name required to save customer",
+        description: "Customer details are optional for takeaway. Skip the customer to place a walk-in order.",
+        variant: "destructive",
+      });
       return;
     }
     if (!/^\d{10}$/.test(phone)) {
-      toast({ title: "Invalid phone", description: "Enter a valid 10-digit phone number.", variant: "destructive" });
+      toast({
+        title: "Phone required to save customer",
+        description: "Enter a valid 10-digit phone, or skip the customer to place a walk-in order.",
+        variant: "destructive",
+      });
       return;
     }
 
@@ -5520,16 +5528,19 @@ export default function Orders() {
                     <p className="text-xs font-semibold text-[#1A56DB] flex items-center gap-1.5">
                       <UserPlus className="w-3.5 h-3.5" /> New customer
                     </p>
+                    <p className="text-[11px] text-gray-400">
+                      Customer details are optional for this order. Enter a name and phone only if you want to save a customer profile.
+                    </p>
                     <Input
                       value={newCustomer.name}
                       onChange={(e) => setNewCustomer((customer) => ({ ...customer, name: e.target.value }))}
-                      placeholder="Full name *"
+                      placeholder="Full name (for customer profile)"
                       className="h-8 text-sm border-0 border-b border-gray-300 rounded-none bg-transparent shadow-none focus-visible:ring-0 focus-visible:ring-offset-0 px-0"
                     />
                     <Input
                       value={newCustomer.phone}
                       onChange={(e) => setNewCustomer((customer) => ({ ...customer, phone: e.target.value.replace(/\D/g, "").slice(0, 10) }))}
-                      placeholder="10-digit phone *"
+                      placeholder="10-digit phone (for customer profile)"
                       className="h-8 text-sm border-0 border-b border-gray-300 rounded-none bg-transparent shadow-none focus-visible:ring-0 focus-visible:ring-offset-0 px-0"
                       inputMode="numeric"
                       maxLength={10}
@@ -5561,12 +5572,13 @@ export default function Orders() {
                         type="button"
                         onClick={() => {
                           setCustomerMode("existing");
+                          setCustomerSearch("");
                           setNewCustomer({ name: "", phone: "", email: "", dateOfBirth: "" });
                         }}
                         disabled={savingTakeawayCustomer}
                         className="h-8 rounded-lg border border-gray-200 px-3 text-xs font-semibold text-gray-500 hover:bg-gray-50 disabled:opacity-50"
                       >
-                        Cancel
+                        Skip customer
                       </button>
                     </div>
                   </div>
@@ -5615,7 +5627,6 @@ export default function Orders() {
                             setCustomerMode("new");
                             setChosenCustomer(null);
                             setCustomerSearch("");
-                            setAllCustomers([]);
                             setNewCustomer({ name: "", phone: "", email: "", dateOfBirth: "" });
                           }}
                           className="mt-2 flex items-center gap-1.5 rounded-md border border-[#1A56DB]/20 px-2.5 py-1.5 text-xs font-semibold text-[#1A56DB] hover:bg-blue-50"
