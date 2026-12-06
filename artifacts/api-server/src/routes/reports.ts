@@ -167,6 +167,7 @@ router.get("/day-end/orders", async (req: ScopedRequest, res) => {
         couponCode: o.couponCode || "",
         slotCharge: Number(o.slotCharge) || 0,
         deliveryCharge: Number(o.deliveryCharge) || 0,
+        areaDeliveryCharge: Number(o.areaDeliveryCharge) || 0,
         paidAmount: Number(o.paidAmount) ?? null,
         dueAmount: Number(o.dueAmount) ?? null,
         walletUsed: Number(o.walletUsed) || 0,

@@ -702,8 +702,9 @@ function effectiveOrderTotal(o: any): number {
   const discount = Number(o?.discount) || 0;
   const slot = Number(o?.slotCharge) || 0;
   const delivery = Number(o?.deliveryCharge) || 0;
+  const areaDelivery = Number(o?.areaDeliveryCharge) || 0;
   const instant = Number(o?.instantDeliveryCharge) || 0;
-  return Math.max(0, subtotal - discount + slot + delivery + instant);
+  return Math.max(0, subtotal - discount + slot + delivery + areaDelivery + instant);
 }
 
 function formatOrderId(o: any, dailySeq?: number): string {
@@ -2167,11 +2168,11 @@ export default function Orders() {
   const itemsSubtotal = useMemo(() => {
     const customSum = orderItems.reduce((s, it) => s + (Number(it.price) || 0) * (Number(it.quantity) || 0), 0);
     const productSum = selectedProducts.reduce(
-      (s, p) => s + ((Number(p.price) || 0) + selectedAreaCharge) * (Number(p.quantity) || 0),
+      (s, p) => s + (Number(p.price) || 0) * (Number(p.quantity) || 0),
       0,
     );
     return customSum + productSum;
-  }, [orderItems, selectedProducts, selectedAreaCharge]);
+  }, [orderItems, selectedProducts]);
 
   const totalItemCount = useMemo(() => {
     const cust = orderItems.filter((it) => it.name.trim() && Number(it.quantity) > 0).length;
@@ -2255,8 +2256,8 @@ export default function Orders() {
   }, [extraDiscount, extraDiscountType, itemsSubtotal, couponDiscount]);
 
   const newOrderTotal = useMemo(
-    () => Math.max(0, itemsSubtotal - couponDiscount - extraDiscountAmount + slotExtraCharge + effectiveDeliveryCharge),
-    [itemsSubtotal, couponDiscount, extraDiscountAmount, slotExtraCharge, effectiveDeliveryCharge]
+    () => Math.max(0, itemsSubtotal - couponDiscount - extraDiscountAmount + slotExtraCharge + effectiveDeliveryCharge + selectedAreaCharge),
+    [itemsSubtotal, couponDiscount, extraDiscountAmount, slotExtraCharge, effectiveDeliveryCharge, selectedAreaCharge]
   );
 
   const paidTotal = useMemo(
@@ -2465,9 +2466,7 @@ export default function Orders() {
         productId: p.productId,
         name: p.name,
         basePrice: Number(p.price) || 0,
-        price: (Number(p.price) || 0) + selectedAreaCharge,
-        cityAreaCharge: selectedAreaCharge,
-        ...(selectedAreaName ? { cityArea: selectedAreaName } : {}),
+        price: Number(p.price) || 0,
         quantity: p.quantity,
         unit: p.unit,
         ...(p.inventoryBatchId ? {
@@ -2652,6 +2651,7 @@ export default function Orders() {
         extraDiscountType: extraDiscountType,
         slotCharge: slotExtraCharge,
         deliveryCharge: effectiveDeliveryCharge,
+        areaDeliveryCharge: orderDeliveryType === "delivery" ? selectedAreaCharge : 0,
         total: newOrderTotal,
         // Coupons (multi)
         couponId: appliedCoupons[0] ? String(appliedCoupons[0]._id) : undefined,
@@ -4472,6 +4472,7 @@ export default function Orders() {
                         <span className="font-bold text-black text-sm">{formatRupees(total)}</span>
                         {(Number(o.slotCharge) > 0) && <p className="text-xs text-orange-600">+{formatRupees(Number(o.slotCharge))} delivery</p>}
                         {(Number(o.deliveryCharge) > 0) && <p className="text-xs text-orange-600">+{formatRupees(Number(o.deliveryCharge))} {o.isExpress ? "porter" : "delivery"}</p>}
+                        {(Number(o.areaDeliveryCharge) > 0) && <p className="text-xs text-orange-600">+{formatRupees(Number(o.areaDeliveryCharge))} area delivery</p>}
                         {(Number(o.instantDeliveryCharge) > 0) && <p className="text-xs text-orange-600">+{formatRupees(Number(o.instantDeliveryCharge))} instant</p>}
                         {(() => {
                           const pays: any[] = Array.isArray(o.payments) ? o.payments : [];
@@ -5488,7 +5489,7 @@ export default function Orders() {
                                 ? <p className="text-[10px] font-semibold text-amber-600">Needs weight + price</p>
                                 : p.posFishWeightKg == null && p.posBulkWeightKg == null
                                   ? <p className="text-[10px] font-medium text-gray-400">No fish in stock</p>
-                                  : <p className="text-sm font-semibold text-[#1A56DB]">₹{(Number(p.price) + selectedAreaCharge).toLocaleString("en-IN")}</p>}
+                                  : <p className="text-sm font-semibold text-[#1A56DB]">₹{Number(p.price).toLocaleString("en-IN")}</p>}
                               {lowStock && !outOfStock && <p className="text-[10px] font-medium text-amber-500 leading-none">Only {stock} left</p>}
                               {outOfStock && <p className="text-[10px] font-bold text-red-500 leading-none">Out of stock</p>}
                             </div>
@@ -5752,7 +5753,7 @@ export default function Orders() {
                     <div className="min-w-0">
                       <p className="text-sm font-normal text-gray-900 flex items-center gap-1.5"><img src="/icon-address.png" className="w-4 h-4 object-contain" alt="" />Address</p>
                       <span className="mt-1 inline-flex max-w-full px-2 py-0.5 rounded-full text-[10px] font-semibold border border-blue-200 text-blue-700 bg-blue-50 whitespace-nowrap" data-testid="badge-area-city-charge">
-                        {selectedAreaEntry ? `Area charge +₹${selectedAreaCharge}/product` : "Select area/city"}
+                        {selectedAreaEntry ? `Delivery fee +₹${selectedAreaCharge}` : "Select area/city"}
                       </span>
                     </div>
                     {chosenCustomer && Array.isArray(chosenCustomer.addresses) && chosenCustomer.addresses.length > 0 && (
@@ -6323,14 +6324,14 @@ export default function Orders() {
                           <div className="flex items-center gap-2">
                             <div className="flex-1 min-w-0">
                               <p className="text-xs font-semibold text-[#162B4D] leading-tight truncate">{p.name}</p>
-                              <p className="text-[11px] text-gray-400">₹{(Number(p.price) + selectedAreaCharge).toLocaleString("en-IN")}{bulkWeightKg ? " / pack" : p.unit ? ` / ${p.unit}` : ""}</p>
+                              <p className="text-[11px] text-gray-400">₹{Number(p.price).toLocaleString("en-IN")}{bulkWeightKg ? " / pack" : p.unit ? ` / ${p.unit}` : ""}</p>
                             </div>
                             <div className="flex items-center bg-white rounded-md border border-gray-200 overflow-hidden flex-shrink-0">
                               <button onClick={() => setSelectedProducts((arr) => p.quantity <= 1 ? arr.filter((_, index) => index !== cartIndex) : arr.map((item, index) => index === cartIndex ? { ...item, quantity: item.quantity - 1 } : item))} className="w-6 h-6 flex items-center justify-center text-gray-500 hover:bg-gray-100 font-bold">−</button>
                               <span className="text-xs font-bold text-gray-700 min-w-[18px] text-center">{p.quantity}</span>
                               <button disabled={atMax} onClick={() => { if (!atMax) setSelectedProducts((arr) => arr.map((item, index) => index === cartIndex ? { ...item, quantity: item.quantity + 1 } : item)); }} className="w-6 h-6 flex items-center justify-center text-gray-500 hover:bg-gray-100 font-bold disabled:opacity-30">+</button>
                             </div>
-                            <span className="text-xs font-bold text-[#162B4D] w-12 text-right flex-shrink-0">₹{((Number(p.price) + selectedAreaCharge) * p.quantity).toLocaleString("en-IN")}</span>
+                            <span className="text-xs font-bold text-[#162B4D] w-12 text-right flex-shrink-0">₹{(Number(p.price) * p.quantity).toLocaleString("en-IN")}</span>
                           </div>
                           {availableCuttingMethods.length > 0 && (
                             <div className="mt-2 rounded-md bg-gray-50 px-2 py-1.5">
@@ -6584,7 +6585,7 @@ export default function Orders() {
                         if (extraDiscountType === "percentage") {
                           if (num > 100) return;
                         } else {
-                          const maxDiscount = Math.max(0, itemsSubtotal - couponDiscount + slotExtraCharge + effectiveDeliveryCharge);
+                          const maxDiscount = Math.max(0, itemsSubtotal - couponDiscount + slotExtraCharge + effectiveDeliveryCharge + selectedAreaCharge);
                           if (num > maxDiscount) return;
                         }
                         setExtraDiscount(val);
@@ -6605,31 +6606,30 @@ export default function Orders() {
                     <span>+₹{slotExtraCharge.toLocaleString("en-IN")}</span>
                   </div>
                 )}
-                {/* Editable delivery charge */}
                 {orderDeliveryType === "delivery" && (
+                  <div className="flex justify-between text-xs text-gray-500 font-medium">
+                    <span>Delivery fee</span>
+                    <span className="font-semibold text-emerald-600" data-testid="text-area-delivery-fee">
+                      {selectedAreaEntry ? `+${formatRupees(selectedAreaCharge)}` : "Select Area/City"}
+                    </span>
+                  </div>
+                )}
+                {/* Porter fee remains separate from the Area/City delivery fee. */}
+                {orderDeliveryType === "delivery" && isExpressOrder && (
                   <div className="flex items-center justify-between gap-2">
-                    {isExpressOrder ? (
-                      <>
-                        <span className="text-xs text-orange-600 font-medium whitespace-nowrap">Porter charge</span>
-                        <div className="flex items-center gap-1">
-                          <span className="text-xs text-orange-600 font-medium">+₹</span>
-                          <input
-                            type="text"
-                            inputMode="numeric"
-                            value={deliveryChargeInput}
-                            placeholder="0"
-                            onChange={(e) => setDeliveryChargeInput(e.target.value.replace(/[^0-9]/g, ""))}
-                            className="w-16 text-right text-xs font-semibold text-orange-600 border-0 border-b border-orange-300 bg-transparent outline-none focus:border-orange-500 py-0.5 px-0"
-                            data-testid="input-porter-charge"
-                          />
-                        </div>
-                      </>
-                    ) : (
-                      <>
-                        <span className="text-xs text-gray-500 font-medium">Delivery fee</span>
-                        <span className="text-xs font-semibold text-emerald-600" data-testid="text-delivery-fee-free">Free</span>
-                      </>
-                    )}
+                    <span className="text-xs text-orange-600 font-medium whitespace-nowrap">Porter charge</span>
+                    <div className="flex items-center gap-1">
+                      <span className="text-xs text-orange-600 font-medium">+₹</span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={deliveryChargeInput}
+                        placeholder="0"
+                        onChange={(e) => setDeliveryChargeInput(e.target.value.replace(/[^0-9]/g, ""))}
+                        className="w-16 text-right text-xs font-semibold text-orange-600 border-0 border-b border-orange-300 bg-transparent outline-none focus:border-orange-500 py-0.5 px-0"
+                        data-testid="input-porter-charge"
+                      />
+                    </div>
                   </div>
                 )}
                 {useWallet && (() => { const sc = editingOrderId && editingOrderCustomerId && String(chosenCustomer?.id) === editingOrderCustomerId; return (Number(chosenCustomer?.walletBalance) || 0) + (sc ? editingOrderWalletUsed : 0); })() > 0 && (() => {
@@ -6805,6 +6805,7 @@ export default function Orders() {
                           + (Number(selectedOrder.slotCharge) || 0)
                           + (Number(selectedOrder.instantDeliveryCharge) || 0)
                           + (Number(selectedOrder.deliveryCharge) || 0)
+                          + (Number(selectedOrder.areaDeliveryCharge) || 0)
                         );
                         return _g > 0 ? _g : _s;
                       })())}
@@ -6899,7 +6900,8 @@ export default function Orders() {
                     // gap-inference logic. Trust only what is explicitly stored.
                     const storedDelivery = Number(selectedOrder.deliveryCharge) || 0;
                     const delivery = storedDelivery; // absent or 0 = free; never infer
-                    const grand = Math.max(0, subtotal - totalDiscount + slot + instant + delivery);
+                    const areaDelivery = Number(selectedOrder.areaDeliveryCharge) || 0;
+                    const grand = Math.max(0, subtotal - totalDiscount + slot + instant + delivery + areaDelivery);
                     const pays: any[] = Array.isArray(selectedOrder.payments) ? selectedOrder.payments : [];
                     const walletPay = pays.find((p: any) => String(p?.mode || "").toLowerCase() === "wallet");
                     // Prefer wallet payment entry; fall back to the top-level walletUsed field
@@ -6930,6 +6932,12 @@ export default function Orders() {
                           <div className="flex justify-between text-sm font-semibold text-black">
                             <span>Delivery charge</span>
                             <span>+ {formatRupees(slot)}</span>
+                          </div>
+                        )}
+                        {areaDelivery > 0 && (
+                          <div className="flex justify-between text-sm font-semibold text-black">
+                            <span>Area delivery fee</span>
+                            <span>+ {formatRupees(areaDelivery)}</span>
                           </div>
                         )}
                         {delivery > 0 && (
@@ -6979,6 +6987,7 @@ export default function Orders() {
                     + (Number(selectedOrder.slotCharge) || 0)
                     + (Number(selectedOrder.instantDeliveryCharge) || 0)
                     + (Number(selectedOrder.deliveryCharge) || 0)
+                    + (Number(selectedOrder.areaDeliveryCharge) || 0)
                   );
                    // For unpaid or pending orders, never fall back to summing payments[] —
                    // those entries may represent intended checkout methods, not collected cash.

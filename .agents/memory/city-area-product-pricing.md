@@ -1,10 +1,10 @@
 ---
-name: City/area product pricing
-description: Business rules for customer city/area selection and delivery price adjustments.
+name: City/area delivery fee
+description: Business rules for customer city/area selection and order-level delivery fees.
 ---
 
-For delivery orders, the customer must select a city/area from the active list for the chosen sub-hub. Add that area's configured charge to each catalog product unit price; do not add a separate pincode-based delivery fee. Keep postal codes as address data.
+For delivery orders, the customer must select a city/area from the active list for the chosen sub-hub. Keep catalog product prices unchanged and add the selected area's configured charge once as an order-level delivery fee. Do not add a pincode-based fee; postal codes remain address data.
 
-**Why:** The user replaced pincode-based charges with a city/area charge that is included in every product's price.
+**Why:** The user changed the pricing rule: area charges should affect delivery only, not inflate each product's price.
 
-**How to apply:** Keep the city/area list and its charge in the sub-hub's MongoDB database, validate the selected value against that list when placing or editing delivery orders, and keep custom non-catalog items unadjusted unless the user changes the rule.
+**How to apply:** Keep the city/area list and its charge in the sub-hub's MongoDB database, validate the selected value when placing or editing delivery orders, and include the fee once in the order total. Keep item prices and custom items unchanged.

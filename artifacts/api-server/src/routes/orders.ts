@@ -1392,9 +1392,8 @@ router.post("/", async (req: ScopedRequest, res) => {
       cityAreaCharge = Math.max(0, Number(areaEntry.charge) || 0);
       for (const item of cleanItems) {
         if (!item.productId) continue;
-        item.price = item.basePrice + cityAreaCharge;
-        item.cityAreaCharge = cityAreaCharge;
-        item.cityArea = selectedCityArea;
+        item.price = item.basePrice;
+        item.cityAreaCharge = 0;
       }
       if (deliveryAddressDetail && typeof deliveryAddressDetail === "object") {
         deliveryAddressDetail.area = selectedCityArea;
@@ -1448,8 +1447,9 @@ router.post("/", async (req: ScopedRequest, res) => {
     const deliveryChargeNum = !DIRECT_ORDER_ONLY && isExpress
       ? Math.max(0, Number(deliveryCharge) || 0)
       : 0;
+    const areaDeliveryChargeNum = dt === "delivery" ? cityAreaCharge : 0;
     const extraDiscountNum = Math.max(0, Number(extraDiscount) || 0);
-    const totalNum = Math.max(0, subTotalNum - discountNum + slotChargeNum + deliveryChargeNum);
+    const totalNum = Math.max(0, subTotalNum - discountNum + slotChargeNum + deliveryChargeNum + areaDeliveryChargeNum);
 
     const orderDoc: any = {
       customerId: resolvedCustomerId ?? undefined,
@@ -1461,6 +1461,7 @@ router.post("/", async (req: ScopedRequest, res) => {
       discount: discountNum,
       slotCharge: slotChargeNum,
       deliveryCharge: deliveryChargeNum,
+      areaDeliveryCharge: areaDeliveryChargeNum,
       extraDiscount: extraDiscountNum,
       extraDiscountType: extraDiscountType ? String(extraDiscountType) : "flat",
       total: totalNum,
@@ -2738,6 +2739,7 @@ router.put("/:id", async (req: ScopedRequest, res) => {
         areaCharge = Math.max(0, Number(areaEntry.charge) || 0);
         update.cityArea = selectedArea;
         update.cityAreaCharge = areaCharge;
+        update.areaDeliveryCharge = areaCharge;
         update.deliveryArea = selectedArea;
         if (deliveryAddressDetail && typeof deliveryAddressDetail === "object") {
           update.deliveryAddressDetail = { ...deliveryAddressDetail, area: selectedArea, cityArea: selectedArea, city: selectedArea };
@@ -2745,20 +2747,19 @@ router.put("/:id", async (req: ScopedRequest, res) => {
       } else {
         update.cityArea = "";
         update.cityAreaCharge = 0;
+        update.areaDeliveryCharge = 0;
       }
 
       const allowPosBulkWeightOverride = canUsePosBulkWeightOverride(req, update.subHubId ?? existingForPricing.subHubId);
       update.items = items.map((it: any) => {
         const basePrice = Math.max(0, Number(it?.basePrice ?? it?.price) || 0);
         const productId = it?.productId ? String(it.productId) : undefined;
-        const itemCharge = productId && effectiveDeliveryType !== "takeaway" ? areaCharge : 0;
         return {
         productId: it?.productId ? String(it.productId) : undefined,
         name: String(it?.name ?? "").trim(),
         basePrice,
-        price: basePrice + itemCharge,
-        cityAreaCharge: itemCharge,
-        ...(itemCharge > 0 || selectedArea ? { cityArea: selectedArea } : {}),
+        price: basePrice,
+        cityAreaCharge: 0,
         quantity: Number(it?.quantity) || 0,
         unit: String(it?.unit ?? "").trim(),
         ...(String(it?.pieces ?? "").trim() ? { pieces: String(it.pieces).trim().slice(0, 120) } : {}),
@@ -2787,7 +2788,10 @@ router.put("/:id", async (req: ScopedRequest, res) => {
         ? Math.max(0, Number(deliveryCharge ?? existingForPricing.deliveryCharge) || 0)
         : 0;
       update.deliveryCharge = effectiveDeliveryCharge;
-      update.total = Math.max(0, computedSubtotal - effectiveDiscount + effectiveSlotCharge + effectiveDeliveryCharge);
+      update.total = Math.max(
+        0,
+        computedSubtotal - effectiveDiscount + effectiveSlotCharge + effectiveDeliveryCharge + (Number(update.areaDeliveryCharge) || 0),
+      );
     }
 
     if (paymentStatus !== undefined && ["paid", "completed", "failed", "partial", "unpaid"].includes(String(paymentStatus).trim().toLowerCase())) {

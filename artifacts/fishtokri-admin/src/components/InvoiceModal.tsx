@@ -85,10 +85,11 @@ export function InvoiceModal({ order, onClose }: { order: any; onClose: () => vo
   const discount = Number(order.discount) || 0;
   const slotCharge = Number(order.slotCharge) || 0;
   const deliveryCharge = Number(order.deliveryCharge) || 0;
+  const areaDeliveryCharge = Number(order.areaDeliveryCharge) || 0;
   const instantDeliveryCharge = Number(order.instantDeliveryCharge) || 0;
   const grandTotal = Math.max(
     0,
-    subtotal - discount + slotCharge + deliveryCharge + instantDeliveryCharge,
+    subtotal - discount + slotCharge + deliveryCharge + areaDeliveryCharge + instantDeliveryCharge,
   );
   const extraDiscAmt = Number(order.extraDiscount) || 0;
   const couponAmt = Math.max(0, discount - extraDiscAmt);
@@ -165,6 +166,10 @@ export function InvoiceModal({ order, onClose }: { order: any; onClose: () => vo
       deliveryCharge > 0
         ? `<tr><td style="padding:4px 2px;border:2px solid #444;" colspan="3">${order.isExpress ? "Porter Charge" : "Delivery Charge"} :</td><td style="padding:4px 2px;border:2px solid #444;text-align:right;">+ ${deliveryCharge.toFixed(2)}</td></tr>`
         : "";
+    const areaDeliveryRow =
+      areaDeliveryCharge > 0
+        ? `<tr><td style="padding:4px 2px;border:2px solid #444;" colspan="3">Area Delivery Fee :</td><td style="padding:4px 2px;border:2px solid #444;text-align:right;">+ ${areaDeliveryCharge.toFixed(2)}</td></tr>`
+        : "";
     const walletRow =
       walletAmt > 0
         ? `<div style="display:flex;justify-content:space-between;margin:4px 0;font-size:17px;"><span>Wallet Applied:</span><span>− ${walletAmt.toFixed(2)}</span></div><div style="display:flex;justify-content:space-between;margin:4px 0;font-size:18px;font-weight:700;"><span>Balance Due (Cash/UPI):</span><span>${Math.max(0, grandTotal - walletAmt).toFixed(2)}</span></div>`
@@ -202,7 +207,7 @@ export function InvoiceModal({ order, onClose }: { order: any; onClose: () => vo
       `<table style="width:100%;border-collapse:collapse;font-size:14px;margin:4px 0;"><thead><tr><th style="padding:5px 4px;border:2px solid #444;text-align:left;font-weight:700;background:#f5f5f5;">Item</th><th style="padding:5px 4px;border:2px solid #444;text-align:right;font-weight:700;background:#f5f5f5;white-space:nowrap;">Qty</th><th style="padding:5px 4px;border:2px solid #444;text-align:right;font-weight:700;background:#f5f5f5;white-space:nowrap;">Rate</th><th style="padding:5px 4px;border:2px solid #444;text-align:right;font-weight:700;background:#f5f5f5;white-space:nowrap;">Amount</th></tr></thead><tbody>` +
       itemRows +
       `<tr><td style="padding:5px 4px;border:2px solid #444;font-weight:700;">Total Items: ${items.length}</td><td style="padding:5px 4px;border:2px solid #444;text-align:right;font-weight:700;">${totalQty}</td><td style="padding:5px 4px;border:2px solid #444;"></td><td style="padding:5px 4px;border:2px solid #444;text-align:right;font-weight:700;">${subtotal.toFixed(2)}</td></tr>` +
-      discountRows + slotRow + deliveryRow +
+      discountRows + slotRow + deliveryRow + areaDeliveryRow +
       `</tbody></table>` +
       `<div style="border-top:2px solid #444;margin:8px 0;"></div>` +
       `<div style="display:flex;justify-content:space-between;font-size:15px;font-weight:700;margin:4px 0;"><span>Grand Total:</span><span>${grandTotal.toFixed(2)}</span></div>` +
@@ -365,6 +370,12 @@ export function InvoiceModal({ order, onClose }: { order: any; onClose: () => vo
                     <tr>
                       <td style={{ padding: "5px 4px", border: "1px solid #bbb" }} colSpan={3}>{order.isExpress ? "Porter Charge" : "Delivery Charge"} :</td>
                       <td style={{ padding: "5px 4px", border: "1px solid #bbb", textAlign: "right" }}>+ {deliveryCharge.toFixed(2)}</td>
+                    </tr>
+                  )}
+                  {areaDeliveryCharge > 0 && (
+                    <tr>
+                      <td style={{ padding: "5px 4px", border: "1px solid #bbb" }} colSpan={3}>Area Delivery Fee :</td>
+                      <td style={{ padding: "5px 4px", border: "1px solid #bbb", textAlign: "right" }}>+ {areaDeliveryCharge.toFixed(2)}</td>
                     </tr>
                   )}
                 </tbody>

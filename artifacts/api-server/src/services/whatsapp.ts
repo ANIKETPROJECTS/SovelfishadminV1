@@ -430,15 +430,14 @@ export async function sendOrderConfirmed(order: any, log?: Logger): Promise<void
   const itemSlots = buildOrderConfirmedItemSlots(order.items ?? [], 5);
   const subtotal = String(order.subtotal ?? 0);
   const discount = String(order.discount ?? 0);
-  // slotCharge and deliveryCharge represent the same delivery fee. Prefer the
-  // storefront slot charge and only use legacy fields when it is not present;
-  // never add them together.
+  // slotCharge and deliveryCharge are alternate legacy delivery-fee sources.
+  // Area delivery is a separate fee and is added once per order.
   const slotCharge = Number(order.slotCharge) || 0;
-  const deliveryCharge = String(
+  const legacyDeliveryCharge =
     slotCharge > 0
       ? slotCharge
-      : (Number(order.deliveryCharge) || Number(order.instantDeliveryCharge) || 0),
-  );
+      : (Number(order.deliveryCharge) || Number(order.instantDeliveryCharge) || 0);
+  const deliveryCharge = String(legacyDeliveryCharge + (Number(order.areaDeliveryCharge) || 0));
   const total = String(order.total ?? 0);
   const rawMode = String(order.paymentMode ?? "").trim().toLowerCase();
   const paymentMode =

@@ -289,7 +289,16 @@ function getOrderTotal(order: any) {
   if (order?.total !== undefined) return Number(order.total) || 0;
   if (order?.totalAmount !== undefined) return Number(order.totalAmount) || 0;
   if (order?.amount !== undefined) return Number(order.amount) || 0;
-  return (order?.items ?? []).reduce((sum: number, item: any) => sum + (Number(item.price) || 0) * (Number(item.quantity) || 1), 0);
+  const subtotal = (order?.items ?? []).reduce((sum: number, item: any) => sum + (Number(item.price) || 0) * (Number(item.quantity) || 1), 0);
+  return Math.max(
+    0,
+    subtotal
+      - (Number(order?.discount) || 0)
+      + (Number(order?.slotCharge ?? order?.timeslotCharge) || 0)
+      + (Number(order?.deliveryCharge ?? order?.deliveryFee) || 0)
+      + (Number(order?.areaDeliveryCharge) || 0)
+      + (Number(order?.instantDeliveryCharge ?? order?.instantDelivery) || 0),
+  );
 }
 
 function getStatusStyle(status: any) {
@@ -1779,6 +1788,7 @@ function OrderCard({ order, index }: { order: any; index: number }) {
   const grandTotal = order.total ?? order.grandTotal ?? order.totalAmount;
   const subtotal = order.subtotal ?? order.subTotal;
   const deliveryFee = order.deliveryFee ?? order.deliveryCharge ?? null;
+  const areaDeliveryFee = order.areaDeliveryCharge ?? null;
   const slotCharge = order.slotCharge ?? order.timeslotCharge ?? null;
   const instantDelivery = order.instantDeliveryCharge ?? order.instantDelivery ?? null;
 
@@ -1888,6 +1898,12 @@ function OrderCard({ order, index }: { order: any; index: number }) {
             <span className={Number(deliveryFee) === 0 ? "text-emerald-600 font-medium" : "text-[#F05B4E]"}>
               {Number(deliveryFee) === 0 ? "FREE" : `+ ${formatRupees(deliveryFee)}`}
             </span>
+          </div>
+        )}
+        {areaDeliveryFee != null && Number(areaDeliveryFee) > 0 && (
+          <div className="flex justify-between text-gray-600">
+            <span>Area Delivery Fee</span>
+            <span className="text-[#F05B4E]">+ {formatRupees(areaDeliveryFee)}</span>
           </div>
         )}
         {slotCharge != null && Number(slotCharge) > 0 && (

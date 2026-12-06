@@ -106,7 +106,13 @@ function orderTotal(o: any) {
   const sub = itemsSubtotal(o);
   const disc = Number(o?.discount || 0);
   const slot = Number(o?.slotCharge || 0);
-  return Math.max(0, sub - disc + slot);
+  return Math.max(
+    0,
+    sub - disc + slot
+      + (Number(o?.deliveryCharge) || 0)
+      + (Number(o?.areaDeliveryCharge) || 0)
+      + (Number(o?.instantDeliveryCharge) || 0),
+  );
 }
 
 function buildAddressLines(o: any): string[] {
@@ -139,6 +145,7 @@ function OrderDetailDialog({
   const sub = itemsSubtotal(order);
   const discount = Number(order?.discount || 0);
   const slot = Number(order?.slotCharge || 0);
+  const areaDelivery = Number(order?.areaDeliveryCharge || 0);
   const total = orderTotal(order);
   const paid = Number(order.paidAmount || 0);
   const due = Math.max(0, total - paid);
@@ -371,6 +378,12 @@ function OrderDetailDialog({
               <div className="flex justify-between items-center px-4 py-3 border-t border-black/5">
                 <span className="text-sm font-medium text-black">Slot Charge</span>
                 <span className="text-sm font-semibold text-black">{formatRupees(slot)}</span>
+              </div>
+            )}
+            {areaDelivery > 0 && (
+              <div className="flex justify-between items-center px-4 py-3 border-t border-black/5">
+                <span className="text-sm font-medium text-black">Area Delivery Fee</span>
+                <span className="text-sm font-semibold text-black">{formatRupees(areaDelivery)}</span>
               </div>
             )}
 

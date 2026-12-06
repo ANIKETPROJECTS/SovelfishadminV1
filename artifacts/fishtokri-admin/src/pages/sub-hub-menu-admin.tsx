@@ -847,7 +847,7 @@ function CityAreasTab({ subHubId, onCountChange }: { subHubId: string; onCountCh
       <div className="flex items-start justify-between gap-4">
         <div>
           <p className="text-xs font-bold text-gray-400 uppercase tracking-widest">Area/City Charges</p>
-          <p className="text-xs text-gray-400 mt-1">This amount is added to each product unit for customers in that area.</p>
+          <p className="text-xs text-gray-400 mt-1">This fee is added once to each delivery order for customers in that area.</p>
         </div>
         {dirty && (
           <Button
@@ -876,7 +876,7 @@ function CityAreasTab({ subHubId, onCountChange }: { subHubId: string; onCountCh
             />
           </div>
           <div className="space-y-1">
-            <Label className="text-xs font-semibold text-gray-600">Charge (₹ per product)</Label>
+            <Label className="text-xs font-semibold text-gray-600">Delivery fee (₹ per order)</Label>
             <Input
               type="number"
               min="0"
@@ -901,7 +901,7 @@ function CityAreasTab({ subHubId, onCountChange }: { subHubId: string; onCountCh
               <thead>
                 <tr className="bg-gray-50 border-b border-gray-100">
                   <th className="px-3 py-2 text-left font-semibold text-gray-500">Area/City</th>
-                  <th className="px-3 py-2 text-left font-semibold text-gray-500">Charge per product</th>
+                  <th className="px-3 py-2 text-left font-semibold text-gray-500">Delivery fee per order</th>
                   <th className="px-3 py-2 text-right font-semibold text-gray-500">Actions</th>
                 </tr>
               </thead>

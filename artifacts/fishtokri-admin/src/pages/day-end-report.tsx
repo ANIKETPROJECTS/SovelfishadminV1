@@ -66,7 +66,15 @@ function orderItemsTotal(items: any[]) {
 function effectiveTotal(o: any): number {
   const saved = Number(o?.total); if (saved > 0) return saved;
   const sub = orderItemsTotal(Array.isArray(o?.items) ? o.items : []);
-  return Math.max(0, sub - (Number(o?.discount) || 0) + (Number(o?.slotCharge) || 0));
+  return Math.max(
+    0,
+    sub
+      - (Number(o?.discount) || 0)
+      + (Number(o?.slotCharge) || 0)
+      + (Number(o?.deliveryCharge) || 0)
+      + (Number(o?.areaDeliveryCharge) || 0)
+      + (Number(o?.instantDeliveryCharge) || 0),
+  );
 }
 function numberToWords(n: number): string {
   const ones = ["","One","Two","Three","Four","Five","Six","Seven","Eight","Nine","Ten","Eleven","Twelve","Thirteen","Fourteen","Fifteen","Sixteen","Seventeen","Eighteen","Nineteen"];
