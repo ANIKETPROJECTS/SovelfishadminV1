@@ -2030,9 +2030,14 @@ router.post("/:id/borzo-refresh", async (req: ScopedRequest, res) => {
     }
 
     const refreshedAt = new Date(result.fetchedAt ?? Date.now());
-    const providerCancelled = ["canceled", "cancelled"]
-      .includes(String(result.order.status ?? "").trim().toLowerCase());
-    const linkedOrders = providerCancelled
+    const providerStatus = String(result.order.status ?? "").trim().toLowerCase();
+    const providerCancelled = ["canceled", "cancelled"].includes(providerStatus);
+    const providerCompleted = providerStatus === "completed";
+    const providerFinishedAt = result.order.finish_datetime
+      ? new Date(result.order.finish_datetime)
+      : refreshedAt;
+    const deliveredAt = Number.isNaN(providerFinishedAt.getTime()) ? refreshedAt : providerFinishedAt;
+    const linkedOrders = providerCancelled || providerCompleted
       ? await collection.find({
           "borzoDispatch.borzoOrderId": borzoOrderId,
           isDeleted: { $ne: true },
@@ -2042,11 +2047,16 @@ router.post("/:id/borzo-refresh", async (req: ScopedRequest, res) => {
       isOrderInScope(req.scope, linked, req),
     );
     const cancelledOrderIds: string[] = [];
+    const deliveredOrderIds: string[] = [];
     const preservedDeliveredOrderIds: string[] = [];
 
     for (const linkedOrder of scopedLinkedOrders) {
       const previousStatus = String(linkedOrder.status ?? "");
       const shouldCancelLocally = providerCancelled && ACTIVE_ORDER_STATUSES.has(previousStatus);
+      const shouldDeliverLocally =
+        providerCompleted &&
+        String(linkedOrder.deliveryType ?? "delivery").toLowerCase() !== "takeaway" &&
+        ACTIVE_ORDER_STATUSES.has(previousStatus);
       const isAlreadyCancelled = previousStatus === "cancelled";
       const setFields: Record<string, any> = {
         "borzoDispatch.latestProviderOrder": result.order,
@@ -2058,9 +2068,17 @@ router.post("/:id/borzo-refresh", async (req: ScopedRequest, res) => {
       if (providerCancelled) {
         setFields["borzoDispatch.providerCancellationSyncedAt"] = refreshedAt;
       }
+      if (providerCompleted) {
+        setFields["borzoDispatch.providerCompletionSyncedAt"] = refreshedAt;
+      }
       if (shouldCancelLocally) {
         setFields.status = "cancelled";
         setFields.cancellationReason = "Cancelled on Borzo";
+        setFields.updatedAt = refreshedAt;
+      }
+      if (shouldDeliverLocally) {
+        setFields.status = "delivered";
+        setFields.deliveryDeliveredAt = linkedOrder.deliveryDeliveredAt ?? deliveredAt;
         setFields.updatedAt = refreshedAt;
       }
       if (providerCancelled && previousStatus === "delivered") {
@@ -2072,25 +2090,25 @@ router.post("/:id/borzo-refresh", async (req: ScopedRequest, res) => {
         "borzoDispatch.borzoOrderId": borzoOrderId,
         isDeleted: { $ne: true },
       };
-      if (shouldCancelLocally) updateFilter.status = previousStatus;
+      if (shouldCancelLocally || shouldDeliverLocally) updateFilter.status = previousStatus;
 
       const update = await collection.updateOne(updateFilter, { $set: setFields });
       if (!update.matchedCount) {
         if (String(linkedOrder._id) === String(oid)) {
           res.status(409).json({
             error: "BorzoOrderChanged",
-            message: "The saved Borzo order ID changed while it was being refreshed. Reopen the details and try again.",
+            message: "The order changed while its Borzo status was being refreshed. Refresh the order and try again.",
           });
           return;
         }
         continue;
       }
 
-      if (isAlreadyCancelled) {
+      if (providerCancelled && isAlreadyCancelled) {
         cancelledOrderIds.push(String(linkedOrder._id));
       } else if (shouldCancelLocally && update.modifiedCount > 0) {
         cancelledOrderIds.push(String(linkedOrder._id));
-        const cancelledOrder = {
+        const cancelledOrder: any = {
           ...linkedOrder,
           status: "cancelled",
           cancellationReason: "Cancelled on Borzo",
@@ -2176,6 +2194,75 @@ router.post("/:id/borzo-refresh", async (req: ScopedRequest, res) => {
         })();
       } else if (providerCancelled && previousStatus === "delivered") {
         preservedDeliveredOrderIds.push(String(linkedOrder._id));
+      } else if (shouldDeliverLocally && update.modifiedCount > 0) {
+        deliveredOrderIds.push(String(linkedOrder._id));
+        const deliveredOrder: any = {
+          ...linkedOrder,
+          status: "delivered",
+          deliveryDeliveredAt: linkedOrder.deliveryDeliveredAt ?? deliveredAt,
+          updatedAt: refreshedAt,
+        };
+
+        try {
+          const wasDeducted = linkedOrder.inventoryDeducted === true;
+          const nowDeducted = await applyOrderInventoryOnUpdate(
+            linkedOrder as any,
+            deliveredOrder as any,
+            wasDeducted,
+          );
+          if (wasDeducted !== nowDeducted) {
+            await collection.updateOne(
+              { _id: linkedOrder._id, status: "delivered" },
+              { $set: { inventoryDeducted: nowDeducted } },
+            );
+            deliveredOrder.inventoryDeducted = nowDeducted;
+          }
+        } catch (inventoryError) {
+          req.log.error({
+            err: inventoryError,
+            appOrderId: linkedOrder.orderId,
+            borzoOrderId,
+          }, "Failed to sync inventory after Borzo completed the order");
+        }
+
+        if (linkedOrder.customerId) {
+          try {
+            await syncCustomerCouponsOnStatusChange(
+              await getCustomersCollection(),
+              String(linkedOrder.customerId),
+              String(linkedOrder._id),
+              extractOrderCoupons(linkedOrder),
+              previousStatus,
+              "delivered",
+              String(linkedOrder.subHubId ?? ""),
+              req.log,
+            );
+          } catch (couponError) {
+            req.log.error({
+              err: couponError,
+              appOrderId: linkedOrder.orderId,
+              borzoOrderId,
+            }, "Failed to update customer coupons after Borzo completed the order");
+          }
+        }
+
+        const voiceNoteId = String(linkedOrder.voiceNoteId ?? "").trim();
+        if (voiceNoteId) {
+          try {
+            const voiceNotesDirectory = await getOrderVoiceNotesDirectoryForSubHub(linkedOrder.subHubId);
+            await deleteOrderVoiceNoteFiles(voiceNoteId, voiceNotesDirectory);
+            await collection.updateOne(
+              { _id: linkedOrder._id, voiceNoteId },
+              { $unset: { voiceNoteId: "" } },
+            );
+          } catch (cleanupError) {
+            req.log.error({
+              err: cleanupError,
+              appOrderId: linkedOrder.orderId,
+              voiceNoteId,
+            }, "Could not delete voice note files after Borzo completed the order");
+          }
+        }
       }
     }
 
@@ -2185,6 +2272,7 @@ router.post("/:id/borzo-refresh", async (req: ScopedRequest, res) => {
       borzoStatus: result.order.status,
       httpStatus: result.httpStatus,
       locallyCancelledOrderCount: cancelledOrderIds.length,
+      locallyDeliveredOrderCount: deliveredOrderIds.length,
     }, "Fetched live Borzo order details");
     res.json({
       success: true,
@@ -2199,6 +2287,13 @@ router.post("/:id/borzo-refresh", async (req: ScopedRequest, res) => {
             synced: cancelledOrderIds.length > 0,
             cancelledOrderIds,
             preservedDeliveredOrderIds,
+          }
+        : null,
+      localCompletion: providerCompleted
+        ? {
+            synced: deliveredOrderIds.length > 0,
+            deliveredOrderIds,
+            deliveredAt: deliveredAt.toISOString(),
           }
         : null,
     });

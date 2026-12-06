@@ -1135,12 +1135,19 @@ export default function Orders() {
       const locallyCancelledIds = new Set<string>(
         (result.localCancellation?.cancelledOrderIds ?? []).map((id: unknown) => String(id)),
       );
+      const locallyDeliveredIds = new Set<string>(
+        (result.localCompletion?.deliveredOrderIds ?? []).map((id: unknown) => String(id)),
+      );
+      const deliveredAt = result.localCompletion?.deliveredAt ?? result.fetchedAt ?? new Date().toISOString();
       setSelectedOrder((current: any) =>
         current?._id === targetOrder._id
           ? {
               ...current,
               ...(locallyCancelledIds.has(String(current._id))
                 ? { status: "cancelled", cancellationReason: "Cancelled on Borzo" }
+                : {}),
+              ...(locallyDeliveredIds.has(String(current._id))
+                ? { status: "delivered", deliveryDeliveredAt: deliveredAt }
                 : {}),
               borzoDispatch: updatedDispatch,
             }
@@ -1154,6 +1161,13 @@ export default function Orders() {
               cancellationReason: entry.cancellationReason || "Cancelled on Borzo",
               ...(entry?._id === targetOrder._id ? { borzoDispatch: updatedDispatch } : {}),
             }
+          : locallyDeliveredIds.has(String(entry?._id))
+            ? {
+                ...entry,
+                status: "delivered",
+                deliveryDeliveredAt: entry.deliveryDeliveredAt ?? deliveredAt,
+                ...(entry?._id === targetOrder._id ? { borzoDispatch: updatedDispatch } : {}),
+              }
           : entry?._id === targetOrder._id
             ? { ...entry, borzoDispatch: updatedDispatch }
           : entry,
