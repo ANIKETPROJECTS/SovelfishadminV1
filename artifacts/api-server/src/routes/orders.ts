@@ -1253,7 +1253,8 @@ router.post("/", async (req: ScopedRequest, res) => {
         effectiveCustomerName = String(addrName).trim();
       }
     }
-    if (!effectiveCustomerName) {
+    const dt = deliveryType === "takeaway" ? "takeaway" : "delivery";
+    if (dt !== "takeaway" && !effectiveCustomerName) {
       res.status(400).json({ error: "ValidationError", message: "Customer name is required" });
       return;
     }
@@ -1265,7 +1266,6 @@ router.post("/", async (req: ScopedRequest, res) => {
       res.status(400).json({ error: "ValidationError", message: "Each order item can have at most one cutting method, with a name up to 80 characters." });
       return;
     }
-    const dt = deliveryType === "takeaway" ? "takeaway" : "delivery";
     if (nextDayOrder === true && dt !== "delivery") {
       res.status(400).json({ error: "ValidationError", message: "Next Day Orders must use delivery." });
       return;
@@ -1406,7 +1406,7 @@ router.post("/", async (req: ScopedRequest, res) => {
     let resolvedCustomerId: string | undefined = customerId ? String(customerId) : undefined;
 
     // Optionally create customer if missing
-    if (!resolvedCustomerId && createCustomerIfMissing && (email || phone)) {
+    if (!resolvedCustomerId && createCustomerIfMissing && effectiveCustomerName && (email || phone)) {
       const cCol = await getCustomersCollection();
       const existing = email
         ? await cCol.findOne({ email: String(email).toLowerCase().trim() })

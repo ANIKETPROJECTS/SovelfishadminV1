@@ -2343,25 +2343,36 @@ export default function Orders() {
     let phone = "";
     let email = "";
     let customerId: string | undefined;
+    const isTakeawayOrder = orderDeliveryType === "takeaway";
 
     if (customerMode === "existing" && !isNewCustomerEntry) {
       if (!chosenCustomer) {
-        toast({ title: "Select a customer", description: "Pick an existing customer or switch to 'New Customer'.", variant: "destructive" });
-        return;
-      }
-      customerName = chosenCustomer.name?.trim() || "";
-      // If customer account has no name, fall back to the name on the selected address
-      if (!customerName) {
-        if (orderAddressMode === "saved" && selectedAddressIdx !== null) {
-          const a = (chosenCustomer.addresses ?? [])[selectedAddressIdx] as any;
-          customerName = (a?.name || a?.contactName || "").trim();
-        } else if (orderAddressMode === "new") {
-          customerName = newAddress.name?.trim() || "";
+        if (!isTakeawayOrder) {
+          toast({ title: "Select a customer", description: "Pick an existing customer or switch to 'New Customer'.", variant: "destructive" });
+          return;
         }
+        customerName = newCustomer.name.trim();
+        phone = newCustomer.phone.trim();
+        email = newCustomer.email.trim();
+      } else {
+        customerName = chosenCustomer.name?.trim() || "";
+        // If customer account has no name, fall back to the name on the selected address
+        if (!customerName) {
+          if (orderAddressMode === "saved" && selectedAddressIdx !== null) {
+            const a = (chosenCustomer.addresses ?? [])[selectedAddressIdx] as any;
+            customerName = (a?.name || a?.contactName || "").trim();
+          } else if (orderAddressMode === "new") {
+            customerName = newAddress.name?.trim() || "";
+          }
+        }
+        phone = chosenCustomer.phone || "";
+        email = chosenCustomer.email || "";
+        customerId = chosenCustomer.id;
       }
-      phone = chosenCustomer.phone;
-      email = chosenCustomer.email;
-      customerId = chosenCustomer.id;
+    } else if (isTakeawayOrder) {
+      customerName = newCustomer.name.trim();
+      phone = newCustomer.phone.trim();
+      email = newCustomer.email.trim();
     } else {
       if (!newCustomer.name.trim()) {
         toast({ title: "Customer name required", variant: "destructive" });
@@ -2685,7 +2696,7 @@ export default function Orders() {
         }
       }
 
-      toast({ title: editingOrderId ? "Order updated" : "Order created", description: `${customerName} · ${formatRupees(cleanItems.reduce((s, i) => s + i.price * i.quantity, 0))}` });
+      toast({ title: editingOrderId ? "Order updated" : "Order created", description: `${customerName || (isTakeawayOrder ? "Walk-in customer" : "Customer")} · ${formatRupees(cleanItems.reduce((s, i) => s + i.price * i.quantity, 0))}` });
       // Play the order alert bell for manually created orders (POS),
       // the same way it fires for orders arriving via polling.
       if (!editingOrderId) playOrderAlertOnce();
@@ -4231,7 +4242,7 @@ export default function Orders() {
                           <span className="font-mono text-xs font-semibold text-violet-700 bg-violet-50 border border-violet-100 px-2 py-1 rounded-lg">{invNo}</span>
                         </td>
                         <td className="px-4 py-3">
-                          <p className="font-semibold text-[#162B4D] text-sm">{o.customerName}</p>
+                          <p className="font-semibold text-[#162B4D] text-sm">{o.customerName || (o.deliveryType === "takeaway" ? "Walk-in customer" : "—")}</p>
                           <p className="text-xs text-gray-400">{o.phone}</p>
                         </td>
                         <td className="px-4 py-3">
@@ -4326,7 +4337,7 @@ export default function Orders() {
                         </td>
                       )}
                       <td className="px-3 py-4">
-                        <p className="font-semibold text-black text-sm">{o.customerName}</p>
+                        <p className="font-semibold text-black text-sm">{o.customerName || (o.deliveryType === "takeaway" ? "Walk-in customer" : "—")}</p>
                         <p className="text-xs text-black">{o.phone}</p>
                         <p className="text-xs text-black mt-1 whitespace-nowrap">Placed: {formatDate(o.createdAt)}</p>
                         {o.deliveryDate && (
@@ -5460,7 +5471,14 @@ export default function Orders() {
 
               {/* Customer — phone-search UX */}
               <div className="px-4 pt-3 pb-3 border-b border-gray-100">
-                <p className="text-sm font-normal text-gray-900 flex items-center gap-1.5 mb-2"><img src="/icon-customer.png" className="w-4 h-4 object-contain" alt="" />Customer</p>
+                <p className="text-sm font-normal text-gray-900 flex items-center gap-1.5 mb-2">
+                  <img src="/icon-customer.png" className="w-4 h-4 object-contain" alt="" />
+                  Customer
+                  {orderDeliveryType === "takeaway" && <span className="text-[10px] font-medium text-gray-400">(optional)</span>}
+                </p>
+                {orderDeliveryType === "takeaway" && !chosenCustomer && (
+                  <p className="mb-2 text-[11px] text-gray-400">Leave blank to place a walk-in order.</p>
+                )}
 
                 {/* ── State A: customer already selected ── */}
                 {chosenCustomer ? (
@@ -6720,12 +6738,12 @@ export default function Orders() {
                   <div className="flex items-start gap-4">
                     <div className="w-14 h-14 rounded-full bg-[#EEF1F9] flex items-center justify-center flex-shrink-0 border-2 border-[#364F9F]/25">
                       <span className="text-lg font-extrabold text-[#364F9F]">
-                        {(selectedOrder.customerName || "?").trim().charAt(0).toUpperCase()}
+                        {(selectedOrder.customerName || (selectedOrder.deliveryType === "takeaway" ? "Walk-in customer" : "?")).trim().charAt(0).toUpperCase()}
                       </span>
                     </div>
                     <div className="flex-1 min-w-0 space-y-2.5">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <p className="font-extrabold text-black text-[18px] leading-tight">{selectedOrder.customerName}</p>
+                        <p className="font-extrabold text-black text-[18px] leading-tight">{selectedOrder.customerName || (selectedOrder.deliveryType === "takeaway" ? "Walk-in customer" : "—")}</p>
                         {selectedOrder.orderId && (
                           <span className="font-mono text-[11px] font-bold text-[#364F9F] bg-[#EEF1F9] px-2 py-0.5 rounded-md">{selectedOrder.orderId}</span>
                         )}

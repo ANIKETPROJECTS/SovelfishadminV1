@@ -12,6 +12,7 @@
 - [Whole-fish inventory](whole-fish-inventory.md) — POS gram adjustments are order-specific; customer orders remain limited to configured weights.
 - [Single cutting method per order item](order-cutting-method-selection.md) — product catalogs may offer several methods, but an order item can select at most one or none.
 - [Order scheduling rules](product-preorder-slot-rules.md) — preserve preorder slot rules and route POS delivery orders created after 5 PM IST into the next day.
+- [Takeaway customer details](takeaway-order-customer.md) — takeaway orders may be placed without a customer record or customer name; delivery customer requirements stay unchanged.
 - [Sub-hub Mongo debugging](sub-hub-mongo-debugging.md) — use API-scoped DB helpers; run test writes only in an inactive temporary sub-hub and remove all fixtures.
 - [Batch deduction priority](inventory-batch-expiry-priority.md) — order deductions use expiry and availability only; stock edit, receipt, and creation times never set priority.
 - [Batch restoration provenance](inventory-batch-restoration.md) — every order restore must return each deducted quantity to its original batch across cancellation, rejection, deletion, and other restore paths.
