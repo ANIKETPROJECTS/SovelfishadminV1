@@ -9,6 +9,10 @@ import { ensureCityAreasInitialized } from "../services/city-areas.mjs";
 import { countVideoFiles, BANNER_VIDEO_DIRECTORY_SETTING_ID } from "../services/banner-video-storage.mjs";
 import { countOrderVoiceNoteAudioFiles } from "../services/order-voice-note-storage.mjs";
 import { getConfiguredAudioRecordingsDirectory } from "../services/sub-hub-audio-recordings.js";
+import {
+  normalizeProductAvailability,
+  resolveProductAvailability,
+} from "../services/product-availability.mjs";
 import bannerVideosRouter from "./sub-hub-banner-videos.js";
 import audioRecordingsRouter from "./sub-hub-audio-recordings.js";
 import {
@@ -417,6 +421,7 @@ router.get("/products", async (req, res) => {
         (fishInventoryMode !== "standard" ? String(p.name ?? "").trim() : "");
       return {
         ...p,
+        isAvailable: resolveProductAvailability(p),
         category,
         unit: isBulkFish
           ? "kg"
@@ -759,7 +764,7 @@ router.post("/products", async (req, res) => {
     const {
       name, description, category, subCategory, shortCode,
       price, originalPrice, discountPct, unit, weight, grossWeight, netWeight, pieces, serves, quantity,
-      status, isArchived, imageUrl, limitedStockNote, lowStockThreshold,
+      status, isAvailable, isArchived, imageUrl, limitedStockNote, lowStockThreshold,
       recipes, sectionId, couponIds, preorderMode,
       preorderAvailability, cuttingMethods,
     } = req.body;
@@ -778,6 +783,7 @@ router.post("/products", async (req, res) => {
     }
     const p = Number(price) || 0;
     const op = Number(originalPrice) || p;
+    const productAvailability = normalizeProductAvailability(status, isAvailable);
     const doc = {
       name,
       description: description ?? "",
@@ -795,7 +801,8 @@ router.post("/products", async (req, res) => {
       pieces: pieces ?? "",
       serves: serves ?? "",
       quantity: Number(quantity) || 0,
-      status: status ?? "available",
+      status: productAvailability.status,
+      isAvailable: productAvailability.isAvailable,
       isArchived: isArchived === true,
       imageUrl: imageUrl ?? "",
       limitedStockNote: limitedStockNote ?? "",
@@ -827,7 +834,7 @@ router.put("/products/:productId", async (req, res) => {
     const {
       name, description, category, subCategory, shortCode,
       price, originalPrice, discountPct, unit, weight, grossWeight, netWeight, pieces, serves, quantity,
-      status, isArchived, imageUrl, limitedStockNote, lowStockThreshold,
+      status, isAvailable, isArchived, imageUrl, limitedStockNote, lowStockThreshold,
       recipes, sectionId, couponIds, preorderMode,
       preorderAvailability, cuttingMethods,
     } = req.body;
@@ -847,7 +854,6 @@ router.put("/products/:productId", async (req, res) => {
     if (pieces !== undefined) update.pieces = pieces;
     if (serves !== undefined) update.serves = serves;
     if (quantity !== undefined) update.quantity = Number(quantity) || 0;
-    if (status !== undefined) update.status = status;
     if (isArchived !== undefined) update.isArchived = isArchived === true;
     if (imageUrl !== undefined) update.imageUrl = imageUrl;
     if (limitedStockNote !== undefined) update.limitedStockNote = limitedStockNote;
@@ -881,6 +887,18 @@ router.put("/products/:productId", async (req, res) => {
     if (couponIds !== undefined) update.couponIds = normalizeIdList(couponIds);
     const existing = await db.collection("products").findOne({ _id: oid });
     if (!existing) { res.status(404).json({ error: "NotFound", message: "Product not found" }); return; }
+    if (status !== undefined || isAvailable !== undefined) {
+      const productAvailability = normalizeProductAvailability(
+        status ?? existing.status,
+        isAvailable !== undefined
+          ? isAvailable
+          : status === undefined
+            ? existing.isAvailable
+            : undefined,
+      );
+      update.status = productAvailability.status;
+      update.isAvailable = productAvailability.isAvailable;
+    }
     if (existing.variantGroupId) {
       const sharedFields = [
         "name", "description", "category", "subCategory", "shortCode",
@@ -966,6 +984,7 @@ router.post("/products/bulk-upsert", async (req, res) => {
       try {
         const p = Number(row.price) || 0;
         const op = Number(row.originalPrice ?? row.mrp) || p;
+        const productAvailability = normalizeProductAvailability(row.status ?? "available", row.isAvailable);
         const fields = {
           name: row.name ?? "",
           description: row.description ?? "",
@@ -982,7 +1001,8 @@ router.post("/products/bulk-upsert", async (req, res) => {
           ...(row.pieces !== undefined ? { pieces: String(row.pieces ?? "") } : {}),
           ...(row.serves !== undefined ? { serves: String(row.serves ?? "") } : {}),
           quantity: Number(row.quantity ?? row.stock) || 0,
-          status: row.status ?? "available",
+          status: productAvailability.status,
+          isAvailable: productAvailability.isAvailable,
           isArchived: String(row.isArchived ?? row.archived ?? "").toLowerCase() === "yes" || row.isArchived === true,
           preorderMode: ["normal", "preorder_only"].includes(String(row.preorderMode))
             ? String(row.preorderMode)

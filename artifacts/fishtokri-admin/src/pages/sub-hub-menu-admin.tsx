@@ -1001,7 +1001,7 @@ const PRODUCT_COLS = [
   { key: "discountPct", header: "Discount %" },
   { key: "unit", header: "Unit" },
   { key: "quantity", header: "Stock" },
-  { key: "status", header: "Status (available/out_of_stock)" },
+  { key: "status", header: "Availability (available/unavailable)" },
   { key: "isArchived", header: "Archived (yes/no)" },
   { key: "imageUrl", header: "Image URL" },
   { key: "limitedStockNote", header: "Limited Stock Note" },
@@ -1010,7 +1010,7 @@ const PRODUCT_COLS = [
 function buildActiveProductsMessage(products: any[]): string {
   const availableProducts = products.filter((product) =>
     !product.isArchived &&
-    product.status !== "out_of_stock" &&
+    isProductAvailable(product) &&
     (Number(product.quantity) || 0) > 0
   );
 
@@ -1031,6 +1031,12 @@ function buildActiveProductsMessage(products: any[]): string {
     "🌐 *ORDER ONLINE*",
     "https://fishtokri.com",
   ].join("\n");
+}
+
+function isProductAvailable(product: any): boolean {
+  if (typeof product?.isAvailable === "boolean") return product.isAvailable;
+  const status = String(product?.status ?? "available").trim().toLowerCase();
+  return status !== "unavailable" && status !== "out_of_stock";
 }
 
 async function copyToClipboard(text: string): Promise<void> {
@@ -1136,7 +1142,7 @@ function ProductsTab({ subHubId, onSetExcel }: { subHubId: string; onSetExcel: (
   const handleCopyActiveProducts = async () => {
     const activeCount = products.filter((product) =>
       !product.isArchived &&
-      product.status !== "out_of_stock" &&
+      isProductAvailable(product) &&
       (Number(product.quantity) || 0) > 0
     ).length;
     if (activeCount === 0) {
@@ -1167,26 +1173,34 @@ function ProductsTab({ subHubId, onSetExcel }: { subHubId: string; onSetExcel: (
   const updateProductAvailability = async (product: any, available: boolean) => {
     const productId = String(product._id ?? "");
     if (!productId || availabilityBusyIds.has(productId) || product.isArchived) return;
-    const previousStatus = product.status ?? "available";
-    const nextStatus = available ? "available" : "out_of_stock";
-    if (previousStatus === nextStatus) return;
+    const previousAvailability = isProductAvailable(product);
+    if (previousAvailability === available) return;
+    const previousStatus = product.status ?? (previousAvailability ? "available" : "unavailable");
+    const nextStatus = available ? "available" : "unavailable";
 
     setAvailabilityBusyIds((current) => new Set(current).add(productId));
     setProducts((current) => current.map((item) =>
-      String(item._id) === productId ? { ...item, status: nextStatus } : item,
+      String(item._id) === productId ? { ...item, status: nextStatus, isAvailable: available } : item,
     ));
     try {
-      await apiFetch(`/api/sub-hubs/${subHubId}/menu/products/${encodeURIComponent(productId)}`, {
+      const response = await apiFetch(`/api/sub-hubs/${subHubId}/menu/products/${encodeURIComponent(productId)}`, {
         method: "PUT",
-        body: JSON.stringify({ status: nextStatus }),
+        body: JSON.stringify({ status: nextStatus, isAvailable: available }),
       });
+      if (response?.product) {
+        setProducts((current) => current.map((item) =>
+          String(item._id) === productId ? { ...item, ...response.product } : item,
+        ));
+      }
       toast({
         title: available ? "Product marked available" : "Product marked unavailable",
         description: product.name,
       });
     } catch (error: any) {
       setProducts((current) => current.map((item) =>
-        String(item._id) === productId ? { ...item, status: previousStatus } : item,
+        String(item._id) === productId
+          ? { ...item, status: previousStatus, isAvailable: previousAvailability }
+          : item,
       ));
       toast({
         title: "Could not update availability",
@@ -1224,7 +1238,7 @@ function ProductsTab({ subHubId, onSetExcel }: { subHubId: string; onSetExcel: (
       { header: "Gross Weight",                    key: "grossWeight",      width: 14 },
       { header: "Net Weight",                      key: "netWeight",        width: 14 },
       { header: "Stock",                           key: "stock",            width: 10 },
-      { header: "Status (available/out_of_stock)", key: "status",           width: 30 },
+      { header: "Availability (available/unavailable)", key: "status",       width: 34 },
       { header: "Archived (yes/no)",               key: "archived",         width: 16 },
       { header: "Preorder Mode",                   key: "preorderMode",     width: 24 },
       { header: "Preorder Availability",           key: "preorderAvailabilityType", width: 24 },
@@ -1252,7 +1266,7 @@ function ProductsTab({ subHubId, onSetExcel }: { subHubId: string; onSetExcel: (
         grossWeight: p.grossWeight ?? "",
         netWeight: p.netWeight ?? "",
         stock: p.quantity ?? 0,
-        status: p.status ?? "available",
+        status: isProductAvailable(p) ? "available" : "unavailable",
         archived: p.isArchived ? "yes" : "no",
         preorderMode: p.preorderMode ?? "normal",
         preorderAvailabilityType: normalizePreorderAvailability(p.preorderAvailability).type,
@@ -1279,15 +1293,15 @@ function ProductsTab({ subHubId, onSetExcel }: { subHubId: string; onSetExcel: (
         formulae: ['"kg,gram,per tray,pack,per piece"'],
       };
 
-      // Status dropdown — column J after product-level Pieces/Serves were removed.
+      // Availability dropdown — column J after product-level Pieces/Serves were removed.
       ws.getCell(`J${row}`).dataValidation = {
         type: "list",
         allowBlank: true,
         showErrorMessage: true,
         errorStyle: "warning",
-        errorTitle: "Invalid Status",
-        error: "Please select available or out_of_stock.",
-        formulae: ['"available,out_of_stock"'],
+        errorTitle: "Invalid Availability",
+        error: "Please select available or unavailable.",
+        formulae: ['"available,unavailable"'],
       };
 
       // Archived dropdown — column K
@@ -1430,7 +1444,7 @@ function ProductsTab({ subHubId, onSetExcel }: { subHubId: string; onSetExcel: (
           grossWeight: String(r["Gross Weight"] ?? r["grossWeight"] ?? ""),
           netWeight: String(r["Net Weight"] ?? r["netWeight"] ?? ""),
           quantity: Number(r["Stock"] ?? r["quantity"] ?? 0),
-          status: r["Status (available/out_of_stock)"] ?? r["status"] ?? "available",
+          status: r["Availability (available/unavailable)"] ?? r["Status (available/out_of_stock)"] ?? r["status"] ?? "available",
           isArchived: r["Archived (yes/no)"] ?? r["isArchived"] ?? "no",
           preorderMode: r["Preorder Mode"] ?? r["preorderMode"] ?? "normal",
           preorderAvailability: {
@@ -1476,7 +1490,7 @@ function ProductsTab({ subHubId, onSetExcel }: { subHubId: string; onSetExcel: (
             grossWeight: String(r["Gross Weight"] ?? r["grossWeight"] ?? orig?.grossWeight ?? ""),
             netWeight: String(r["Net Weight"] ?? r["netWeight"] ?? orig?.netWeight ?? ""),
             quantity: Number(r["Stock"] ?? r["quantity"] ?? orig?.quantity ?? 0),
-            status: r["Status (available/out_of_stock)"] ?? r["status"] ?? orig?.status ?? "available",
+            status: r["Availability (available/unavailable)"] ?? r["Status (available/out_of_stock)"] ?? r["status"] ?? (orig ? (isProductAvailable(orig) ? "available" : "unavailable") : "available"),
             isArchived: r["Archived (yes/no)"] ?? r["isArchived"] ?? (orig?.isArchived ? "yes" : "no"),
             preorderMode: r["Preorder Mode"] ?? r["preorderMode"] ?? orig?.preorderMode ?? "normal",
             preorderAvailability: {
@@ -1497,7 +1511,7 @@ function ProductsTab({ subHubId, onSetExcel }: { subHubId: string; onSetExcel: (
             row.grossWeight !== String(orig.grossWeight ?? "") ||
             row.netWeight !== String(orig.netWeight ?? "") ||
             row.quantity !== (orig.quantity ?? 0) ||
-            row.status !== (orig.status ?? "available") ||
+            row.status !== (isProductAvailable(orig) ? "available" : "unavailable") ||
             (String(row.isArchived).toLowerCase() === "yes") !== (orig.isArchived === true) ||
             row.preorderMode !== (orig.preorderMode ?? "normal") ||
             JSON.stringify(normalizePreorderAvailability(row.preorderAvailability)) !== JSON.stringify(normalizePreorderAvailability(orig.preorderAvailability)) ||
@@ -1622,14 +1636,14 @@ function ProductsTab({ subHubId, onSetExcel }: { subHubId: string; onSetExcel: (
                    <td className="px-5 py-4">
                      <div className="flex items-center gap-2">
                        <Switch
-                         checked={p.status !== "out_of_stock"}
+                         checked={isProductAvailable(p)}
                          onCheckedChange={(available) => void updateProductAvailability(p, available)}
                          disabled={p.isArchived || availabilityBusyIds.has(String(p._id))}
-                         aria-label={`Mark ${p.name} ${p.status === "out_of_stock" ? "available" : "unavailable"}`}
+                         aria-label={`Mark ${p.name} ${isProductAvailable(p) ? "unavailable" : "available"}`}
                          className="data-[state=checked]:bg-emerald-500 data-[state=unchecked]:bg-gray-400"
                        />
-                       <span className={`whitespace-nowrap text-xs font-semibold ${p.status === "out_of_stock" ? "text-gray-500" : "text-emerald-700"}`}>
-                         {p.status === "out_of_stock" ? "Unavailable" : "Available"}
+                       <span className={`whitespace-nowrap text-xs font-semibold ${isProductAvailable(p) ? "text-emerald-700" : "text-gray-500"}`}>
+                         {isProductAvailable(p) ? "Available" : "Unavailable"}
                        </span>
                      </div>
                    </td>
@@ -3040,7 +3054,7 @@ function ProductModal({ isOpen, onClose, product, subHubId, categories, onSaved,
       setGrossWeight(product.grossWeight ?? "");
       setNetWeight(product.netWeight ?? "");
       setQuantity(String(product.quantity ?? 0));
-      setStatus(product.status ?? "available");
+      setStatus(isProductAvailable(product) ? "available" : "unavailable");
       setIsArchived(product.isArchived === true);
       setPreorderMode(product.preorderMode === "preorder_only" ? "preorder_only" : "normal");
       setPreorderAvailability(normalizePreorderAvailability(product.preorderAvailability));
@@ -3214,7 +3228,7 @@ function ProductModal({ isOpen, onClose, product, subHubId, categories, onSaved,
       name, shortCode, description, category, subCategory,
       unit,
       quantity: batchesTotal,
-      status, isArchived, imageUrl,
+      status, isAvailable: status === "available", isArchived, imageUrl,
       lowStockThreshold: Number(lowStockThreshold) || 0,
       preorderMode,
       preorderAvailability: preorderMode === "preorder_only"
@@ -3744,7 +3758,6 @@ function ProductModal({ isOpen, onClose, product, subHubId, categories, onSaved,
                     <SelectTrigger className="h-9 text-sm"><SelectValue /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="available">Available</SelectItem>
-                      <SelectItem value="out_of_stock">Out of Stock</SelectItem>
                       <SelectItem value="unavailable">Unavailable</SelectItem>
                     </SelectContent>
                   </Select>

@@ -1901,6 +1901,9 @@ export default function Orders() {
   const productsForMode = useMemo(() => {
     const products = subHubProducts.filter((p) =>
       p.isArchived !== true &&
+      (typeof p.isAvailable === "boolean"
+        ? p.isAvailable
+        : !["unavailable", "out_of_stock"].includes(String(p.status ?? "available").toLowerCase())) &&
       (posProductMode === "preorder"
         ? isPreorderOnlyProduct(p) && isProductAvailableForPreorder(p, orderDate)
         : !isPreorderOnlyProduct(p))
