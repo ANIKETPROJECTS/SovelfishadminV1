@@ -1088,6 +1088,8 @@ export default function Orders() {
 
   // Data
   const [orders, setOrders] = useState<any[]>([]);
+  const borzoAutoRefreshInFlightRef = useRef<Set<string>>(new Set());
+  const borzoAutoRefreshNextAtRef = useRef<Map<string, number>>(new Map());
   const [mongoServerNow, setMongoServerNow] = useState<string | Date | null>(null);
   const [total, setTotal] = useState(0);
   const [pages, setPages] = useState(1);
@@ -1108,17 +1110,21 @@ export default function Orders() {
   const [editStatus, setEditStatus] = useState("");
   const [savingStatus, setSavingStatus] = useState(false);
 
-  const refreshBorzoDetails = useCallback(async (targetOrder: any) => {
+  const refreshBorzoDetails = useCallback(async (targetOrder: any, options: { quiet?: boolean } = {}) => {
     if (!targetOrder?._id) return;
-    setBorzoRefreshing(true);
-    setBorzoRefreshError("");
+    if (!options.quiet) {
+      setBorzoRefreshing(true);
+      setBorzoRefreshError("");
+    }
     try {
       const result = await apiFetch(`/api/orders/${encodeURIComponent(String(targetOrder._id))}/borzo-refresh`, {
         method: "POST",
       });
-      setBorzoProviderOrder(result.order ?? null);
-      setBorzoLastRefreshedAt(result.fetchedAt ?? null);
-      setBorzoLocalCancellation(result.localCancellation ?? null);
+      if (!options.quiet) {
+        setBorzoProviderOrder(result.order ?? null);
+        setBorzoLastRefreshedAt(result.fetchedAt ?? null);
+        setBorzoLocalCancellation(result.localCancellation ?? null);
+      }
       const updatedDispatch = {
         ...(targetOrder.borzoDispatch ?? {}),
         latestProviderOrder: result.order,
@@ -1153,9 +1159,11 @@ export default function Orders() {
           : entry,
       ));
     } catch (error: any) {
-      setBorzoRefreshError(error?.message || "Could not refresh the order from Borzo.");
+      if (!options.quiet) {
+        setBorzoRefreshError(error?.message || "Could not refresh the order from Borzo.");
+      }
     } finally {
-      setBorzoRefreshing(false);
+      if (!options.quiet) setBorzoRefreshing(false);
     }
   }, []);
 
@@ -1173,6 +1181,36 @@ export default function Orders() {
     selectedOrder?.borzoDispatch?.borzoOrderId,
     refreshBorzoDetails,
   ]);
+
+  // Check active Borzo orders automatically. The order list already refreshes
+  // every few seconds; provider lookups are throttled per order to once/minute.
+  // This lets a Borzo cancellation update the local order without opening its
+  // details dialog, while keeping terminal orders out of the polling loop.
+  useEffect(() => {
+    const now = Date.now();
+    const cooldownMs = 60_000;
+    for (const order of orders) {
+      const id = String(order?._id ?? "");
+      const dispatch = order?.borzoDispatch ?? {};
+      const status = String(order?.status ?? "").toLowerCase();
+      const dispatchStatus = String(dispatch.status ?? "").toLowerCase();
+      const borzoOrderId = String(dispatch.borzoOrderId ?? "").trim();
+      if (!id || !/^\d+$/.test(borzoOrderId)) continue;
+      if (!["pending", "confirmed", "out_for_delivery"].includes(status)) continue;
+      if (!["sent", "unknown"].includes(dispatchStatus)) continue;
+      if (borzoAutoRefreshInFlightRef.current.has(borzoOrderId)) continue;
+      if ((borzoAutoRefreshNextAtRef.current.get(borzoOrderId) ?? 0) > now) continue;
+
+      const lastRefreshAt = Date.parse(String(dispatch.lastProviderRefreshAt ?? ""));
+      if (Number.isFinite(lastRefreshAt) && now - lastRefreshAt < cooldownMs) continue;
+
+      borzoAutoRefreshInFlightRef.current.add(borzoOrderId);
+      borzoAutoRefreshNextAtRef.current.set(borzoOrderId, now + cooldownMs);
+      void refreshBorzoDetails(order, { quiet: true }).finally(() => {
+        borzoAutoRefreshInFlightRef.current.delete(borzoOrderId);
+      });
+    }
+  }, [orders, refreshBorzoDetails]);
 
   // Payment-on-deliver dialog
   const [deliverPayOpen, setDeliverPayOpen] = useState(false);
