@@ -2803,7 +2803,7 @@ router.put("/:id", async (req: ScopedRequest, res) => {
       ? prev.nextDayOrder === true
       : nextDayOrder === true;
     if (
-      status === "confirmed" &&
+      ["confirmed", "delivered"].includes(String(status ?? "")) &&
       (
         isFutureNextDayOrder(prev, getTodayISODate()) ||
         (statusIsNextDayOrder &&
@@ -2812,7 +2812,7 @@ router.put("/:id", async (req: ScopedRequest, res) => {
     ) {
       res.status(409).json({
         error: "NextDayOrderNotReady",
-        message: "This Next Day Order cannot be accepted until its delivery date begins.",
+        message: "This Next Day Order cannot be accepted or marked delivered until its delivery date begins.",
       });
       return;
     }

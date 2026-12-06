@@ -3130,28 +3130,35 @@ export default function Orders() {
     return () => clearInterval(id);
   }, [loadStats]);
 
-  const handleStatusUpdate = async () => {
-    if (!selectedOrder || !editStatus) return;
-    if (isFtwPaymentOnHold(selectedOrder)) {
+  const handleStatusUpdate = async (
+    targetOrder: any = selectedOrder,
+    requestedStatus: string = editStatus,
+  ) => {
+    const orderToUpdate = targetOrder;
+    const nextStatus = requestedStatus;
+    if (!orderToUpdate || !nextStatus) return;
+    if (isFtwPaymentOnHold(orderToUpdate)) {
       toast({ title: "Payment pending", description: "This FTW order is on hold until payment is completed.", variant: "destructive" });
       return;
     }
 
     // When cancelling via the status dropdown, open the reason dialog instead of
     // submitting directly — cancellation reason is required for the WhatsApp message.
-    if (editStatus === "cancelled") {
-      setRejectingOrder(selectedOrder);
+    if (nextStatus === "cancelled") {
+      setRejectingOrder(orderToUpdate);
       setRejectReason("");
       return;
     }
 
     // When marking as delivered, prompt for payment collection unless already fully paid.
-    if (editStatus === "delivered" && !isFullyPaidStatus(selectedOrder.paymentStatus)) {
-      const total = Number(selectedOrder.total) > 0
-        ? Number(selectedOrder.total)
-        : orderTotal(selectedOrder.items);
-      const alreadyPaid = Number(selectedOrder.paidAmount) || 0;
+    if (nextStatus === "delivered" && !isFullyPaidStatus(orderToUpdate.paymentStatus)) {
+      const total = Number(orderToUpdate.total) > 0
+        ? Number(orderToUpdate.total)
+        : orderTotal(orderToUpdate.items);
+      const alreadyPaid = Number(orderToUpdate.paidAmount) || 0;
       const due = Math.max(0, total - alreadyPaid);
+      setSelectedOrder(orderToUpdate);
+      setEditStatus("delivered");
       setDeliverPayStatus("paid");
       setDeliverPayEntries([
         { mode: "cash", amount: String(due), reference: "" },
@@ -3165,9 +3172,9 @@ export default function Orders() {
       const _waTemplateHint = (status: string): string => {
         if (status === "confirmed") return "fishtokri_order_confirmed";
         if (status === "out_for_delivery") {
-          const mode = String(selectedOrder.paymentMode ?? "").trim().toLowerCase();
+          const mode = String(orderToUpdate.paymentMode ?? "").trim().toLowerCase();
           const isCashMode = mode === "cod" || mode === "cash" || mode === "";
-          const dueAmount = Number(selectedOrder.dueAmount ?? 0);
+          const dueAmount = Number(orderToUpdate.dueAmount ?? 0);
           return (isCashMode && dueAmount > 0)
             ? "fishtokri_out_for_delivery_cod_new"
             : "fishtokri_out_for_delivery";
@@ -3175,22 +3182,22 @@ export default function Orders() {
         if (status === "cancelled") return "fishtokri_order_cancelled";
         return "";
       };
-      const waTemplate = _waTemplateHint(editStatus);
+      const waTemplate = _waTemplateHint(nextStatus);
       console.log(
-        `[WhatsApp] Status change triggered → orderId=${selectedOrder.orderId || selectedOrder._id} ` +
-        `customer=${selectedOrder.customerName} phone=${selectedOrder.phone} ` +
-        `${selectedOrder.status} → ${editStatus}` +
+        `[WhatsApp] Status change triggered → orderId=${orderToUpdate.orderId || orderToUpdate._id} ` +
+        `customer=${orderToUpdate.customerName} phone=${orderToUpdate.phone} ` +
+        `${orderToUpdate.status} → ${nextStatus}` +
         (waTemplate ? ` | WA template: ${waTemplate}` : " | no WA notification")
       );
-      const updateResult = await apiFetch(`/api/orders/${selectedOrder._id}`, { method: "PUT", body: JSON.stringify({ status: editStatus }) });
-      logBorzoDispatchResult(String(selectedOrder.orderId || selectedOrder._id), updateResult.borzo);
+      const updateResult = await apiFetch(`/api/orders/${orderToUpdate._id}`, { method: "PUT", body: JSON.stringify({ status: nextStatus }) });
+      logBorzoDispatchResult(String(orderToUpdate.orderId || orderToUpdate._id), updateResult.borzo);
       if (updateResult.borzo && !updateResult.borzo.success) {
-        console.error(`[Borzo] ${selectedOrder.orderId || selectedOrder._id} was confirmed locally, but Borzo did not accept the order.`);
+        console.error(`[Borzo] ${orderToUpdate.orderId || orderToUpdate._id} was confirmed locally, but Borzo did not accept the order.`);
       }
       const movedOutOfDelivered =
-        selectedOrder.status === "delivered" &&
-        editStatus !== "delivered" &&
-        editStatus !== "cancelled";
+        orderToUpdate.status === "delivered" &&
+        nextStatus !== "delivered" &&
+        nextStatus !== "cancelled";
       const borzoFailed = updateResult.borzo && !updateResult.borzo.success;
       const borzoWasSent = updateResult.borzo?.status === "sent";
       toast({
@@ -3205,9 +3212,10 @@ export default function Orders() {
         ...(borzoFailed ? { variant: "destructive" as const } : {}),
       });
       setSelectedOrder((o: any) => {
+        if (!o || String(o._id) !== String(orderToUpdate._id)) return o;
         const next: any = {
           ...o,
-          status: editStatus,
+          status: nextStatus,
           ...(updateResult.order?.borzoDispatch ? { borzoDispatch: updateResult.order.borzoDispatch } : {}),
         };
         if (movedOutOfDelivered) {
@@ -3223,9 +3231,9 @@ export default function Orders() {
       load();
       loadStats();
     } catch (err: any) {
-      if (editStatus === "confirmed") {
+      if (nextStatus === "confirmed") {
         console.error(
-          `[Borzo] Confirmation request for ${selectedOrder.orderId || selectedOrder._id} failed before a result was received. Check the order and matching Borzo account before retrying.`,
+          `[Borzo] Confirmation request for ${orderToUpdate.orderId || orderToUpdate._id} failed before a result was received. Check the order and matching Borzo account before retrying.`,
           err,
         );
       }
@@ -4504,6 +4512,22 @@ export default function Orders() {
                             >
                               {isFuturePreorderOrder(o) ? "Preorder" : isFutureNextDayOrder(o) ? "Next day" : "Accept"}
                             </button>
+                            {o.deliveryType !== "takeaway" && (
+                              <button
+                                type="button"
+                                disabled={savingStatus || isFutureScheduledOrder(o) || isFtwPaymentOnHold(o)}
+                                title={
+                                  isFutureScheduledOrder(o)
+                                    ? "This order can only be completed when its delivery date begins."
+                                    : "Mark delivered directly without accepting or creating a Borzo job."
+                                }
+                                aria-label={`Mark ${o.orderId || "order"} delivered directly without Borzo`}
+                                onClick={() => void handleStatusUpdate(o, "delivered")}
+                                className="inline-flex items-center justify-center h-7 px-2.5 rounded-full text-xs font-semibold border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 disabled:opacity-40 disabled:cursor-not-allowed"
+                              >
+                                Delivered
+                              </button>
+                            )}
                             <button
                               type="button"
                               disabled={acceptingId === String(o._id)}
@@ -7389,13 +7413,18 @@ export default function Orders() {
                               </SelectContent>
                             </Select>
                             <Button
-                              onClick={handleStatusUpdate}
+                              onClick={() => void handleStatusUpdate()}
                               disabled={savingStatus || blocked || isFtwPaymentOnHold(selectedOrder) || editStatus === displayStatus(selectedOrder.status, selectedOrder.deliveryType)}
                               className="bg-[#F05B4E] hover:bg-[#D94A3D] h-11 px-5 text-white font-bold rounded-xl"
                             >
                               {savingStatus ? "Saving..." : "Save status"}
                             </Button>
                           </div>
+                          {selectedOrder.status === "pending" && selectedOrder.deliveryType !== "takeaway" && editStatus === "delivered" && (
+                            <p className="text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-100 rounded-lg px-3 py-2">
+                              Direct delivery skips acceptance and Borzo dispatch. Use this for orders delivered by your own porter.
+                            </p>
+                          )}
                           {(isOtherDay || nextDayBlocked || preorderBlocked) && (
                             <p className="text-sm font-semibold text-orange-700 bg-orange-50 border border-orange-100 rounded-lg px-3 py-2.5">
                               This order is scheduled for <strong>{selectedOrder.deliveryDate}</strong>. {nextDayBlocked || preorderBlocked ? "It cannot be accepted or dispatched before the delivery day." : "Out for Delivery and Delivered are only available on the delivery day."}
