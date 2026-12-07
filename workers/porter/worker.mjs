@@ -307,7 +307,7 @@ async function main() {
     }
     const child = spawn(
       "cmd.exe",
-      ["/d", "/s", "/c", "scrcpy --max-fps=120 --max-size=800 --video-bit-rate=2M --video-codec=h264 --video-buffer=0"],
+      ["/d", "/s", "/c", "scrcpy --max-fps=60 --max-size=1000 --video-bit-rate=2M --video-codec=h264 --video-buffer=0"],
       {
         cwd: scrcpyFolder,
         env: childEnv,
