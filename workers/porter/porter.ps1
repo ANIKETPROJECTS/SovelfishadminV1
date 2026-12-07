@@ -176,6 +176,93 @@ function Tap-XY($x, $y) {
   & $adb shell input tap $screenX $screenY | Out-Null
 }
 
+function Wait-For-Keyboard([double]$timeout) {
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  do {
+    $state = ((& $adb shell "dumpsys input_method | grep -c mInputShown=true" 2>$null) -join "").Trim()
+    if ($state -match '^[1-9]\d*$') {
+      Write-Diag ("Keyboard became visible after {0:N2}s." -f $sw.Elapsed.TotalSeconds)
+      return $true
+    }
+    Start-Sleep -Milliseconds 200
+  } while ($sw.Elapsed.TotalSeconds -lt $timeout)
+  Write-Diag ("Keyboard did not become visible within {0}s." -f $timeout)
+  return $false
+}
+
+function Clear-CurrentTextField {
+  Write-Diag "Clearing the focused drop-search field before a coordinate re-entry."
+  $keyCodes = @("123")
+  for ($i = 0; $i -lt 35; $i++) { $keyCodes += "67" }
+  & $adb shell input keyevent @keyCodes | Out-Null
+  Start-Sleep -Milliseconds 250
+}
+
+function Screen-HasExactText($scr, [string]$expected) {
+  $expectedNormalized = [regex]::Replace($expected, '\s', "")
+  foreach ($node in $scr) {
+    foreach ($label in $node.Labels) {
+      $candidate = [regex]::Replace([string]$label, '\s', "")
+      if ($candidate -eq $expectedNormalized -or $candidate.Contains($expectedNormalized)) { return $true }
+    }
+  }
+  return $false
+}
+
+function Wait-For-ExactText([string]$expected, [double]$timeout) {
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  do {
+    $scr = Read-Screen
+    if ($scr.Count -gt 0 -and (Screen-HasExactText $scr $expected)) {
+      Write-Diag ("Coordinate input verified exactly after {0:N2}s; the value is not logged." -f $sw.Elapsed.TotalSeconds)
+      return $true
+    }
+    Start-Sleep -Milliseconds 200
+  } while ($sw.Elapsed.TotalSeconds -lt $timeout)
+  Write-Diag ("Coordinate input was not verified after {0}s; the value is not logged." -f $timeout)
+  return $false
+}
+
+function Find-FirstDropSuggestion($scr) {
+  $minY = [int](650 * $sy)
+  $maxY = [int](1500 * $sy)
+  $best = $null
+  $bestY = [int]::MaxValue
+  $bestArea = [int64]::MaxValue
+  foreach ($node in $scr) {
+    if ($node.CY -lt $minY -or $node.CY -gt $maxY -or $node.Labels.Count -eq 0) { continue }
+    $label = ($node.Labels -join " ").Trim()
+    if ([string]::IsNullOrWhiteSpace($label)) { continue }
+    if ($label -match '(?i)no results|no locations|searching|where is your drop') { continue }
+    if ($label.Contains($Lat) -or $label.Contains($Lng)) { continue }
+    $area = [int64]($node.X2 - $node.X1) * [int64]($node.Y2 - $node.Y1)
+    if ($node.Y1 -lt $bestY -or ($node.Y1 -eq $bestY -and $area -lt $bestArea)) {
+      $best = $node
+      $bestY = $node.Y1
+      $bestArea = $area
+    }
+  }
+  return $best
+}
+
+function Wait-For-FirstDropSuggestion([double]$timeout) {
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  Write-Diag ("Waiting up to {0}s for a selectable drop-location result." -f $timeout)
+  do {
+    $scr = Read-Screen
+    if ($scr.Count -gt 0) {
+      $suggestion = Find-FirstDropSuggestion $scr
+      if ($suggestion) {
+        Write-Diag ("Drop suggestion detected at screen ({0},{1}) after {2:N2}s; result text is not logged." -f $suggestion.CX, $suggestion.CY, $sw.Elapsed.TotalSeconds)
+        return $suggestion
+      }
+    }
+    Start-Sleep -Milliseconds 250
+  } while ($sw.Elapsed.TotalSeconds -lt $timeout)
+  Write-Diag ("No selectable drop-location result appeared after {0:N2}s." -f $sw.Elapsed.TotalSeconds)
+  return $null
+}
+
 function Hide-Kb {
   $c = (& $adb shell "dumpsys input_method | grep -c mInputShown=true") -join ""
   if ($c -match '[1-9]') { & $adb shell input keyevent 4 | Out-Null }
@@ -260,12 +347,30 @@ Tap-Node $tile
 Write-Host "[2] Entering saved drop coordinates (values are not logged)..."
 $drop = Wait-Find "Where is your Drop" "contains" 5
 if ($drop) { Tap-Node $drop } else { Tap-XY $DropX $DropY }
-Start-Sleep -Milliseconds 400
-Write-Diag "Typing saved drop coordinates; coordinate values are not logged."
-& $adb shell "input text '$Lat,$Lng'" | Out-Null
-Start-Sleep -Milliseconds ([int]($WaitSuggest * 1000))
-Write-Diag "Selecting the first drop-location suggestion."
-Tap-XY $FirstX $FirstY
+if (-not (Wait-For-Keyboard 4)) { Fail "The drop search field did not open its keyboard; no booking details were entered" }
+
+$dropText = "$Lat,$Lng"
+$coordinateVerified = $false
+for ($attempt = 1; $attempt -le 2; $attempt++) {
+  if ($attempt -gt 1) { Clear-CurrentTextField }
+  Write-Diag ("Typing coordinates in 3 chunks, attempt {0}/2; values are not logged." -f $attempt)
+  foreach ($part in @($Lat, ",", $Lng)) {
+    & $adb shell "input text '$part'" | Out-Null
+    Start-Sleep -Milliseconds 250
+  }
+  $coordinateVerified = Wait-For-ExactText $dropText 4
+  if ($coordinateVerified) { break }
+}
+if (-not $coordinateVerified) {
+  Fail "The full drop coordinates could not be verified in the search field; no suggestion was selected"
+}
+
+$suggestion = Wait-For-FirstDropSuggestion 10
+if (-not $suggestion) {
+  Fail "No drop-location suggestion appeared; customer details were not entered"
+}
+Write-Diag "Selecting the first visible drop-location result."
+Tap-Node $suggestion
 
 Write-Host "    waiting for the details screen..."
 $markers = @("Receiver", "Save as", "Use my mobile number", "Enter Contact Details", "Confirm and Proceed", "Apartment")
@@ -290,7 +395,7 @@ if ($seen) {
 } elseif ($stillSearch) {
   Fail "The drop search is still showing, so the first suggestion was not selected"
 } else {
-  Write-Host "    (details screen text cannot be read, continuing after a fixed wait)"
+  Fail "Could not verify the recipient-details screen after selecting a drop location; customer details were not entered"
 }
 $left = $WaitDetails - $sw.Elapsed.TotalSeconds
 if ($left -gt 0) { Start-Sleep -Milliseconds ([int]($left * 1000)) }
