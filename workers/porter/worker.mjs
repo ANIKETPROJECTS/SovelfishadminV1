@@ -142,8 +142,8 @@ function scriptArguments(payload) {
     "-House", String(payload.House),
     "-RName", String(payload.RName),
     "-RPhone", String(payload.RPhone),
-    "-UseMyNumber", "False",
     "-SaveAs", "Home",
+    "-WorkerMode",
   ];
 }
 

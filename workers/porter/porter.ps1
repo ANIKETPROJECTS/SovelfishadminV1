@@ -7,7 +7,8 @@ param(
   [bool]$UseMyNumber = $true,
   [ValidateSet("Home", "Shop", "Other", "None")]
   [string]$SaveAs = "Home",
-  [switch]$List
+  [switch]$List,
+  [switch]$WorkerMode
 )
 
 # ===================== SETTINGS =====================
@@ -55,6 +56,10 @@ trap {
 }
 
 Write-Diag ("Porter automation started; PowerShell {0}." -f $PSVersionTable.PSVersion)
+if ($WorkerMode) {
+  $UseMyNumber = $false
+  Write-Diag "Worker mode active: Use my mobile number is forcibly disabled."
+}
 $adb = Join-Path $PSScriptRoot "adb.exe"
 if (-not (Test-Path $adb)) { $adb = "adb" }
 

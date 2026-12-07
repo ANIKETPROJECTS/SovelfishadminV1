@@ -20,7 +20,8 @@
 +  [bool]$UseMyNumber = $true,
 +  [ValidateSet("Home", "Shop", "Other", "None")]
 +  [string]$SaveAs = "Home",
-+  [switch]$List
++  [switch]$List,
++  [switch]$WorkerMode
 +)
 +
 +# ===================== SETTINGS =====================
@@ -31,6 +32,10 @@
 +  Write-Host "RETRY BLOCKED: Confirm was already pressed; check the phone before retrying."
 +  exit 1
 +
+Worker mode forces UseMyNumber off inside the script because `powershell.exe
+-File` forwards CLI values as strings, not a PowerShell Boolean. The original
+typed Boolean parameter and default remain available for manual use.
+
 The remaining screen taps and their coordinates are unchanged. Additional
 diagnostic-only changes add timestamped, PII-redacted ADB/UI-wait/tap/field and
 color-check logs plus an unhandled-error line number. The final failure path
