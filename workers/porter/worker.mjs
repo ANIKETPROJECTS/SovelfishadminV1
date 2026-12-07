@@ -119,10 +119,10 @@ function runCommand(executable, args, options = {}) {
   });
 }
 
-function phoneIsConnected(adbPath) {
+function phoneIsConnected(adbPath, timeoutMs = 10_000) {
   const result = spawnSync(adbPath, ["devices"], {
     encoding: "utf8",
-    timeout: 10_000,
+    timeout: timeoutMs,
     windowsHide: true,
     shell: false,
   });
@@ -161,9 +161,8 @@ async function main() {
   loadEnvFile(ENV_FILE);
   const crmBaseUrl = String(process.env.CRM_BASE_URL ?? "").trim().replace(/\/+$/, "");
   const workerToken = String(process.env.WORKER_TOKEN ?? "").trim();
-  const scrcpyFolder = path.resolve(String(process.env.SCRCPY_FOLDER ?? "").trim());
-  if (!crmBaseUrl || !workerToken || !process.env.SCRCPY_FOLDER) {
-    throw new Error("Set CRM_BASE_URL, WORKER_TOKEN, and SCRCPY_FOLDER in workers/porter/.env.");
+  if (!crmBaseUrl || !workerToken) {
+    throw new Error("Set CRM_BASE_URL and WORKER_TOKEN in workers/porter/.env.");
   }
   let crmUrl;
   try {
@@ -177,18 +176,55 @@ async function main() {
   if (workerToken.length < 32) {
     throw new Error("WORKER_TOKEN must contain at least 32 characters.");
   }
-  const adbPath = path.join(scrcpyFolder, "adb.exe");
-  if (!existsSync(adbPath)) {
-    throw new Error("SCRCPY_FOLDER must point to the folder containing adb.exe.");
-  }
   const porterScript = path.join(SCRIPT_DIR, "porter.ps1");
   if (!existsSync(porterScript)) {
     throw new Error("porter.ps1 must be beside worker.mjs.");
   }
-  const childEnv = {
-    ...process.env,
-    PATH: `${scrcpyFolder}${path.delimiter}${process.env.PATH ?? ""}`,
-  };
+
+  let scrcpyFolder = "";
+  let adbPath = "";
+  let childEnv = { ...process.env };
+  let scrcpyCommandProcess = null;
+  let scrcpyIsActive = false;
+  let scrcpyPhoneConnected = false;
+  let lastScrcpyHealthCheckAt = 0;
+  function applyScrcpyFolder(value) {
+    const candidate = String(value ?? "").trim();
+    if (!/^[A-Za-z]:\\[^\r\n<>:"|?*]+$/.test(candidate) || !path.win32.isAbsolute(candidate)) {
+      throw new Error("Enter a full Windows folder path.");
+    }
+    const folder = path.win32.normalize(candidate);
+    const candidateAdbPath = path.win32.join(folder, "adb.exe");
+    const scrcpyPath = path.win32.join(folder, "scrcpy.exe");
+    if (!existsSync(candidateAdbPath) || !existsSync(scrcpyPath)) {
+      throw new Error("The selected folder must contain both adb.exe and scrcpy.exe.");
+    }
+    scrcpyFolder = folder;
+    adbPath = candidateAdbPath;
+    childEnv = {
+      ...process.env,
+      PATH: `${scrcpyFolder}${path.delimiter}${process.env.PATH ?? ""}`,
+    };
+    process.env.SCRCPY_FOLDER = scrcpyFolder;
+    return scrcpyFolder;
+  }
+
+  function clearScrcpyFolder() {
+    scrcpyFolder = "";
+    adbPath = "";
+    childEnv = { ...process.env };
+    delete childEnv.SCRCPY_FOLDER;
+    delete process.env.SCRCPY_FOLDER;
+  }
+
+  const localScrcpyFolder = String(process.env.SCRCPY_FOLDER ?? "").trim();
+  if (localScrcpyFolder) {
+    try {
+      applyScrcpyFolder(localScrcpyFolder);
+    } catch {
+      console.warn("SCRCPY_FOLDER from local configuration is unavailable; Porter Setup can provide a folder.");
+    }
+  }
 
   async function api(pathname, options = {}) {
     const response = await fetch(`${crmBaseUrl}${pathname}`, {
@@ -202,6 +238,175 @@ async function main() {
     });
     if (!response.ok) throw new Error(`CRM request failed with HTTP ${response.status}.`);
     return response.json();
+  }
+
+  function refreshScrcpyHealth(force = false) {
+    const processIsRunning =
+      scrcpyIsActive &&
+      scrcpyCommandProcess !== null &&
+      scrcpyCommandProcess.exitCode === null;
+    if (!processIsRunning) {
+      scrcpyIsActive = false;
+      scrcpyPhoneConnected = false;
+      return;
+    }
+    if (!adbPath) {
+      scrcpyPhoneConnected = false;
+      return;
+    }
+    if (force || Date.now() - lastScrcpyHealthCheckAt >= 5_000) {
+      lastScrcpyHealthCheckAt = Date.now();
+      scrcpyPhoneConnected = phoneIsConnected(adbPath, 4_000);
+    }
+  }
+
+  async function syncPorterSetup() {
+    refreshScrcpyHealth();
+    const setup = await api("/api/worker/porter-setup/heartbeat", {
+      method: "POST",
+      body: JSON.stringify({
+        folderPath: scrcpyFolder,
+        scrcpyActive: scrcpyIsActive,
+        phoneConnected: scrcpyPhoneConnected,
+      }),
+    });
+    if (setup.folderPathCleared === true) {
+      if (scrcpyFolder) {
+        clearScrcpyFolder();
+        console.info(`[${new Date().toISOString()}] [Porter Worker] The saved scrcpy folder was cleared in Admin.`);
+      }
+      return;
+    }
+    const configuredFolder = String(setup.folderPath ?? "").trim();
+    if (configuredFolder && configuredFolder !== scrcpyFolder) {
+      try {
+        applyScrcpyFolder(configuredFolder);
+        console.info(`[${new Date().toISOString()}] [Porter Worker] Loaded the scrcpy folder configured in Admin.`);
+      } catch {
+        console.error(`[${new Date().toISOString()}] [Porter Worker] The Admin scrcpy folder is unavailable on this PC; check Porter Setup.`);
+      }
+    }
+  }
+
+  async function startScrcpyInBackground() {
+    if (scrcpyIsActive && scrcpyCommandProcess?.exitCode === null) {
+      throw new Error("scrcpy is already running.");
+    }
+    const child = spawn("cmd.exe", ["/d", "/s", "/c", "scrcpy --no-window"], {
+      cwd: scrcpyFolder,
+      env: childEnv,
+      windowsHide: true,
+      shell: false,
+      stdio: "ignore",
+    });
+    scrcpyCommandProcess = child;
+    child.once("spawn", () => {
+      scrcpyIsActive = true;
+    });
+    child.once("error", () => {
+      if (scrcpyCommandProcess === child) {
+        scrcpyCommandProcess = null;
+        scrcpyIsActive = false;
+        scrcpyPhoneConnected = false;
+      }
+    });
+    child.once("exit", (code) => {
+      if (scrcpyCommandProcess === child) {
+        scrcpyCommandProcess = null;
+        scrcpyIsActive = false;
+        scrcpyPhoneConnected = false;
+        console.info(`[${new Date().toISOString()}] [Porter Worker] Background scrcpy process exited with code ${code ?? "unknown"}.`);
+      }
+    });
+    await new Promise((resolve, reject) => {
+      child.once("spawn", resolve);
+      child.once("error", () => reject(new Error("Could not start scrcpy in the background.")));
+    });
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await delay(1_000);
+      if (!scrcpyIsActive || child.exitCode !== null) {
+        throw new Error("scrcpy exited during startup. Check Wireless debugging and confirm this scrcpy build supports --no-window.");
+      }
+      refreshScrcpyHealth(true);
+      if (scrcpyPhoneConnected) return;
+    }
+    await stopScrcpyInBackground();
+    throw new Error("scrcpy started, but no connected phone was detected. Check Wireless debugging on the phone.");
+  }
+
+  async function stopScrcpyInBackground() {
+    const child = scrcpyCommandProcess;
+    if (!child || !scrcpyIsActive || child.exitCode !== null) {
+      scrcpyIsActive = false;
+      scrcpyCommandProcess = null;
+      return;
+    }
+    const result = await runCommand(
+      "taskkill.exe",
+      ["/PID", String(child.pid), "/T", "/F"],
+      { timeoutMs: 10_000 },
+    );
+    if (result.code !== 0 && child.exitCode === null) {
+      throw new Error("Could not stop the background scrcpy process.");
+    }
+    if (child.exitCode === null) {
+      await Promise.race([
+        new Promise((resolve) => child.once("exit", resolve)),
+        delay(3_000),
+      ]);
+    }
+    if (child.exitCode === null) {
+      throw new Error("scrcpy did not close after the stop request.");
+    }
+    scrcpyCommandProcess = null;
+    scrcpyIsActive = false;
+    scrcpyPhoneConnected = false;
+  }
+
+  let shutdownStarted = false;
+  const shutdownWorker = async (signal) => {
+    if (shutdownStarted) return;
+    shutdownStarted = true;
+    console.info(`[${new Date().toISOString()}] [Porter Worker] ${signal} received; closing the background scrcpy process.`);
+    try {
+      await stopScrcpyInBackground();
+    } catch (error) {
+      console.error(`[${new Date().toISOString()}] [Porter Worker] Could not close scrcpy during shutdown: ${error.message}`);
+    }
+    process.exit(signal === "SIGINT" ? 0 : 1);
+  };
+  process.once("SIGINT", () => void shutdownWorker("SIGINT"));
+  process.once("SIGTERM", () => void shutdownWorker("SIGTERM"));
+
+  async function processSetupCommand(command) {
+    let status = "succeeded";
+    let message = "";
+    try {
+      if (command.type === "connect_mobile") {
+        applyScrcpyFolder(command.folderPath);
+        await startScrcpyInBackground();
+        message = "scrcpy is running in the background; no console window was opened.";
+        console.info(`[${new Date().toISOString()}] [Porter Worker] Started scrcpy in the background without opening a window.`);
+      } else if (command.type === "disconnect_mobile") {
+        await stopScrcpyInBackground();
+        message = "scrcpy was stopped and its hidden command process was closed.";
+        console.info(`[${new Date().toISOString()}] [Porter Worker] Stopped the background scrcpy process.`);
+      } else {
+        throw new Error("Unsupported Porter setup command.");
+      }
+    } catch (error) {
+      status = "failed";
+      message = error instanceof Error ? error.message : "Porter setup command failed.";
+      console.error(`[${new Date().toISOString()}] [Porter Worker] Mobile connection request failed: ${message}`);
+    }
+    try {
+      await api(`/api/worker/porter-setup/commands/${encodeURIComponent(command.id)}/result`, {
+        method: "POST",
+        body: JSON.stringify({ status, message }),
+      });
+    } catch {
+      console.error(`[${new Date().toISOString()}] [Porter Worker] Could not report the mobile connection result to the CRM.`);
+    }
   }
 
   async function report(jobId, result) {
@@ -326,10 +531,49 @@ async function main() {
   }
 
   console.log("Porter worker started. It makes outbound HTTPS requests only.");
+  let waitingForScrcpyFolderLogged = false;
+  let processingBooking = false;
+  let heartbeatInFlight = false;
+  setInterval(async () => {
+    if (!processingBooking || heartbeatInFlight) return;
+    heartbeatInFlight = true;
+    try {
+      refreshScrcpyHealth();
+      await api("/api/worker/porter-setup/heartbeat", {
+        method: "POST",
+        body: JSON.stringify({
+          folderPath: scrcpyFolder,
+          scrcpyActive: scrcpyIsActive,
+          phoneConnected: scrcpyPhoneConnected,
+        }),
+      });
+    } catch {
+      // The normal polling loop reports API connectivity failures.
+    } finally {
+      heartbeatInFlight = false;
+    }
+  }, 5_000);
   while (true) {
     try {
-      const result = await api("/api/worker/porter-jobs/next");
-      if (result.job) await processJob(result.job);
+      await syncPorterSetup();
+      const setupResult = await api("/api/worker/porter-setup/commands/next");
+      if (setupResult.command) await processSetupCommand(setupResult.command);
+
+      if (adbPath) {
+        waitingForScrcpyFolderLogged = false;
+        const result = await api("/api/worker/porter-jobs/next");
+        if (result.job) {
+          processingBooking = true;
+          try {
+            await processJob(result.job);
+          } finally {
+            processingBooking = false;
+          }
+        }
+      } else if (!waitingForScrcpyFolderLogged) {
+        console.warn("Porter worker is waiting for a valid scrcpy folder. Set it in Admin → Porter Setup.");
+        waitingForScrcpyFolderLogged = true;
+      }
     } catch (error) {
       console.error(`Porter worker could not poll the CRM: ${error.message}`);
     }

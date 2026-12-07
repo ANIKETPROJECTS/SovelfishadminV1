@@ -41,6 +41,8 @@ export async function getPorterCollections() {
   return {
     jobs: database.collection(JOBS_COLLECTION),
     orders: database.collection("orders"),
+    setupSettings: database.collection("porter_setup_settings"),
+    setupCommands: database.collection("porter_setup_commands"),
   };
 }
 

@@ -1,7 +1,7 @@
 import { Router, type NextFunction, type Response } from "express";
 import mongoose from "mongoose";
 import { createHash, timingSafeEqual } from "node:crypto";
-import { requireAuth } from "../middlewares/auth.js";
+import { requireAuth, requireMasterAdmin } from "../middlewares/auth.js";
 import { loadScope, type ScopedRequest } from "../middlewares/scope.js";
 import {
   enqueuePorterJobForOrder,
@@ -15,7 +15,9 @@ import { buildPorterPayloadFromOrder, validatePorterPayload } from "../services/
 const adminRouter = Router();
 const workerRouter = Router();
 const VALID_WORKER_RESULTS = new Set(["ready_for_review", "failed"]);
+const VALID_SETUP_RESULTS = new Set(["succeeded", "failed"]);
 const ACTIVE_JOB_STATUSES = ["queued", "running", "ready_for_review"];
+const PORTER_SETUP_ID = "scrcpy";
 
 adminRouter.use(requireAuth as any);
 adminRouter.use(loadScope as any);
@@ -32,6 +34,11 @@ function canAccessSubHub(req: ScopedRequest, subHubId: string): boolean {
 function jobIdFromParam(value: unknown) {
   const text = String(value ?? "");
   return mongoose.isValidObjectId(text) ? new mongoose.Types.ObjectId(text) : null;
+}
+
+function isValidScrcpyFolderPath(value: unknown): value is string {
+  const folderPath = String(value ?? "").trim();
+  return folderPath.length <= 260 && /^[A-Za-z]:\\[^\r\n<>:"|?*]+$/.test(folderPath);
 }
 
 function publicJob(job: any) {
@@ -84,6 +91,215 @@ adminRouter.get("/provider", (req: ScopedRequest, res) => {
     return;
   }
   res.json({ provider: getDeliveryProvider() });
+});
+
+adminRouter.get("/setup", requireMasterAdmin as any, async (req: ScopedRequest, res) => {
+  try {
+    const { setupSettings, setupCommands } = await getPorterCollections();
+    const [settings, latestCommand] = await Promise.all([
+      setupSettings.findOne({ _id: PORTER_SETUP_ID as any }),
+      setupCommands.findOne({}, { sort: { createdAt: -1 } }),
+    ]);
+    const workerLastSeen = settings?.workerLastSeen ?? null;
+    const workerOnline = workerLastSeen instanceof Date &&
+      Date.now() - workerLastSeen.getTime() < 15_000;
+    res.json({
+      folderPath: String(settings?.folderPath ?? ""),
+      workerOnline,
+      scrcpyActive: workerOnline && settings?.scrcpyActive === true,
+      phoneConnected: workerOnline && settings?.phoneConnected === true,
+      workerLastSeen,
+      latestCommand: latestCommand ? {
+        id: String(latestCommand._id),
+        type: String(latestCommand.type ?? ""),
+        status: String(latestCommand.status ?? ""),
+        message: String(latestCommand.message ?? ""),
+        createdAt: latestCommand.createdAt ?? null,
+        updatedAt: latestCommand.updatedAt ?? null,
+      } : null,
+    });
+  } catch (error) {
+    req.log.error({ err: error }, "Failed to read Porter setup");
+    res.status(500).json({ error: "InternalError", message: "Failed to read Porter setup." });
+  }
+});
+
+adminRouter.post("/setup/folder", requireMasterAdmin as any, async (req: ScopedRequest, res) => {
+  const folderPath = String(req.body?.folderPath ?? "").trim();
+  if (!isValidScrcpyFolderPath(folderPath)) {
+    res.status(400).json({
+      error: "ValidationError",
+      message: "Enter a full Windows folder path, such as C:\\Tools\\scrcpy-win64-v5.0.1.",
+    });
+    return;
+  }
+  try {
+    const { setupSettings, setupCommands } = await getPorterCollections();
+    const activeCommand = await setupCommands.findOne({ status: { $in: ["queued", "running"] } });
+    if (activeCommand) {
+      res.status(409).json({
+        error: "SetupCommandActive",
+        message: "Wait for the current connection request to finish before changing the saved folder.",
+      });
+      return;
+    }
+    await setupSettings.updateOne(
+      { _id: PORTER_SETUP_ID as any },
+      {
+        $set: {
+          folderPath,
+          folderPathCleared: false,
+          updatedAt: new Date(),
+          updatedBy: req.admin?.email ?? "",
+        },
+      },
+      { upsert: true },
+    );
+    res.json({ folderPath });
+  } catch (error) {
+    req.log.error({ err: error }, "Failed to save Porter scrcpy folder");
+    res.status(500).json({ error: "InternalError", message: "Failed to save the scrcpy folder location." });
+  }
+});
+
+adminRouter.delete("/setup/folder", requireMasterAdmin as any, async (req: ScopedRequest, res) => {
+  try {
+    const { setupSettings, setupCommands } = await getPorterCollections();
+    const activeCommand = await setupCommands.findOne({ status: { $in: ["queued", "running"] } });
+    if (activeCommand) {
+      res.status(409).json({
+        error: "SetupCommandActive",
+        message: "Wait for the current connection request to finish before clearing the saved folder.",
+      });
+      return;
+    }
+    await setupSettings.updateOne(
+      { _id: PORTER_SETUP_ID as any },
+      {
+        $set: {
+          folderPath: "",
+          folderPathCleared: true,
+          updatedAt: new Date(),
+          updatedBy: req.admin?.email ?? "",
+        },
+      },
+      { upsert: true },
+    );
+    res.json({ folderPath: "" });
+  } catch (error) {
+    req.log.error({ err: error }, "Failed to clear Porter scrcpy folder");
+    res.status(500).json({ error: "InternalError", message: "Failed to clear the saved folder location." });
+  }
+});
+
+adminRouter.post("/setup/connect", requireMasterAdmin as any, async (req: ScopedRequest, res) => {
+  const folderPath = String(req.body?.folderPath ?? "").trim();
+  if (!isValidScrcpyFolderPath(folderPath)) {
+    res.status(400).json({
+      error: "ValidationError",
+      message: "Enter a full Windows folder path, such as C:\\Tools\\scrcpy-win64-v5.0.1.",
+    });
+    return;
+  }
+  try {
+    const { setupSettings, setupCommands } = await getPorterCollections();
+    const activeCommand = await setupCommands.findOne({ status: { $in: ["queued", "running"] } });
+    if (activeCommand) {
+      res.status(409).json({
+        error: "SetupCommandActive",
+        message: "A mobile connection request is already queued or running.",
+      });
+      return;
+    }
+    const currentSetup = await setupSettings.findOne({ _id: PORTER_SETUP_ID as any });
+    const workerLastSeen = currentSetup?.workerLastSeen;
+    if (
+      currentSetup?.scrcpyActive === true &&
+      workerLastSeen instanceof Date &&
+      Date.now() - workerLastSeen.getTime() < 15_000
+    ) {
+      res.status(409).json({
+        error: "ScrcpyAlreadyRunning",
+        message: "scrcpy is already connected. Stop the current connection before starting another.",
+      });
+      return;
+    }
+    const now = new Date();
+    await setupSettings.updateOne(
+      { _id: PORTER_SETUP_ID as any },
+      { $set: { folderPath, folderPathCleared: false, updatedAt: now, updatedBy: req.admin?.email ?? "" } },
+      { upsert: true },
+    );
+    const command = {
+      type: "connect_mobile",
+      folderPath,
+      status: "queued",
+      message: "Waiting for the Windows Porter worker.",
+      createdAt: now,
+      updatedAt: now,
+      startedAt: null,
+      finishedAt: null,
+    };
+    const inserted = await setupCommands.insertOne(command);
+    res.status(201).json({
+      command: { id: String(inserted.insertedId), status: command.status, message: command.message },
+      folderPath,
+    });
+  } catch (error) {
+    req.log.error({ err: error }, "Failed to queue Porter mobile connection");
+    res.status(500).json({ error: "InternalError", message: "Failed to queue the mobile connection request." });
+  }
+});
+
+adminRouter.post("/setup/disconnect", requireMasterAdmin as any, async (req: ScopedRequest, res) => {
+  try {
+    const { setupSettings, setupCommands } = await getPorterCollections();
+    const [settings, activeCommand] = await Promise.all([
+      setupSettings.findOne({ _id: PORTER_SETUP_ID as any }),
+      setupCommands.findOne({ status: { $in: ["queued", "running"] } }),
+    ]);
+    if (activeCommand) {
+      res.status(409).json({
+        error: "SetupCommandActive",
+        message: "Wait for the current mobile connection request to finish before stopping it.",
+      });
+      return;
+    }
+    const workerLastSeen = settings?.workerLastSeen;
+    const workerOnline = workerLastSeen instanceof Date &&
+      Date.now() - workerLastSeen.getTime() < 15_000;
+    if (!workerOnline) {
+      res.status(409).json({
+        error: "WorkerOffline",
+        message: "The Windows Porter worker must be online to stop the connection.",
+      });
+      return;
+    }
+    if (settings?.scrcpyActive !== true) {
+      res.status(409).json({
+        error: "ScrcpyNotRunning",
+        message: "There is no active scrcpy connection to stop.",
+      });
+      return;
+    }
+    const now = new Date();
+    const command = {
+      type: "disconnect_mobile",
+      status: "queued",
+      message: "Waiting for the Windows worker to stop scrcpy.",
+      createdAt: now,
+      updatedAt: now,
+      startedAt: null,
+      finishedAt: null,
+    };
+    const inserted = await setupCommands.insertOne(command);
+    res.status(201).json({
+      command: { id: String(inserted.insertedId), status: command.status, message: command.message },
+    });
+  } catch (error) {
+    req.log.error({ err: error }, "Failed to queue Porter mobile disconnection");
+    res.status(500).json({ error: "InternalError", message: "Failed to queue the stop request." });
+  }
 });
 
 adminRouter.get("/", async (req: ScopedRequest, res) => {
@@ -306,6 +522,126 @@ adminRouter.post("/:id/booked", async (req: ScopedRequest, res) => {
 });
 
 workerRouter.use(requireWorkerToken as any);
+
+workerRouter.post("/porter-setup/heartbeat", async (req: any, res) => {
+  const localFolder = String(req.body?.folderPath ?? "").trim();
+  if (localFolder && !isValidScrcpyFolderPath(localFolder)) {
+    res.status(400).json({ error: "ValidationError", message: "The worker reported an invalid scrcpy folder path." });
+    return;
+  }
+  try {
+    const { setupSettings } = await getPorterCollections();
+    const now = new Date();
+    await setupSettings.updateOne(
+      { _id: PORTER_SETUP_ID as any },
+      {
+        $set: {
+          workerLastSeen: now,
+          scrcpyActive: req.body?.scrcpyActive === true,
+          phoneConnected: req.body?.phoneConnected === true,
+        },
+      },
+      { upsert: true },
+    );
+    if (localFolder) {
+      await setupSettings.updateOne(
+        {
+          _id: PORTER_SETUP_ID as any,
+          folderPathCleared: { $ne: true },
+          $or: [{ folderPath: { $exists: false } }, { folderPath: "" }],
+        },
+        { $set: { folderPath: localFolder } },
+      );
+    }
+    const settings = await setupSettings.findOne({ _id: PORTER_SETUP_ID as any });
+    res.json({
+      folderPath: String(settings?.folderPath ?? ""),
+      folderPathCleared: settings?.folderPathCleared === true,
+    });
+  } catch (error) {
+    req.log.error({ err: error }, "Porter worker heartbeat failed");
+    res.status(500).json({ error: "InternalError", message: "Could not update Porter worker status." });
+  }
+});
+
+workerRouter.get("/porter-setup/commands/next", async (req: any, res) => {
+  try {
+    const { setupCommands } = await getPorterCollections();
+    const now = new Date();
+    const command = await setupCommands.findOneAndUpdate(
+      { status: "queued", type: { $in: ["connect_mobile", "disconnect_mobile"] } },
+      {
+        $set: {
+          status: "running",
+          startedAt: now,
+          updatedAt: now,
+          message: "Processing the mobile connection request on the Windows PC.",
+        },
+      },
+      { sort: { createdAt: 1 }, returnDocument: "after" },
+    );
+    if (!command) {
+      res.json({ command: null });
+      return;
+    }
+    res.json({
+      command: {
+        id: String(command._id),
+        type: String(command.type ?? ""),
+        folderPath: String(command.folderPath ?? ""),
+      },
+    });
+  } catch (error) {
+    req.log.error({ err: error }, "Porter worker could not claim a setup command");
+    res.status(500).json({ error: "InternalError", message: "Could not claim the Porter setup command." });
+  }
+});
+
+workerRouter.post("/porter-setup/commands/:id/result", async (req: any, res) => {
+  const id = jobIdFromParam(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: "ValidationError", message: "Invalid Porter setup command ID." });
+    return;
+  }
+  const status = String(req.body?.status ?? "");
+  if (!VALID_SETUP_RESULTS.has(status)) {
+    res.status(400).json({ error: "ValidationError", message: "Setup result must be succeeded or failed." });
+    return;
+  }
+  try {
+    const { setupSettings, setupCommands } = await getPorterCollections();
+    const now = new Date();
+    const message = String(req.body?.message ?? "").trim().slice(0, 300);
+    const command = await setupCommands.findOne({ _id: id, status: "running" });
+    if (!command) {
+      res.status(409).json({ error: "InvalidCommandState", message: "This setup command is no longer running." });
+      return;
+    }
+    const result = await setupCommands.updateOne(
+      { _id: id, status: "running" },
+      { $set: { status, message, updatedAt: now, finishedAt: now } },
+    );
+    if (result.matchedCount === 0) {
+      res.status(409).json({ error: "InvalidCommandState", message: "This setup command is no longer running." });
+      return;
+    }
+    if (command.type === "disconnect_mobile" && status === "succeeded") {
+      await setupSettings.updateOne(
+        { _id: PORTER_SETUP_ID as any },
+        { $set: { scrcpyActive: false, phoneConnected: false } },
+      );
+    } else if (command.type === "connect_mobile") {
+      await setupSettings.updateOne(
+        { _id: PORTER_SETUP_ID as any },
+        { $set: { scrcpyActive: status === "succeeded", phoneConnected: status === "succeeded" } },
+      );
+    }
+    res.json({ accepted: true, status });
+  } catch (error) {
+    req.log.error({ err: error }, "Porter worker could not report setup result");
+    res.status(500).json({ error: "InternalError", message: "Could not save the Porter setup result." });
+  }
+});
 
 workerRouter.get("/porter-jobs/next", async (req: any, res) => {
   try {

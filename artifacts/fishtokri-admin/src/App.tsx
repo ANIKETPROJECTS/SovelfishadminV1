@@ -14,6 +14,7 @@ import DeliveryHubs from "@/pages/delivery-hubs";
 import Hubs from "@/pages/hubs";
 import HubDetail from "@/pages/hub-detail";
 import AdminUsers from "@/pages/admin-users";
+import PorterSetup from "@/pages/porter-setup";
 import Customers from "@/pages/customers";
 import Orders from "@/pages/orders";
 import ComingSoon from "@/pages/coming-soon";
@@ -241,6 +242,9 @@ function App() {
             {/* Admin Users — Master Admin only */}
             <Route path="/admin-users">
               <ProtectedRoute component={AdminUsers} allowedRoles={MASTER_ONLY} />
+            </Route>
+            <Route path="/porter-setup">
+              <ProtectedRoute component={PorterSetup} allowedRoles={MASTER_ONLY} />
             </Route>
 
             {/* Customers — all admin roles */}
