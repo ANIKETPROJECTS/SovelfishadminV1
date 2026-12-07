@@ -139,10 +139,14 @@ async function main() {
       shell: false,
       stdio: "ignore",
     });
-    await new Promise((resolve) => {
-      killer.once("error", resolve);
+    const exitCode = await new Promise((resolve) => {
+      killer.once("error", () => resolve(null));
       killer.once("close", resolve);
     });
+    if (exitCode !== 0 && child.exitCode === null) {
+      throw new Error("Windows could not terminate the worker process tree.");
+    }
+    logLauncher("Force-stopped the worker process tree after the stop wait expired.");
   }
 
   logLauncher("Running. Waiting for Admin connection requests.");
@@ -150,7 +154,11 @@ async function main() {
     try {
       const state = await api("/api/worker/porter-launcher/heartbeat", {
         method: "POST",
-        body: JSON.stringify({ toolsFolder: SCRIPT_DIR, launcherMessage }),
+        body: JSON.stringify({
+          toolsFolder: SCRIPT_DIR,
+          launcherMessage,
+          workerRunning: Boolean(workerProcess && workerProcess.exitCode === null),
+        }),
       });
       launcherMessage = "";
       if (state.shouldRunWorker) {

@@ -480,6 +480,10 @@ adminRouter.post("/setup/disconnect", requireMasterAdmin as any, async (req: Sco
       finishedAt: null,
     };
     const inserted = await setupCommands.insertOne(command);
+    await setupSettings.updateOne(
+      { _id: PORTER_SETUP_ID as any },
+      { $set: { desiredWorkerRunning: false, updatedAt: now } },
+    );
     res.status(201).json({
       command: { id: String(inserted.insertedId), status: command.status, message: command.message },
     });
@@ -713,15 +717,17 @@ workerRouter.use(requireWorkerToken as any);
 workerRouter.post("/porter-launcher/heartbeat", async (req: any, res) => {
   const localToolsFolder = String(req.body?.toolsFolder ?? "").trim();
   const launcherMessage = String(req.body?.launcherMessage ?? "").trim().slice(0, 300);
+  const workerRunningReported = typeof req.body?.workerRunning === "boolean";
+  const workerRunning = req.body?.workerRunning === true;
   if (localToolsFolder && !isValidScrcpyFolderPath(localToolsFolder)) {
     res.status(400).json({ error: "ValidationError", message: "The launcher reported an invalid Tools folder." });
     return;
   }
   try {
-    const { setupSettings } = await getPorterCollections();
+    const { setupSettings, setupCommands } = await getPorterCollections();
     await setupSettings.updateOne(
       { _id: PORTER_SETUP_ID as any },
-      { $set: { launcherLastSeen: new Date(), launcherMessage } },
+      { $set: { launcherLastSeen: new Date(), launcherMessage, launcherWorkerRunning: workerRunning } },
       { upsert: true },
     );
     if (localToolsFolder) {
@@ -735,6 +741,40 @@ workerRouter.post("/porter-launcher/heartbeat", async (req: any, res) => {
       );
     }
     const settings = await setupSettings.findOne({ _id: PORTER_SETUP_ID as any });
+    if (settings?.desiredWorkerRunning !== true) {
+      const stopCommand = await setupCommands.findOne({
+        type: "disconnect_mobile",
+        status: { $in: ["queued", "running"] },
+      });
+      const stopRequestedAt = stopCommand?.createdAt instanceof Date ? stopCommand.createdAt.getTime() : 0;
+      const workerLastSeen = settings?.workerLastSeen;
+      const workerIsStale = !(workerLastSeen instanceof Date) || Date.now() - workerLastSeen.getTime() > 15_000;
+      const launcherConfirmedStopped = workerRunningReported && !workerRunning;
+      const legacyLauncherStopExpired = !workerRunningReported &&
+        stopRequestedAt > 0 &&
+        Date.now() - stopRequestedAt > 40_000 &&
+        workerIsStale;
+      if (stopCommand && (launcherConfirmedStopped || legacyLauncherStopExpired)) {
+        const now = new Date();
+        await setupCommands.updateOne(
+          { _id: stopCommand._id, status: { $in: ["queued", "running"] } },
+          {
+            $set: {
+              status: "succeeded",
+              message: launcherConfirmedStopped
+                ? "The launcher confirmed that the worker and scrcpy have stopped."
+                : "The worker stopped responding and its shutdown timeout expired.",
+              updatedAt: now,
+              finishedAt: now,
+            },
+          },
+        );
+        await setupSettings.updateOne(
+          { _id: PORTER_SETUP_ID as any },
+          { $set: { scrcpyActive: false, phoneConnected: false, desiredWorkerRunning: false } },
+        );
+      }
+    }
     res.json({
       toolsFolder: String(settings?.workerFolderPath ?? ""),
       toolsFolderCleared: settings?.workerFolderCleared === true,
