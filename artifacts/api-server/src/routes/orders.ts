@@ -38,6 +38,11 @@ import { DIRECT_ORDER_ONLY, TIMESLOT_FEATURE_ENABLED } from "../lib/feature-flag
 import { ensureCityAreasInitialized } from "../services/city-areas.mjs";
 import { deleteOrderVoiceNoteFiles } from "../services/order-voice-note-storage.mjs";
 import { getOrderVoiceNotesDirectoryForSubHub } from "../services/sub-hub-audio-recordings.js";
+import {
+  attachPorterDispatchToOrders,
+  enqueuePorterJobForOrder,
+  getDeliveryProvider,
+} from "../services/porter-jobs.js";
 
 const router = Router();
 router.use(requireAuth as any);
@@ -868,7 +873,12 @@ router.get("/", async (req: ScopedRequest, res) => {
       db.collection(COLLECTION).countDocuments(scopedFilter),
     ]);
 
-    const displayOrders = await enrichOrderTimeslots(orders as any[], req.log);
+    let displayOrders = await enrichOrderTimeslots(orders as any[], req.log);
+    try {
+      displayOrders = await attachPorterDispatchToOrders(displayOrders as any[]);
+    } catch (error) {
+      req.log.error({ err: error }, "Could not attach Porter job status to the order list");
+    }
     let mongoServerNow = new Date();
     if (displayOrders.some((order: any) => isFtwPaymentOnHold(order) && String(order.paymentStatus).toLowerCase() === "pending")) {
       try {
@@ -2323,6 +2333,13 @@ router.get("/:id", async (req: ScopedRequest, res) => {
 
 // POST /api/orders/borzo-batch — dispatch paid orders as one Borzo route.
 router.post("/borzo-batch", async (req: ScopedRequest, res) => {
+  if (getDeliveryProvider() !== "borzo") {
+    res.status(409).json({
+      error: "ProviderMismatch",
+      message: "Borzo batch dispatch is disabled while Porter is the selected delivery provider.",
+    });
+    return;
+  }
   const attemptedAt = new Date();
   const claimedOrders: Array<{ order: any; previousDispatch: any }> = [];
   let batchId = "";
@@ -3259,13 +3276,54 @@ router.put("/:id", async (req: ScopedRequest, res) => {
     }
 
     let borzoResult: any;
+    let porterResult: any;
     const orderAfterUpdate = result as any;
     const borzoOrderIsEligible =
       status === "confirmed" &&
       orderAfterUpdate.deliveryType !== "takeaway" &&
       isBorzoOrder(orderAfterUpdate) &&
       !isFuturePreorderOrder(orderAfterUpdate);
+    const provider = getDeliveryProvider();
+    const shouldAttemptPorter =
+      provider === "porter" &&
+      status === "confirmed" &&
+      String(prev.status ?? "") !== "confirmed" &&
+      orderAfterUpdate.deliveryType !== "takeaway" &&
+      isBorzoOrder(orderAfterUpdate) &&
+      !isFuturePreorderOrder(orderAfterUpdate);
+
+    if (shouldAttemptPorter) {
+      try {
+        const job = await enqueuePorterJobForOrder(orderAfterUpdate);
+        porterResult = {
+          jobId: String(job._id),
+          status: job.status,
+          errorMessage: job.errorMessage || "",
+        };
+        orderAfterUpdate.porterDispatch = {
+          jobId: String(job._id),
+          status: job.status,
+          errorMessage: job.errorMessage || "",
+          updatedAt: job.updatedAt ?? job.createdAt,
+          ...(job.trackingReference ? { trackingReference: job.trackingReference } : {}),
+        };
+      } catch (porterError: any) {
+        const errorMessage = "Could not create the Porter booking job. Check the server and retry.";
+        req.log.error(
+          { err: porterError, orderId: String(orderAfterUpdate.orderId ?? "") },
+          "Porter job creation failed after order acceptance",
+        );
+        await conn.db.collection(COLLECTION).updateOne(
+          { _id: oid },
+          { $set: { porterDispatch: { status: "failed", errorMessage, updatedAt: new Date() } } },
+        );
+        orderAfterUpdate.porterDispatch = { status: "failed", errorMessage };
+        porterResult = { status: "failed", errorMessage };
+      }
+    }
+
     const shouldAttemptBorzo =
+      provider === "borzo" &&
       borzoOrderIsEligible &&
       (
         String(prev.status ?? "") !== "confirmed" ||
@@ -3439,7 +3497,11 @@ router.put("/:id", async (req: ScopedRequest, res) => {
     }
 
     if (borzoResult) borzoResult.serverRequestId = req.id;
-    res.json({ order: result, ...(borzoResult ? { borzo: borzoResult } : {}) });
+    res.json({
+      order: result,
+      ...(borzoResult ? { borzo: borzoResult } : {}),
+      ...(porterResult ? { porter: porterResult } : {}),
+    });
 
     // --- WhatsApp notifications (fire-and-forget, never blocks the response) ---
     if (status !== undefined && String(status) !== String(prev.status ?? "")) {

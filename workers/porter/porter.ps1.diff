@@ -1,0 +1,29 @@
+--- porter.ps1 (original settings)
++++ porter.ps1 (parameterized settings)
+@@
+-param([switch]$List)
+-
+-# ===================== SETTINGS =====================
+-$Lat = "19.211018"
+-$Lng = "72.959795"
+-$House = "Flat 101"
+-$RName = "Test Customer"
+-$RPhone = "9999999999"
+-$UseMyNumber = $true
+-$SaveAs = "Home"          # Home, Shop, Other or None
++param(
++  [string]$Lat = "19.211018",
++  [string]$Lng = "72.959795",
++  [string]$House = "Flat 101",
++  [string]$RName = "Test Customer",
++  [string]$RPhone = "9999999999",
++  [bool]$UseMyNumber = $true,
++  [ValidateSet("Home", "Shop", "Other", "None")]
++  [string]$SaveAs = "Home",
++  [switch]$List
++)
++
++# ===================== SETTINGS =====================
+ 
+Only the top settings block changed. Screen taps, waits, checks, and the final
+"Book 2 Wheeler" safety stop remain unchanged.

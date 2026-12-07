@@ -1,0 +1,376 @@
+param(
+  [string]$Lat = "19.211018",
+  [string]$Lng = "72.959795",
+  [string]$House = "Flat 101",
+  [string]$RName = "Test Customer",
+  [string]$RPhone = "9999999999",
+  [bool]$UseMyNumber = $true,
+  [ValidateSet("Home", "Shop", "Other", "None")]
+  [string]$SaveAs = "Home",
+  [switch]$List
+)
+
+# ===================== SETTINGS =====================
+$WaitSuggest = 1.5        # seconds for the suggestion list to load
+$WaitDetails = 2.5        # minimum seconds to let the details screen load
+$Timeout = 12             # max seconds to wait for each screen
+# Fixed positions on a 1080x2400 screen (used where the screen cannot be read)
+$DropX = 528;    $DropY = 545
+$FirstX = 540;   $FirstY = 790
+$HouseX = 540;   $HouseY = 1264
+$NameX = 400;    $NameY = 1458
+$PhoneX = 400;   $PhoneY = 1651
+$MyNumX = 80;    $MyNumY = 1791
+$HomeX = 166;    $ShopX = 350;   $OtherX = 530;   $ChipY = 2015
+$ConfirmX = 538; $ConfirmY = 2221
+$ProceedX = 540; $ProceedY = 2221
+$GoodsBtnX = 540; $GoodsBtnY = 2221
+$GoodsConfirmX = 540; $GoodsConfirmY = 2235
+# ====================================================
+
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Drawing
+$adb = Join-Path $PSScriptRoot "adb.exe"
+if (-not (Test-Path $adb)) { $adb = "adb" }
+
+$dev = (& $adb devices) | Select-String "\sdevice$"
+if (-not $dev) { Write-Host "Phone not connected. Run: adb connect IP:PORT"; exit 1 }
+
+$wm = (& $adb shell wm size) -join " "
+$mm = [regex]::Matches($wm, '(\d+)x(\d+)')
+if ($mm.Count -eq 0) { Write-Host "Cannot read the phone screen size"; exit 1 }
+$W = [int]$mm[$mm.Count - 1].Groups[1].Value
+$H = [int]$mm[$mm.Count - 1].Groups[2].Value
+$sx = $W / 1080.0
+$sy = $H / 2400.0
+
+function Fail([string]$msg) {
+  Write-Host ""
+  Write-Host "STOPPED: $msg"
+  Write-Host "Nothing further was pressed. Please check the phone."
+  exit 1
+}
+
+# Reads every labelled element on the phone screen. Returns an empty list if unreadable.
+function Read-Screen {
+  for ($t = 0; $t -lt 3; $t++) {
+    $raw = (& $adb exec-out uiautomator dump /dev/tty 2>$null) -join "`n"
+    $s = $raw.IndexOf("<?xml")
+    $e = $raw.LastIndexOf("</hierarchy>")
+    if ($s -ge 0 -and $e -gt $s) {
+      try {
+        [xml]$x = $raw.Substring($s, $e - $s + 12)
+        $list = @()
+        foreach ($n in $x.SelectNodes("//node")) {
+          if ($n.GetAttribute("bounds") -match '\[(\d+),(\d+)\]\[(\d+),(\d+)\]') {
+            $x1 = [int]$Matches[1]; $y1 = [int]$Matches[2]
+            $x2 = [int]$Matches[3]; $y2 = [int]$Matches[4]
+            if ($x2 -le $x1 -or $y2 -le $y1) { continue }
+            $labels = @()
+            foreach ($a in @("text", "content-desc", "hint")) {
+              $v = $n.GetAttribute($a)
+              if (-not [string]::IsNullOrWhiteSpace($v)) { $labels += $v.Trim() }
+            }
+            $list += [pscustomobject]@{
+              Labels = $labels
+              X1 = $x1; Y1 = $y1; X2 = $x2; Y2 = $y2
+              CX = [int](($x1 + $x2) / 2); CY = [int](($y1 + $y2) / 2)
+            }
+          }
+        }
+        if ($list.Count -gt 0) { return ,$list }
+      } catch {}
+    }
+    Start-Sleep -Milliseconds 300
+  }
+  return ,@()
+}
+
+function Is-Match($node, [string]$text, [string]$mode) {
+  foreach ($l in $node.Labels) {
+    $first = ($l -split "`n")[0].Trim()
+    if ($mode -eq "exact") {
+      if ($l -eq $text -or $first -eq $text) { return $true }
+    } elseif ($mode -eq "starts") {
+      if ($l.StartsWith($text)) { return $true }
+    } else {
+      if ($l.Contains($text)) { return $true }
+    }
+  }
+  return $false
+}
+
+# Finds the smallest element whose label matches
+function Find-Node($scr, [string]$text, [string]$mode) {
+  $best = $null
+  $bestA = [int64]::MaxValue
+  foreach ($n in $scr) {
+    if (Is-Match $n $text $mode) {
+      $a = [int64]($n.X2 - $n.X1) * [int64]($n.Y2 - $n.Y1)
+      if ($a -lt $bestA) { $best = $n; $bestA = $a }
+    }
+  }
+  return $best
+}
+
+# Waits up to $timeout seconds for a label. Returns the node, or $null if not found.
+function Wait-Find([string]$text, [string]$mode, [double]$timeout) {
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  do {
+    $scr = Read-Screen
+    if ($scr.Count -gt 0) {
+      $n = Find-Node $scr $text $mode
+      if ($n) { return $n }
+    }
+  } while ($sw.Elapsed.TotalSeconds -lt $timeout)
+  return $null
+}
+
+function Tap-Node($n) { & $adb shell input tap $n.CX $n.CY | Out-Null }
+function Tap-XY($x, $y) { & $adb shell input tap ([int]($x * $sx)) ([int]($y * $sy)) | Out-Null }
+
+function Hide-Kb {
+  $c = (& $adb shell "dumpsys input_method | grep -c mInputShown=true") -join ""
+  if ($c -match '[1-9]') { & $adb shell input keyevent 4 | Out-Null }
+  Start-Sleep -Milliseconds 300
+}
+
+function Type-Field($x, $y, [string]$txt) {
+  Tap-XY $x $y
+  Start-Sleep -Milliseconds 350
+  $t = $txt.Replace(" ", "%s")
+  & $adb shell "input text '$t'" | Out-Null
+  Hide-Kb
+}
+
+# ---------- screenshot colour checks ----------
+function Get-Shot {
+  $tmp = Join-Path $env:TEMP "porter_shot.png"
+  try {
+    if (Test-Path $tmp) { Remove-Item $tmp -Force }
+    & $adb shell screencap -p /sdcard/porter_shot.png 2>$null | Out-Null
+    & $adb pull /sdcard/porter_shot.png $tmp 2>$null | Out-Null
+    if (-not (Test-Path $tmp)) { return $null }
+    $bytes = [IO.File]::ReadAllBytes($tmp)
+    $ms = New-Object IO.MemoryStream(, $bytes)
+    return (New-Object System.Drawing.Bitmap($ms))
+  } catch { return $null }
+}
+
+# $true = row has the blue selected background, $false = white, $null = could not check
+function Row-Selected($cy) {
+  $bmp = Get-Shot
+  if (-not $bmp) { return $null }
+  try {
+    $py = [int]($cy * $bmp.Height / $H)
+    if ($py -lt 0 -or $py -ge $bmp.Height) { return $null }
+    $hits = 0
+    foreach ($xf in @(0.58, 0.64, 0.70)) {
+      $c = $bmp.GetPixel([int]($xf * $bmp.Width), $py)
+      if (($c.B - $c.R) -ge 10 -and $c.B -ge 230) { $hits++ }
+    }
+    return ($hits -ge 2)
+  } catch { return $null } finally { $bmp.Dispose() }
+}
+
+# $true = the bottom button is solid blue (enabled), $false = pale (disabled), $null = could not check
+function Button-Enabled($cy) {
+  $bmp = Get-Shot
+  if (-not $bmp) { return $null }
+  try {
+    $py = [int]($cy * $bmp.Height / $H)
+    if ($py -lt 0 -or $py -ge $bmp.Height) { return $null }
+    $c = $bmp.GetPixel([int](0.22 * $bmp.Width), $py)
+    return ($c.R -lt 120 -and $c.B -gt 180)
+  } catch { return $null } finally { $bmp.Dispose() }
+}
+
+# ---------- list mode (diagnostic) ----------
+if ($List) {
+  $scr = Read-Screen
+  if ($scr.Count -eq 0) { Write-Host "Could not read the screen."; exit 1 }
+  foreach ($n in $scr) {
+    if ($n.Labels.Count -gt 0) {
+      $lab = ($n.Labels -join " | ") -replace "`n", " / "
+      Write-Host ("[{0},{1}]-[{2},{3}]  {4}" -f $n.X1, $n.Y1, $n.X2, $n.Y2, $lab)
+    }
+  }
+  exit 0
+}
+
+# ---------- 1. Home: 2 Wheeler ----------
+Write-Host "[1] Home: selecting 2 Wheeler..."
+$tile = Wait-Find "2 Wheeler" "exact" $Timeout
+if (-not $tile) { Fail "Could not find the '2 Wheeler' tile. Is Porter on the Home screen?" }
+Tap-Node $tile
+
+# ---------- 2. Drop location ----------
+Write-Host "[2] Entering drop coordinates $Lat,$Lng ..."
+$drop = Wait-Find "Where is your Drop" "contains" 5
+if ($drop) { Tap-Node $drop } else { Tap-XY $DropX $DropY }
+Start-Sleep -Milliseconds 400
+& $adb shell "input text '$Lat,$Lng'" | Out-Null
+Start-Sleep -Milliseconds ([int]($WaitSuggest * 1000))
+Tap-XY $FirstX $FirstY
+
+Write-Host "    waiting for the details screen..."
+$markers = @("Receiver", "Save as", "Use my mobile number", "Enter Contact Details", "Confirm and Proceed", "Apartment")
+$sw = [Diagnostics.Stopwatch]::StartNew()
+$seen = $false
+$stillSearch = $false
+while ($sw.Elapsed.TotalSeconds -lt 5 -and -not $seen) {
+  $scr = Read-Screen
+  if ($scr.Count -gt 0) {
+    foreach ($m in $markers) {
+      if (Find-Node $scr $m "contains") { $seen = $true; break }
+    }
+    if (-not $seen) {
+      foreach ($n in $scr) {
+        foreach ($l in $n.Labels) { if ($l.Contains($Lat)) { $stillSearch = $true } }
+      }
+    }
+  }
+}
+if ($seen) {
+  Write-Host "    details screen detected"
+} elseif ($stillSearch) {
+  Fail "The drop search is still showing, so the first suggestion was not selected"
+} else {
+  Write-Host "    (details screen text cannot be read, continuing after a fixed wait)"
+}
+$left = $WaitDetails - $sw.Elapsed.TotalSeconds
+if ($left -gt 0) { Start-Sleep -Milliseconds ([int]($left * 1000)) }
+
+# ---------- 3. Details (fixed positions) ----------
+Write-Host "[3] Filling details..."
+Type-Field $HouseX $HouseY $House
+Type-Field $NameX $NameY $RName
+Type-Field $PhoneX $PhoneY $RPhone
+
+if ($UseMyNumber) {
+  Write-Host "    ticking Use my mobile number..."
+  Tap-XY $MyNumX $MyNumY
+  Start-Sleep -Milliseconds 300
+}
+
+if ($SaveAs -eq "Home")  { Write-Host "    selecting Home...";  Tap-XY $HomeX  $ChipY; Start-Sleep -Milliseconds 300 }
+if ($SaveAs -eq "Shop")  { Write-Host "    selecting Shop...";  Tap-XY $ShopX  $ChipY; Start-Sleep -Milliseconds 300 }
+if ($SaveAs -eq "Other") { Write-Host "    selecting Other..."; Tap-XY $OtherX $ChipY; Start-Sleep -Milliseconds 300 }
+
+Write-Host "[4] Pressing the bottom button (Confirm and Proceed)..."
+Tap-XY $ConfirmX $ConfirmY
+
+# ---------- 5. Vehicle ----------
+Write-Host "[5] Select Vehicle: Proceed with 2 Wheeler..."
+$btn = Wait-Find "Proceed with" "contains" 6
+if ($btn) {
+  if (-not (Is-Match $btn "Proceed with 2 Wheeler" "contains")) {
+    $scr = Read-Screen
+    $row = Find-Node $scr "2 Wheeler" "starts"
+    if (-not $row) { Fail "The button says something other than 2 Wheeler and the 2 Wheeler row was not found" }
+    Tap-Node $row
+    Start-Sleep -Milliseconds 700
+    $btn = Wait-Find "Proceed with 2 Wheeler" "contains" 6
+    if (-not $btn) { Fail "Could not select 2 Wheeler" }
+  }
+  Tap-Node $btn
+} else {
+  Write-Host "    (button text cannot be read, using the fixed button; 2 Wheeler is the default)"
+  Start-Sleep -Milliseconds 1500
+  Tap-XY $ProceedX $ProceedY
+}
+
+# ---------- 6. Choose goods type ----------
+Write-Host "[6] Review Booking: Choose Goods Type..."
+$gb = Wait-Find "Choose Goods Type" "contains" 6
+if ($gb) {
+  Tap-Node $gb
+} else {
+  Write-Host "    (button text cannot be read, using the fixed button)"
+  Start-Sleep -Milliseconds 1500
+  Tap-XY $GoodsBtnX $GoodsBtnY
+}
+Start-Sleep -Milliseconds 1000
+
+# ---------- 7. FMCG ----------
+Write-Host "[7] Selecting FMCG Products..."
+$item = "FMCG Products"
+
+function Find-Goods($scr) {
+  $best = $null
+  foreach ($n in $scr) {
+    if (-not (Is-Match $n $item "starts")) { continue }
+    if ($n.CY -lt ($H * 0.20) -or $n.CY -gt ($H * 0.76)) { continue }
+    if ($best -eq $null -or $n.CY -lt $best.CY) { $best = $n }
+  }
+  return $best
+}
+
+function Swipe([string]$dir) {
+  $x = [int]($W / 2); $a = [int]($H * 0.62); $b = [int]($H * 0.34)
+  if ($dir -eq "down") { & $adb shell input swipe $x $a $x $b 300 | Out-Null }
+  else { & $adb shell input swipe $x $b $x $a 300 | Out-Null }
+  Start-Sleep -Milliseconds 500
+}
+
+# give the list a few seconds to appear
+$sw = [Diagnostics.Stopwatch]::StartNew()
+$scr = @()
+$hit = $null
+do {
+  $scr = Read-Screen
+  if ($scr.Count -gt 0) { $hit = Find-Goods $scr }
+} while (-not $hit -and $sw.Elapsed.TotalSeconds -lt 4)
+
+$i = 0
+while (-not $hit -and $i -lt 8) { Swipe "down"; $scr = Read-Screen; $hit = Find-Goods $scr; $i++ }
+$i = 0
+while (-not $hit -and $i -lt 16) { Swipe "up"; $scr = Read-Screen; $hit = Find-Goods $scr; $i++ }
+if (-not $hit) { Fail "Could not find '$item' in the goods list. Confirm was not pressed" }
+
+$sel = Row-Selected $hit.CY
+if ($sel -eq $null) { Fail "Could not take a screenshot to check the selection. Confirm was not pressed" }
+
+if ($sel) {
+  Write-Host "    $item row is already highlighted"
+} else {
+  Write-Host "    tapping $item ..."
+  Tap-Node $hit
+  Start-Sleep -Milliseconds 700
+  $scr = Read-Screen
+  $again = Find-Goods $scr
+  if (-not $again) { Fail "After tapping, the '$item' row can no longer be found. Confirm was not pressed" }
+  $hit = $again
+  $sel = Row-Selected $hit.CY
+  if (-not $sel) { Fail "Tapped '$item' but the row is not highlighted. Confirm was not pressed" }
+  Write-Host "    verified: $item row is highlighted"
+}
+
+# ---------- 8. Confirm ----------
+Write-Host "[8] Pressing Confirm..."
+$conf = $null
+foreach ($n in $scr) {
+  if (Is-Match $n "Confirm" "exact") {
+    if ($conf -eq $null -or $n.CY -gt $conf.CY) { $conf = $n }
+  }
+}
+if ($conf) { $cx = $conf.CX; $cy = $conf.CY } else { $cx = [int]($GoodsConfirmX * $sx); $cy = [int]($GoodsConfirmY * $sy) }
+
+$enabled = $null
+for ($k = 0; $k -lt 4; $k++) {
+  $enabled = Button-Enabled $cy
+  if ($enabled) { break }
+  Start-Sleep -Milliseconds 400
+}
+if ($enabled -ne $true) { Fail "The Confirm button still looks disabled, so it was not pressed" }
+
+& $adb shell input tap $cx $cy | Out-Null
+
+$final = Wait-Find "Book 2 Wheeler" "contains" 8
+if ($final) {
+  Write-Host ""
+  Write-Host "Done. On the final Review Booking screen. 'Book 2 Wheeler' was NOT pressed."
+} else {
+  Write-Host ""
+  Write-Host "Pressed Confirm, but could not see 'Book 2 Wheeler'. Please check the phone."
+}

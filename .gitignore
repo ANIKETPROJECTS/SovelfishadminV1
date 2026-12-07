@@ -8,6 +8,7 @@ out-tsc
 .expo
 .expo-shared
 /uploads/order-voice-notes/
+/workers/porter/.env
 
 # dependencies
 node_modules

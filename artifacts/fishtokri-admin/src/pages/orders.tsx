@@ -381,6 +381,18 @@ function StatusBadge({ status, deliveryType }: { status: string; deliveryType?: 
   );
 }
 
+function porterStatusLabel(status: unknown): string {
+  switch (String(status ?? "").trim().toLowerCase()) {
+    case "queued": return "queued";
+    case "running": return "running";
+    case "ready_for_review": return "ready for review";
+    case "failed": return "failed";
+    case "booked": return "booked";
+    case "cancelled": return "cancelled";
+    default: return "not queued";
+  }
+}
+
 const SOLID_STATUS_BG: Record<string, string> = {
   pending: "bg-amber-500",
   confirmed: "bg-blue-600",
@@ -1089,6 +1101,9 @@ export default function Orders() {
 
   // Data
   const [orders, setOrders] = useState<any[]>([]);
+  const [deliveryProvider, setDeliveryProvider] = useState<"porter" | "borzo">("porter");
+  const [porterActionJobId, setPorterActionJobId] = useState("");
+  const [porterTrackingReference, setPorterTrackingReference] = useState("");
   const borzoAutoRefreshInFlightRef = useRef<Set<string>>(new Set());
   const borzoAutoRefreshNextAtRef = useRef<Map<string, number>>(new Map());
   const [mongoServerNow, setMongoServerNow] = useState<string | Date | null>(null);
@@ -2978,7 +2993,9 @@ export default function Orders() {
     }
     return "";
   };
-  const showBatchSelection = !["history", "invoices", "deleted"].includes(activeTab);
+  const showBatchSelection =
+    deliveryProvider === "borzo" &&
+    !["history", "invoices", "deleted"].includes(activeTab);
 
   useEffect(() => {
     setBatchSelectedIds([]);
@@ -3150,6 +3167,32 @@ export default function Orders() {
   useEffect(() => { loadStats(); }, [loadStats]);
   useEffect(() => { setPage(1); }, [activeTab, search, statusFilter, deliveryTypeFilter, dateFrom, dateTo, sortField, sortDir, subHubFilter]);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    let active = true;
+    apiFetch("/api/porter-jobs/provider")
+      .then((result) => {
+        if (active && (result.provider === "porter" || result.provider === "borzo")) {
+          setDeliveryProvider(result.provider);
+        }
+      })
+      .catch(() => {
+        if (active) setDeliveryProvider("porter");
+      });
+    return () => { active = false; };
+  }, []);
+  useEffect(() => {
+    if (!selectedOrder?._id) return;
+    const refreshed = orders.find((order) => String(order._id) === String(selectedOrder._id));
+    if (!refreshed?.porterDispatch) return;
+    if (JSON.stringify(refreshed.porterDispatch) !== JSON.stringify(selectedOrder.porterDispatch ?? null)) {
+      setSelectedOrder((current: any) => current
+        ? { ...current, porterDispatch: refreshed.porterDispatch }
+        : current);
+    }
+  }, [orders, selectedOrder?._id, selectedOrder?.porterDispatch]);
+  useEffect(() => {
+    setPorterTrackingReference(String(selectedOrder?.porterDispatch?.trackingReference ?? ""));
+  }, [selectedOrder?._id]);
 
   // Clear the delivery-date range filter when leaving the "All Orders" tab —
   // it only applies there, so stale values shouldn't bleed into other tabs.
@@ -3381,6 +3424,78 @@ export default function Orders() {
     }
   };
 
+  const updateLocalPorterOrder = useCallback((orderId: string, result: any) => {
+    const dispatch = result?.order?.porterDispatch;
+    if (!dispatch) return;
+    setOrders((current) => current.map((order) =>
+      String(order._id) === orderId ? { ...order, porterDispatch: dispatch } : order,
+    ));
+    setSelectedOrder((current: any) =>
+      current && String(current._id) === orderId
+        ? { ...current, porterDispatch: dispatch }
+        : current,
+    );
+  }, []);
+
+  const retryPorterJob = async (order: any) => {
+    const jobId = String(order?.porterDispatch?.jobId ?? "");
+    if (!jobId) return;
+    setPorterActionJobId(jobId);
+    try {
+      const result = await apiFetch(`/api/porter-jobs/${encodeURIComponent(jobId)}/retry`, { method: "POST" });
+      updateLocalPorterOrder(String(order._id), result);
+      const status = String(result?.job?.status ?? "");
+      toast({
+        title: status === "queued" ? "Porter job queued again" : "Porter job still needs attention",
+        description: status === "queued"
+          ? "The PC worker will retry this booking."
+          : result?.job?.errorMessage || "Check the saved delivery details.",
+        ...(status !== "queued" ? { variant: "destructive" as const } : {}),
+      });
+      await load(true);
+    } catch (error: any) {
+      toast({ title: "Could not retry Porter job", description: error.message, variant: "destructive" });
+    } finally {
+      setPorterActionJobId("");
+    }
+  };
+
+  const cancelPorterJob = async (order: any) => {
+    const jobId = String(order?.porterDispatch?.jobId ?? "");
+    if (!jobId) return;
+    setPorterActionJobId(jobId);
+    try {
+      const result = await apiFetch(`/api/porter-jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
+      updateLocalPorterOrder(String(order._id), result);
+      toast({ title: "Queued Porter job cancelled" });
+      await load(true);
+    } catch (error: any) {
+      toast({ title: "Could not cancel Porter job", description: error.message, variant: "destructive" });
+    } finally {
+      setPorterActionJobId("");
+    }
+  };
+
+  const markPorterJobBooked = async (order: any) => {
+    const jobId = String(order?.porterDispatch?.jobId ?? "");
+    if (!jobId) return;
+    setPorterActionJobId(jobId);
+    try {
+      const result = await apiFetch(`/api/porter-jobs/${encodeURIComponent(jobId)}/booked`, {
+        method: "POST",
+        body: JSON.stringify({ trackingReference: porterTrackingReference }),
+      });
+      updateLocalPorterOrder(String(order._id), result);
+      setPorterTrackingReference("");
+      toast({ title: "Porter booking marked as booked" });
+      await load(true);
+    } catch (error: any) {
+      toast({ title: "Could not mark Porter booking", description: error.message, variant: "destructive" });
+    } finally {
+      setPorterActionJobId("");
+    }
+  };
+
   const acceptOrder = async (order: any, overrideSubHubId?: string, overrideSubHubName?: string) => {
     if (isFutureScheduledOrder(order)) {
       toast({
@@ -3435,10 +3550,7 @@ export default function Orders() {
         payload.subHubId = overrideSubHubId;
         payload.subHubName = overrideSubHubName ?? "";
       }
-      console.log(
-        `[WhatsApp] acceptOrder → orderId=${order.orderId || orderId} customer=${order.customerName} phone=${order.phone} ` +
-        `pending → confirmed | WA template: fishtokri_order_confirmed`
-      );
+      console.info(`[Orders] Accepting order ${order.orderId || orderId}.`);
       const updateResult = await apiFetch(`/api/orders/${orderId}`, { method: "PUT", body: JSON.stringify(payload) });
       logBorzoDispatchResult(String(order.orderId || orderId), updateResult.borzo);
       if (updateResult.borzo && !updateResult.borzo.success) {
@@ -3446,12 +3558,23 @@ export default function Orders() {
       }
       const borzoFailed = updateResult.borzo && !updateResult.borzo.success;
       const borzoWasSent = updateResult.borzo?.status === "sent";
+      const porterDispatch = updateResult.order?.porterDispatch;
+      const porterFailed = deliveryProvider === "porter" && porterDispatch?.status === "failed";
+      const porterQueued = deliveryProvider === "porter" && porterDispatch?.status === "queued";
       toast({
-        title: borzoFailed ? "Order confirmed; Borzo submission failed" : "Order accepted",
+        title: borzoFailed
+          ? "Order confirmed; Borzo submission failed"
+          : porterFailed
+            ? "Order accepted; Porter needs attention"
+            : "Order accepted",
         description: borzoFailed
           ? updateResult.borzo.error?.message ?? updateResult.borzo.message ?? "Check the browser console for Borzo details."
           : borzoWasSent
             ? `Borzo accepted order ${updateResult.borzo.borzoOrderId ?? ""} (status: ${updateResult.borzo.borzoOrderStatus ?? "new"}).`
+            : porterFailed
+              ? porterDispatch.errorMessage || "The Porter job failed validation."
+              : porterQueued
+                ? "Porter job queued. The PC worker will fill the booking; you will review and submit it on the phone."
             : isPorter
               ? "Status set to Confirmed and assigned to Porter Delivery."
               : "Status set to Confirmed.",
@@ -3461,13 +3584,18 @@ export default function Orders() {
         ...o,
         ...payload,
         ...(updateResult.order?.borzoDispatch ? { borzoDispatch: updateResult.order.borzoDispatch } : {}),
+        ...(porterDispatch ? { porterDispatch } : {}),
       } : o));
+      if (porterDispatch) {
+        setSelectedOrder((current: any) =>
+          current && String(current._id) === orderId
+            ? { ...current, porterDispatch }
+            : current,
+        );
+      }
       loadStats();
     } catch (err: any) {
-      console.error(
-        `[Borzo] Confirmation request for ${order.orderId || orderId} failed before a result was received. Check the order and matching Borzo account before retrying.`,
-        err,
-      );
+      console.error(`[Orders] Confirmation request failed for ${order.orderId || orderId}.`);
       toast({ title: "Error", description: err.message, variant: "destructive" });
     } finally {
       setAcceptingId(null);
@@ -4606,6 +4734,35 @@ export default function Orders() {
                           <span className="text-sm font-medium text-orange-700">{o.assignedDeliveryPersonName}</span>
                         ) : (
                           <span className="text-sm text-gray-300 italic">—</span>
+                        )}
+                        {o.porterDispatch && (
+                          <div className="mt-2 max-w-[220px] rounded-md border border-blue-100 bg-blue-50 px-2 py-1.5 text-left">
+                            <p className={`text-[11px] font-bold ${
+                              o.porterDispatch.status === "failed" ? "text-red-700" :
+                              o.porterDispatch.status === "ready_for_review" ? "text-emerald-800" :
+                              "text-blue-800"
+                            }`}>
+                              Porter: {porterStatusLabel(o.porterDispatch.status)}
+                            </p>
+                            {o.porterDispatch.errorMessage && (
+                              <p className="mt-0.5 text-[10px] text-red-700 break-words">
+                                {o.porterDispatch.errorMessage}
+                              </p>
+                            )}
+                            {o.porterDispatch.status === "failed" && o.porterDispatch.jobId && (
+                              <button
+                                type="button"
+                                disabled={porterActionJobId === String(o.porterDispatch.jobId)}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  void retryPorterJob(o);
+                                }}
+                                className="mt-1 rounded bg-white px-2 py-1 text-[10px] font-bold text-blue-700 border border-blue-200 disabled:opacity-50"
+                              >
+                                {porterActionJobId === String(o.porterDispatch.jobId) ? "Retrying…" : "Retry"}
+                              </button>
+                            )}
+                          </div>
                         )}
                       </td>
                       <td className="px-4 py-4 text-center">
@@ -7118,6 +7275,91 @@ export default function Orders() {
                           {selectedOrder.borzoDispatch?.status ?? "not submitted"}
                         </span>
                       </Button>
+                    </div>
+                  )}
+                  {selectedOrder.porterDispatch && (
+                    <div
+                      role="status"
+                      className={`mt-5 rounded-xl border p-4 ${
+                        selectedOrder.porterDispatch.status === "failed"
+                          ? "border-red-200 bg-red-50"
+                          : selectedOrder.porterDispatch.status === "ready_for_review"
+                            ? "border-emerald-200 bg-emerald-50"
+                            : "border-blue-200 bg-blue-50"
+                      }`}
+                    >
+                      <p className="text-sm font-extrabold text-black">
+                        Porter: {porterStatusLabel(selectedOrder.porterDispatch.status)}
+                      </p>
+                      {selectedOrder.porterDispatch.status === "ready_for_review" && (
+                        <>
+                          <p className="mt-1 text-sm font-semibold text-emerald-900">
+                            Porter booking is filled in on the phone. Check the details and press Book 2 Wheeler yourself.
+                          </p>
+                          <Input
+                            value={porterTrackingReference}
+                            onChange={(event) => setPorterTrackingReference(event.target.value)}
+                            placeholder="Optional tracking link or booking reference"
+                            maxLength={300}
+                            className="mt-3 bg-white"
+                            aria-label="Porter tracking link or booking reference"
+                          />
+                          <Button
+                            type="button"
+                            onClick={() => void markPorterJobBooked(selectedOrder)}
+                            disabled={porterActionJobId === String(selectedOrder.porterDispatch.jobId ?? "")}
+                            className="mt-3 w-full bg-emerald-700 text-white hover:bg-emerald-800"
+                          >
+                            {porterActionJobId === String(selectedOrder.porterDispatch.jobId ?? "")
+                              ? "Saving…"
+                              : "Mark as booked"}
+                          </Button>
+                        </>
+                      )}
+                      {selectedOrder.porterDispatch.status === "failed" && (
+                        <>
+                          <p className="mt-1 text-sm font-medium text-red-800">
+                            {selectedOrder.porterDispatch.errorMessage || "The Porter job failed."}
+                          </p>
+                          {selectedOrder.porterDispatch.jobId && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              onClick={() => void retryPorterJob(selectedOrder)}
+                              disabled={porterActionJobId === String(selectedOrder.porterDispatch.jobId)}
+                              className="mt-3 w-full border-red-300 text-red-800"
+                            >
+                              {porterActionJobId === String(selectedOrder.porterDispatch.jobId) ? "Retrying…" : "Retry Porter job"}
+                            </Button>
+                          )}
+                        </>
+                      )}
+                      {selectedOrder.porterDispatch.status === "queued" && (
+                        <div className="mt-3 flex items-center justify-between gap-3">
+                          <p className="text-sm font-medium text-blue-900">Waiting for your PC worker to pick it up.</p>
+                          {selectedOrder.porterDispatch.jobId && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              onClick={() => void cancelPorterJob(selectedOrder)}
+                              disabled={porterActionJobId === String(selectedOrder.porterDispatch.jobId)}
+                              className="shrink-0"
+                            >
+                              Cancel job
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                      {selectedOrder.porterDispatch.status === "running" && (
+                        <p className="mt-1 text-sm font-medium text-blue-900">
+                          The PC worker is filling the booking on the phone. You will still press Book yourself.
+                        </p>
+                      )}
+                      {selectedOrder.porterDispatch.status === "booked" && selectedOrder.porterDispatch.trackingReference && (
+                        <p className="mt-2 break-all text-sm font-semibold text-black">
+                          Reference: {selectedOrder.porterDispatch.trackingReference}
+                        </p>
+                      )}
                     </div>
                   )}
                 </div>

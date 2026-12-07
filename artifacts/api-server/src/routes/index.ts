@@ -24,6 +24,7 @@ import liveChatRouter from "./live-chat";
 import razorpayPaymentsRouter from "./razorpay-payments";
 import locationSearchRouter from "./location-search";
 import orderVoiceNotesRouter from "./order-voice-notes";
+import { porterJobsAdminRouter, porterJobsWorkerRouter } from "./porter-jobs";
 
 const router: IRouter = Router();
 
@@ -37,6 +38,8 @@ router.use("/stats", statsRouter);
 router.use("/upload", uploadRouter);
 router.use("/customers", customersRouter);
 router.use("/orders", ordersRouter);
+router.use("/porter-jobs", porterJobsAdminRouter);
+router.use("/worker", porterJobsWorkerRouter);
 router.use("/vendors", vendorsRouter);
 router.use("/vendor-items", vendorItemsRouter);
 router.use("/retail-invoices", retailInvoicesRouter);

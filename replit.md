@@ -26,6 +26,7 @@ The frontend proxies `/api` requests to the API at port 8080 (configured in `vit
 |---|---|
 | `MONGODB_URI` | MongoDB Atlas connection string |
 | `SESSION_SECRET` | Express session signing |
+| `WORKER_TOKEN` | Authenticates the local Windows Porter phone worker |
 | `CLOUDINARY_CLOUD_NAME` | Optional: Cloudinary image uploads |
 | `CLOUDINARY_API_KEY` | Optional: Cloudinary image uploads |
 | `CLOUDINARY_API_SECRET` | Optional: Cloudinary image uploads |
