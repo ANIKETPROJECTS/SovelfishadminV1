@@ -46,6 +46,12 @@ export async function getPorterCollections() {
   };
 }
 
+export async function isPorterAutoBookingEnabled() {
+  const { setupSettings } = await getPorterCollections();
+  const settings = await setupSettings.findOne({ _id: "scrcpy" as any });
+  return settings?.autoBookingEnabled !== false;
+}
+
 export function porterDispatchSummary(job: any) {
   return {
     jobId: String(job?._id ?? ""),

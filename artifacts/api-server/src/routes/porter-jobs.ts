@@ -109,6 +109,7 @@ adminRouter.get("/setup", requireMasterAdmin as any, async (req: ScopedRequest, 
     res.json({
       folderPath: String(settings?.folderPath ?? ""),
       workerFolderPath: String(settings?.workerFolderPath ?? ""),
+      autoBookingEnabled: settings?.autoBookingEnabled !== false,
       workerOnline,
       scrcpyActive: workerOnline && settings?.scrcpyActive === true,
       phoneConnected: workerOnline && settings?.phoneConnected === true,
@@ -130,6 +131,34 @@ adminRouter.get("/setup", requireMasterAdmin as any, async (req: ScopedRequest, 
   } catch (error) {
     req.log.error({ err: error }, "Failed to read Porter setup");
     res.status(500).json({ error: "InternalError", message: "Failed to read Porter setup." });
+  }
+});
+
+adminRouter.post("/setup/auto-booking", requireMasterAdmin as any, async (req: ScopedRequest, res) => {
+  if (typeof req.body?.enabled !== "boolean") {
+    res.status(400).json({
+      error: "ValidationError",
+      message: "Choose whether automatic Porter booking should be enabled.",
+    });
+    return;
+  }
+  try {
+    const { setupSettings } = await getPorterCollections();
+    await setupSettings.updateOne(
+      { _id: PORTER_SETUP_ID as any },
+      {
+        $set: {
+          autoBookingEnabled: req.body.enabled,
+          updatedAt: new Date(),
+          updatedBy: req.admin?.email ?? "",
+        },
+      },
+      { upsert: true },
+    );
+    res.json({ autoBookingEnabled: req.body.enabled });
+  } catch (error) {
+    req.log.error({ err: error }, "Failed to update automatic Porter booking setting");
+    res.status(500).json({ error: "InternalError", message: "Could not update the automatic Porter booking setting." });
   }
 });
 

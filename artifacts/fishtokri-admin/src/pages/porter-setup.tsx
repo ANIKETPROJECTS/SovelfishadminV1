@@ -4,11 +4,13 @@ import { apiFetch } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
 type PorterSetupStatus = {
   folderPath: string;
   workerFolderPath: string;
+  autoBookingEnabled: boolean;
   workerOnline: boolean;
   scrcpyActive: boolean;
   phoneConnected: boolean;
@@ -43,6 +45,7 @@ export default function PorterSetup() {
   const [connecting, setConnecting] = useState(false);
   const [savingFolder, setSavingFolder] = useState(false);
   const [savingToolsFolder, setSavingToolsFolder] = useState(false);
+  const [savingAutoBooking, setSavingAutoBooking] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const [cancellingConnection, setCancellingConnection] = useState(false);
   const [error, setError] = useState("");
@@ -175,6 +178,26 @@ export default function PorterSetup() {
     }
   };
 
+  const setAutoBooking = async (enabled: boolean) => {
+    setError("");
+    setNotice("");
+    setSavingAutoBooking(true);
+    try {
+      const result = await apiFetch("/api/porter-jobs/setup/auto-booking", {
+        method: "POST",
+        body: JSON.stringify({ enabled }),
+      }) as { autoBookingEnabled: boolean };
+      setSetup((current) => current ? { ...current, autoBookingEnabled: result.autoBookingEnabled } : current);
+      setNotice(result.autoBookingEnabled
+        ? "Automatic Porter booking is enabled. Eligible orders will start the phone workflow when accepted."
+        : "Automatic Porter booking is disabled. Orders can be accepted normally without starting the phone workflow.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not update automatic Porter booking.");
+    } finally {
+      setSavingAutoBooking(false);
+    }
+  };
+
   const stopConnecting = async () => {
     setError("");
     setNotice("");
@@ -252,6 +275,35 @@ export default function PorterSetup() {
           </div>
         </div>
       </header>
+
+      <Card className="border-slate-200 shadow-sm">
+        <CardHeader>
+          <CardTitle className="text-lg text-[#162B4D]">Automatic Porter booking</CardTitle>
+          <CardDescription>
+            Choose whether accepting an eligible order should start the Porter phone workflow automatically.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="flex items-center justify-between gap-4">
+          <div className="space-y-1">
+            <Label htmlFor="porter-auto-booking">Start Porter workflow after order acceptance</Label>
+            <p className="text-xs text-slate-500">
+              When off, orders are still accepted normally. Existing or manually started Porter jobs are not cancelled.
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <span className="text-sm text-slate-600">
+              {savingAutoBooking ? "Saving…" : setup?.autoBookingEnabled === false ? "Off" : "On"}
+            </span>
+            <Switch
+              id="porter-auto-booking"
+              checked={setup?.autoBookingEnabled !== false}
+              disabled={loading || savingAutoBooking}
+              onCheckedChange={(enabled) => void setAutoBooking(enabled)}
+              aria-label="Start Porter workflow automatically after accepting an order"
+            />
+          </div>
+        </CardContent>
+      </Card>
 
       <Card className="border-slate-200 shadow-sm">
         <CardHeader>

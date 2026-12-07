@@ -42,6 +42,7 @@ import {
   attachPorterDispatchToOrders,
   enqueuePorterJobForOrder,
   getDeliveryProvider,
+  isPorterAutoBookingEnabled,
 } from "../services/porter-jobs.js";
 
 const router = Router();
@@ -3292,7 +3293,19 @@ router.put("/:id", async (req: ScopedRequest, res) => {
       isBorzoOrder(orderAfterUpdate) &&
       !isFuturePreorderOrder(orderAfterUpdate);
 
+    let autoPorterBookingEnabled = false;
     if (shouldAttemptPorter) {
+      try {
+        autoPorterBookingEnabled = await isPorterAutoBookingEnabled();
+      } catch (porterSettingError) {
+        req.log.error(
+          { err: porterSettingError, orderId: String(orderAfterUpdate.orderId ?? "") },
+          "Could not read the automatic Porter booking setting; accepting the order without starting Porter automation",
+        );
+      }
+    }
+
+    if (shouldAttemptPorter && autoPorterBookingEnabled) {
       try {
         const job = await enqueuePorterJobForOrder(orderAfterUpdate);
         porterResult = {
