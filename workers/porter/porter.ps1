@@ -15,10 +15,7 @@ param(
 $WaitSuggest = 1.5        # seconds for the suggestion list to load
 $WaitDetails = 2.5        # minimum seconds to let the details screen load
 $Timeout = 12             # max seconds to wait for each screen
-$CoordinateCharacterDelayMs = 120 # spacing between coordinate characters only
-$OptionSettleDelayMs = 150          # short pause after option/button taps
-$GoodsSelectionSettleDelayMs = 250  # pause before checking the goods selection
-$ConfirmCheckDelayMs = 150          # interval between enabled-button checks
+$CoordinateCharacterDelayMs = 100 # spacing between coordinate characters only
 # Fixed positions on a 1080x2400 screen (used where the screen cannot be read)
 $DropX = 528;    $DropY = 545
 $FirstX = 540;   $FirstY = 790
@@ -422,12 +419,11 @@ Type-Field $PhoneX $PhoneY "Recipient mobile number" $RPhone
 if ($UseMyNumber) {
   Write-Host "    ticking Use my mobile number..."
   Tap-XY $MyNumX $MyNumY
-  Start-Sleep -Milliseconds $OptionSettleDelayMs
 }
 
-if ($SaveAs -eq "Home")  { Write-Host "    selecting Home...";  Tap-XY $HomeX  $ChipY; Start-Sleep -Milliseconds $OptionSettleDelayMs }
-if ($SaveAs -eq "Shop")  { Write-Host "    selecting Shop...";  Tap-XY $ShopX  $ChipY; Start-Sleep -Milliseconds $OptionSettleDelayMs }
-if ($SaveAs -eq "Other") { Write-Host "    selecting Other..."; Tap-XY $OtherX $ChipY; Start-Sleep -Milliseconds $OptionSettleDelayMs }
+if ($SaveAs -eq "Home")  { Write-Host "    selecting Home...";  Tap-XY $HomeX  $ChipY }
+if ($SaveAs -eq "Shop")  { Write-Host "    selecting Shop...";  Tap-XY $ShopX  $ChipY }
+if ($SaveAs -eq "Other") { Write-Host "    selecting Other..."; Tap-XY $OtherX $ChipY }
 
 Write-Host "[4] Pressing the bottom button (Confirm and Proceed)..."
 Tap-XY $ConfirmX $ConfirmY
@@ -441,14 +437,12 @@ if ($btn) {
     $row = Find-Node $scr "2 Wheeler" "starts"
     if (-not $row) { Fail "The button says something other than 2 Wheeler and the 2 Wheeler row was not found" }
     Tap-Node $row
-    Start-Sleep -Milliseconds $OptionSettleDelayMs
     $btn = Wait-Find "Proceed with 2 Wheeler" "contains" 6
     if (-not $btn) { Fail "Could not select 2 Wheeler" }
   }
   Tap-Node $btn
 } else {
   Write-Host "    (button text cannot be read, using the fixed button; 2 Wheeler is the default)"
-  Start-Sleep -Milliseconds $OptionSettleDelayMs
   Tap-XY $ProceedX $ProceedY
 }
 
@@ -459,7 +453,6 @@ if ($gb) {
   Tap-Node $gb
 } else {
   Write-Host "    (button text cannot be read, using the fixed button)"
-  Start-Sleep -Milliseconds $OptionSettleDelayMs
   Tap-XY $GoodsBtnX $GoodsBtnY
 }
 
@@ -481,7 +474,6 @@ function Swipe([string]$dir) {
   $x = [int]($W / 2); $a = [int]($H * 0.62); $b = [int]($H * 0.34)
   if ($dir -eq "down") { & $adb shell input swipe $x $a $x $b 300 | Out-Null }
   else { & $adb shell input swipe $x $b $x $a 300 | Out-Null }
-  Start-Sleep -Milliseconds 250
 }
 
 # give the list a few seconds to appear
@@ -508,7 +500,6 @@ if ($sel) {
 } else {
   Write-Host "    tapping $item ..."
   Tap-Node $hit
-  Start-Sleep -Milliseconds $GoodsSelectionSettleDelayMs
   $scr = Read-Screen
   $again = Find-Goods $scr
   if (-not $again) { Fail "After tapping, the '$item' row can no longer be found. Confirm was not pressed" }
@@ -532,7 +523,6 @@ $enabled = $null
 for ($k = 0; $k -lt 4; $k++) {
   $enabled = Button-Enabled $cy
   if ($enabled) { break }
-  Start-Sleep -Milliseconds $ConfirmCheckDelayMs
 }
 if ($enabled -ne $true) { Fail "The Confirm button still looks disabled, so it was not pressed" }
 Write-Diag ("Goods Confirm enabled-color check passed at screen y={0}." -f $cy)

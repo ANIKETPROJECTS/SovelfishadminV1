@@ -37,13 +37,13 @@ Worker mode forces UseMyNumber off inside the script because `powershell.exe
 typed Boolean parameter and default remain available for manual use.
 
 The drop-search flow now types coordinates one character at a time at a fixed
-120 ms interval, verifies the exact field value, waits for a visible suggestion,
+100 ms interval, verifies the exact field value, waits for a visible suggestion,
 and taps that UI element. It stops if it cannot verify the recipient-details
 screen instead of typing customer data into the search field. Once 2 Wheeler is
 tapped, a failure blocks automatic whole-flow retry until Porter is returned
-to Home. Other form-entry speeds are unchanged. Vehicle/options/goods selection
-pauses and goods-list swipe delays were shortened; selection and Confirm checks
-remain in place.
+to Home. Other form-entry speeds are unchanged. Fixed post-tap pauses were
+removed from vehicle/options/goods selections; the screen, row, and Confirm
+checks remain in place.
 
 Vehicle and goods-type screen taps remain unchanged. Additional diagnostic-only
 changes add timestamped, PII-redacted ADB/UI-wait/tap/field and color-check logs

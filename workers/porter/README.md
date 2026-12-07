@@ -43,8 +43,8 @@ The worker checks for jobs about every three seconds. It does not open a listene
 
 - The worker validates the payload again and passes each PowerShell parameter as a separate process argument; it does not build a shell command from customer text.
 - The PowerShell window shows timestamped UI waits, screen matches, touch coordinates, text-field names (never their values), ADB status, color checks, script exit code, and retry decision. Customer name, phone, address, and delivery coordinates are redacted.
-- Drop coordinates are typed one character at a time with a fixed 120 ms interval, verified against the visible search-field text, and followed by a wait for an actual suggestion row. If it cannot verify the coordinates, suggestion, or recipient-details screen, it stops before typing customer details. Other form entry speeds are unchanged.
-- Vehicle, option, and goods selections now use shorter settling pauses and faster list swipes. The script still verifies the selected goods row, Confirm enabled state, and final review screen before stopping.
+- Drop coordinates are typed one character at a time with a fixed 100 ms interval, verified against the visible search-field text, and followed by a wait for an actual suggestion row. If it cannot verify the coordinates, suggestion, or recipient-details screen, it stops before typing customer details. Other form entry speeds are unchanged.
+- Vehicle, option, and goods taps no longer add fixed post-tap delays; the next screen or selection check determines when to continue. The script still verifies the selected goods row, Confirm enabled state, and final review screen before stopping.
 - A safe failure before tapping 2 Wheeler gets at most one automatic retry. After the phone flow starts, failures are not auto-retried; return Porter to Home before using the CRM Retry button. A timeout is never retried automatically.
 - The script never presses the final **Book 2 Wheeler** button. Only press it after checking the Porter screen.
 - If the admin order says **Phone not connected**, reconnect with `adb connect IP:PORT`, make sure the device state is `device`, then click **Retry**.
