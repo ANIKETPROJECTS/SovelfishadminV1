@@ -15,6 +15,7 @@ param(
 $WaitSuggest = 1.5        # seconds for the suggestion list to load
 $WaitDetails = 2.5        # minimum seconds to let the details screen load
 $Timeout = 12             # max seconds to wait for each screen
+$CoordinateCharacterDelayMs = 120 # spacing between coordinate characters only
 # Fixed positions on a 1080x2400 screen (used where the screen cannot be read)
 $DropX = 528;    $DropY = 545
 $FirstX = 540;   $FirstY = 790
@@ -31,6 +32,7 @@ $GoodsConfirmX = 540; $GoodsConfirmY = 2235
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Drawing
+$script:PhoneFlowStarted = $false
 
 function Protect-DiagnosticText([string]$text) {
   foreach ($value in @($Lat, $Lng, $House, $RName, $RPhone)) {
@@ -52,6 +54,9 @@ trap {
   $errorType = $_.Exception.GetType().Name
   $errorMessage = Protect-DiagnosticText ([string]$_.Exception.Message)
   Write-Diag ("STOPPED: Unexpected {0} at script line {1}: {2}" -f $errorType, $line, $errorMessage)
+  if ($script:PhoneFlowStarted) {
+    Write-Diag "RETRY BLOCKED: Porter may be partway through the booking flow; return the app to Home before retrying."
+  }
   exit 1
 }
 
@@ -79,6 +84,9 @@ Write-Diag ("Screen size {0}x{1}; touch scale x={2:N4}, y={3:N4}." -f $W, $H, $s
 function Fail([string]$msg) {
   Write-Diag "STOPPED: $msg"
   Write-Diag "Nothing further was pressed. Please check the phone."
+  if ($script:PhoneFlowStarted) {
+    Write-Diag "RETRY BLOCKED: Porter may be partway through the booking flow; return the app to Home before retrying."
+  }
   exit 1
 }
 
@@ -341,6 +349,7 @@ Write-Host "[1] Home: selecting 2 Wheeler..."
 Write-Diag "Starting from Porter Home; looking for the 2 Wheeler tile."
 $tile = Wait-Find "2 Wheeler" "exact" $Timeout
 if (-not $tile) { Fail "Could not find the '2 Wheeler' tile. Is Porter on the Home screen?" }
+$script:PhoneFlowStarted = $true
 Tap-Node $tile
 
 # ---------- 2. Drop location ----------
@@ -353,10 +362,11 @@ $dropText = "$Lat,$Lng"
 $coordinateVerified = $false
 for ($attempt = 1; $attempt -le 2; $attempt++) {
   if ($attempt -gt 1) { Clear-CurrentTextField }
-  Write-Diag ("Typing coordinates in 3 chunks, attempt {0}/2; values are not logged." -f $attempt)
-  foreach ($part in @($Lat, ",", $Lng)) {
-    & $adb shell "input text '$part'" | Out-Null
-    Start-Sleep -Milliseconds 250
+  Write-Diag ("Typing coordinates one character at a time with {0}ms spacing, attempt {1}/2; values are not logged." -f $CoordinateCharacterDelayMs, $attempt)
+  foreach ($character in $dropText.ToCharArray()) {
+    $coordinateCharacter = [string]$character
+    & $adb shell "input text '$coordinateCharacter'" | Out-Null
+    Start-Sleep -Milliseconds $CoordinateCharacterDelayMs
   }
   $coordinateVerified = Wait-For-ExactText $dropText 4
   if ($coordinateVerified) { break }
