@@ -305,13 +305,17 @@ async function main() {
     if (scrcpyIsActive && scrcpyCommandProcess?.exitCode === null) {
       throw new Error("scrcpy is already running.");
     }
-    const child = spawn("cmd.exe", ["/d", "/s", "/c", "scrcpy"], {
-      cwd: scrcpyFolder,
-      env: childEnv,
-      windowsHide: true,
-      shell: false,
-      stdio: "ignore",
-    });
+    const child = spawn(
+      "cmd.exe",
+      ["/d", "/s", "/c", "scrcpy --max-fps=120 --max-size=800 --video-bit-rate=2M --video-codec=h264 --video-buffer=0"],
+      {
+        cwd: scrcpyFolder,
+        env: childEnv,
+        windowsHide: true,
+        shell: false,
+        stdio: "ignore",
+      },
+    );
     scrcpyCommandProcess = child;
     child.once("spawn", () => {
       scrcpyIsActive = true;
