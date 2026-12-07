@@ -41,7 +41,9 @@ The drop-search flow now types coordinates one character at a time at a fixed
 and taps that UI element. It stops if it cannot verify the recipient-details
 screen instead of typing customer data into the search field. Once 2 Wheeler is
 tapped, a failure blocks automatic whole-flow retry until Porter is returned
-to Home. Other form-entry speeds are unchanged.
+to Home. Other form-entry speeds are unchanged. Vehicle/options/goods selection
+pauses and goods-list swipe delays were shortened; selection and Confirm checks
+remain in place.
 
 Vehicle and goods-type screen taps remain unchanged. Additional diagnostic-only
 changes add timestamped, PII-redacted ADB/UI-wait/tap/field and color-check logs
