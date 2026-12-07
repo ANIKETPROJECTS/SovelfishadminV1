@@ -260,6 +260,19 @@ async function main() {
     }
   }
 
+  async function isConnectionCancellationRequested(commandId) {
+    const result = await api(
+      `/api/worker/porter-setup/commands/${encodeURIComponent(commandId)}/cancel-status`,
+    );
+    return result.cancelRequested === true || result.status === "cancelled";
+  }
+
+  function makeConnectionCancelledError() {
+    const error = new Error("Connection attempt stopped.");
+    error.code = "PORTER_SETUP_CANCELLED";
+    return error;
+  }
+
   async function syncPorterSetup() {
     refreshScrcpyHealth();
     const setup = await api("/api/worker/porter-setup/heartbeat", {
@@ -288,11 +301,11 @@ async function main() {
     }
   }
 
-  async function startScrcpyInBackground() {
+  async function startScrcpyInBackground(commandId) {
     if (scrcpyIsActive && scrcpyCommandProcess?.exitCode === null) {
       throw new Error("scrcpy is already running.");
     }
-    const child = spawn("cmd.exe", ["/d", "/s", "/c", "scrcpy --no-window"], {
+    const child = spawn("cmd.exe", ["/d", "/s", "/c", "scrcpy"], {
       cwd: scrcpyFolder,
       env: childEnv,
       windowsHide: true,
@@ -323,9 +336,13 @@ async function main() {
       child.once("error", () => reject(new Error("Could not start scrcpy in the background.")));
     });
     for (let attempt = 0; attempt < 5; attempt++) {
+      if (await isConnectionCancellationRequested(commandId)) {
+        await stopScrcpyInBackground();
+        throw makeConnectionCancelledError();
+      }
       await delay(1_000);
       if (!scrcpyIsActive || child.exitCode !== null) {
-        throw new Error("scrcpy exited during startup. Check Wireless debugging and confirm this scrcpy build supports --no-window.");
+        throw new Error("scrcpy exited during startup. Check Wireless debugging on the phone.");
       }
       refreshScrcpyHealth(true);
       if (scrcpyPhoneConnected) return;
@@ -383,10 +400,17 @@ async function main() {
     let message = "";
     try {
       if (command.type === "connect_mobile") {
+        if (await isConnectionCancellationRequested(command.id)) {
+          throw makeConnectionCancelledError();
+        }
         applyScrcpyFolder(command.folderPath);
-        await startScrcpyInBackground();
-        message = "scrcpy is running in the background; no console window was opened.";
-        console.info(`[${new Date().toISOString()}] [Porter Worker] Started scrcpy in the background without opening a window.`);
+        await startScrcpyInBackground(command.id);
+        if (await isConnectionCancellationRequested(command.id)) {
+          await stopScrcpyInBackground();
+          throw makeConnectionCancelledError();
+        }
+        message = "scrcpy is connected. The Command Prompt is hidden and the phone window is visible.";
+        console.info(`[${new Date().toISOString()}] [Porter Worker] Started scrcpy with a visible phone window and hidden Command Prompt.`);
       } else if (command.type === "disconnect_mobile") {
         await stopScrcpyInBackground();
         message = "scrcpy was stopped and its hidden command process was closed.";
@@ -395,9 +419,15 @@ async function main() {
         throw new Error("Unsupported Porter setup command.");
       }
     } catch (error) {
-      status = "failed";
-      message = error instanceof Error ? error.message : "Porter setup command failed.";
-      console.error(`[${new Date().toISOString()}] [Porter Worker] Mobile connection request failed: ${message}`);
+      if (error?.code === "PORTER_SETUP_CANCELLED") {
+        status = "cancelled";
+        message = "Connection attempt cancelled. You can try again.";
+        console.info(`[${new Date().toISOString()}] [Porter Worker] Connection attempt cancelled.`);
+      } else {
+        status = "failed";
+        message = error instanceof Error ? error.message : "Porter setup command failed.";
+        console.error(`[${new Date().toISOString()}] [Porter Worker] Mobile connection request failed: ${message}`);
+      }
     }
     try {
       await api(`/api/worker/porter-setup/commands/${encodeURIComponent(command.id)}/result`, {
@@ -414,6 +444,14 @@ async function main() {
       method: "POST",
       body: JSON.stringify(result),
     });
+  }
+
+  async function exitIfWorkerNotRequested() {
+    const state = await api("/api/worker/porter-setup/worker-state");
+    if (state.shouldRunWorker === true) return;
+    await stopScrcpyInBackground();
+    console.info(`[${new Date().toISOString()}] [Porter Worker] No active connection requested; stopping this worker process.`);
+    process.exit(0);
   }
 
   async function processJob(job) {
@@ -556,8 +594,10 @@ async function main() {
   while (true) {
     try {
       await syncPorterSetup();
+      await exitIfWorkerNotRequested();
       const setupResult = await api("/api/worker/porter-setup/commands/next");
       if (setupResult.command) await processSetupCommand(setupResult.command);
+      await exitIfWorkerNotRequested();
 
       if (adbPath) {
         waitingForScrcpyFolderLogged = false;

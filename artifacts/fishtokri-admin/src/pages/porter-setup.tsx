@@ -8,15 +8,21 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 
 type PorterSetupStatus = {
   folderPath: string;
+  workerFolderPath: string;
   workerOnline: boolean;
   scrcpyActive: boolean;
   phoneConnected: boolean;
+  desiredWorkerRunning: boolean;
+  launcherOnline: boolean;
+  launcherLastSeen: string | null;
+  launcherMessage: string;
   workerLastSeen: string | null;
   latestCommand: {
     id: string;
     type: "connect_mobile" | "disconnect_mobile" | string;
-    status: "queued" | "running" | "succeeded" | "failed" | string;
+    status: "queued" | "running" | "succeeded" | "failed" | "cancelled" | string;
     message: string;
+    cancelRequested?: boolean;
     createdAt: string | null;
     updatedAt: string | null;
   } | null;
@@ -32,13 +38,17 @@ function formatTime(value: string | null | undefined) {
 export default function PorterSetup() {
   const [setup, setSetup] = useState<PorterSetupStatus | null>(null);
   const [folderPath, setFolderPath] = useState("");
+  const [toolsFolderPath, setToolsFolderPath] = useState("");
   const [loading, setLoading] = useState(true);
   const [connecting, setConnecting] = useState(false);
   const [savingFolder, setSavingFolder] = useState(false);
+  const [savingToolsFolder, setSavingToolsFolder] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
+  const [cancellingConnection, setCancellingConnection] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const folderEdited = useRef(false);
+  const toolsFolderEdited = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -48,6 +58,7 @@ export default function PorterSetup() {
         if (!active) return;
         setSetup(result);
         if (!folderEdited.current) setFolderPath(result.folderPath || "");
+        if (!toolsFolderEdited.current) setToolsFolderPath(result.workerFolderPath || "");
         setError((current) => showError ? "" : current);
       } catch (err) {
         if (active && showError) {
@@ -126,13 +137,70 @@ export default function PorterSetup() {
     }
   };
 
+  const saveToolsFolder = async () => {
+    setError("");
+    setNotice("");
+    setSavingToolsFolder(true);
+    try {
+      const result = await apiFetch("/api/porter-jobs/setup/worker-folder", {
+        method: "POST",
+        body: JSON.stringify({ workerFolderPath: toolsFolderPath.trim() }),
+      }) as { workerFolderPath: string };
+      toolsFolderEdited.current = false;
+      setToolsFolderPath(result.workerFolderPath);
+      setSetup((current) => current ? { ...current, workerFolderPath: result.workerFolderPath } : current);
+      setNotice("Tools folder saved. The launcher will use it for worker.mjs.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save the Tools folder location.");
+    } finally {
+      setSavingToolsFolder(false);
+    }
+  };
+
+  const clearToolsFolder = async () => {
+    if (!window.confirm("Clear the saved Tools folder location? Automatic worker startup will be disabled.")) return;
+    setError("");
+    setNotice("");
+    setSavingToolsFolder(true);
+    try {
+      await apiFetch("/api/porter-jobs/setup/worker-folder", { method: "DELETE" });
+      toolsFolderEdited.current = false;
+      setToolsFolderPath("");
+      setSetup((current) => current ? { ...current, workerFolderPath: "" } : current);
+      setNotice("Saved Tools folder location cleared.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not clear the Tools folder location.");
+    } finally {
+      setSavingToolsFolder(false);
+    }
+  };
+
+  const stopConnecting = async () => {
+    setError("");
+    setNotice("");
+    setCancellingConnection(true);
+    try {
+      const result = await apiFetch("/api/porter-jobs/setup/cancel", { method: "POST" }) as {
+        status: string;
+        message: string;
+      };
+      setNotice(result.message);
+      const latest = await apiFetch("/api/porter-jobs/setup") as PorterSetupStatus;
+      setSetup(latest);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not stop the connection attempt.");
+    } finally {
+      setCancellingConnection(false);
+    }
+  };
+
   const stopConnection = async () => {
     setError("");
     setNotice("");
     setDisconnecting(true);
     try {
       await apiFetch("/api/porter-jobs/setup/disconnect", { method: "POST" });
-      setNotice("Stop request sent. The hidden scrcpy process will close shortly.");
+      setNotice("Stop request sent. The visible scrcpy window and worker will close shortly.");
       const latest = await apiFetch("/api/porter-jobs/setup") as PorterSetupStatus;
       setSetup(latest);
     } catch (err) {
@@ -150,11 +218,17 @@ export default function PorterSetup() {
     : commandPending
       ? command.type === "disconnect_mobile"
         ? "Stopping connection…"
+        : command.cancelRequested
+          ? "Stopping connection attempt…"
+        : setup?.launcherMessage
+          ? `Launcher issue: ${setup.launcherMessage}`
         : command.status === "queued"
-          ? "Connection in process; waiting for the Windows worker."
+          ? "Connection in process; waiting for the Windows worker to start."
           : "Connection in process; checking phone reachability."
       : command.status === "failed"
         ? `Connection failed. ${command.message}`
+        : command.status === "cancelled"
+          ? "Connection attempt stopped. You can connect again when ready."
         : command.type === "disconnect_mobile"
           ? "Connection stopped. Please try again when ready."
           : setup?.scrcpyActive && setup.phoneConnected
@@ -178,6 +252,60 @@ export default function PorterSetup() {
           </div>
         </div>
       </header>
+
+      <Card className="border-slate-200 shadow-sm">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-lg text-[#162B4D]">
+            <FolderOpen className="h-5 w-5" />
+            Tools folder
+          </CardTitle>
+          <CardDescription>
+            Enter the Windows folder containing worker.mjs. The Porter launcher starts and stops the worker for each phone connection.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div className="space-y-2">
+            <Label htmlFor="porter-worker-folder">Folder location</Label>
+            <Input
+              id="porter-worker-folder"
+              value={toolsFolderPath}
+              onChange={(event) => {
+                toolsFolderEdited.current = true;
+                setToolsFolderPath(event.target.value);
+              }}
+              placeholder="Example: C:\\Tools"
+              autoComplete="off"
+              spellCheck={false}
+              aria-describedby="porter-worker-folder-help"
+            />
+            <p id="porter-worker-folder-help" className="text-xs text-slate-500">
+              Save this once. The local launcher must stay running on Windows; set it to start at sign-in in Task Scheduler.
+            </p>
+          </div>
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={savingToolsFolder || setup?.desiredWorkerRunning || !toolsFolderEdited.current || !toolsFolderPath.trim() || loading}
+              onClick={() => void saveToolsFolder()}
+            >
+              {savingToolsFolder && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              {savingToolsFolder ? "Saving…" : "Save Tools folder"}
+            </Button>
+            {setup?.workerFolderPath && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={savingToolsFolder || commandPending || setup.desiredWorkerRunning}
+                onClick={() => void clearToolsFolder()}
+              >
+                <Trash2 className="mr-2 h-4 w-4" />
+                Clear saved location
+              </Button>
+            )}
+          </div>
+        </CardContent>
+      </Card>
 
       <Card className="border-slate-200 shadow-sm">
         <CardHeader>
@@ -236,22 +364,28 @@ export default function PorterSetup() {
               <div className="text-sm">
                 {loading ? (
                   <span className="text-slate-500">Checking worker status…</span>
+                ) : !setup?.launcherOnline ? (
+                  <span className="font-medium text-amber-700">Launcher offline · start launcher.mjs on the Windows PC</span>
+                ) : setup?.launcherMessage ? (
+                  <span className="font-medium text-red-700">Launcher issue · {setup.launcherMessage}</span>
                 ) : setup?.workerOnline ? (
                   <span className="font-medium text-emerald-700">
-                    Worker online · {setup.scrcpyActive
+                    Launcher online · Worker online · {setup.scrcpyActive
                       ? setup.phoneConnected ? "connection active" : "phone not reachable"
                       : "not connected"}
                     {setup.workerLastSeen ? ` · checked ${formatTime(setup.workerLastSeen)}` : ""}
                   </span>
+                ) : setup?.desiredWorkerRunning ? (
+                  <span className="font-medium text-blue-700">Launcher online · starting worker.mjs…</span>
                 ) : (
-                  <span className="font-medium text-amber-700">Worker offline · start worker.mjs on the Windows PC</span>
+                  <span className="font-medium text-slate-600">Launcher online · worker starts when you connect</span>
                 )}
               </div>
               <div className="flex flex-wrap gap-2">
                 <Button
                   type="button"
                   variant="outline"
-                  disabled={savingFolder || !folderEdited.current || !folderPath.trim() || loading}
+                disabled={savingFolder || setup?.desiredWorkerRunning || !folderEdited.current || !folderPath.trim() || loading}
                   onClick={() => void saveFolder()}
                 >
                   {savingFolder && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
@@ -261,7 +395,7 @@ export default function PorterSetup() {
                   <Button
                     type="button"
                     variant="outline"
-                    disabled={savingFolder || commandPending}
+                    disabled={savingFolder || commandPending || setup?.desiredWorkerRunning}
                     onClick={() => void clearFolder()}
                   >
                     <Trash2 className="mr-2 h-4 w-4" />
@@ -270,7 +404,17 @@ export default function PorterSetup() {
                 )}
                 <Button
                   type="submit"
-                  disabled={connecting || disconnecting || loading || commandPending || setup?.scrcpyActive || !folderPath.trim()}
+                  disabled={
+                    connecting ||
+                    disconnecting ||
+                    loading ||
+                    commandPending ||
+                    setup?.scrcpyActive ||
+                    setup?.desiredWorkerRunning ||
+                    !setup?.launcherOnline ||
+                    !toolsFolderPath.trim() ||
+                    !folderPath.trim()
+                  }
                   className="bg-[#1A56DB] text-white hover:bg-[#1447B4]"
                 >
                   {connecting || disconnecting || commandPending ? (
@@ -280,7 +424,22 @@ export default function PorterSetup() {
                   )}
                   {commandPending || disconnecting ? pendingLabel : connecting ? "Sending request…" : setup?.scrcpyActive ? "Mobile Connected" : "Connect Mobile"}
                 </Button>
-                {setup?.scrcpyActive && (
+                {command?.type === "connect_mobile" && commandPending && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={cancellingConnection}
+                    onClick={() => void stopConnecting()}
+                  >
+                    {cancellingConnection ? (
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    ) : (
+                      <Power className="mr-2 h-4 w-4" />
+                    )}
+                    {cancellingConnection ? "Stopping…" : "Stop connecting"}
+                  </Button>
+                )}
+                {(setup?.scrcpyActive || setup?.desiredWorkerRunning) && (
                   <Button
                     type="button"
                     variant="outline"
@@ -305,7 +464,7 @@ export default function PorterSetup() {
         <CardHeader className="pb-3">
           <CardTitle className="text-base text-[#162B4D]">Connection request</CardTitle>
           <CardDescription>
-            The Windows worker runs scrcpy in the background with no Command Prompt or phone-mirroring window. Phone reachability is checked every few seconds.
+            The launcher starts worker.mjs when you connect. Its Command Prompt stays hidden while the scrcpy phone window remains visible. Stopping the connection closes both.
           </CardDescription>
         </CardHeader>
         <CardContent>
