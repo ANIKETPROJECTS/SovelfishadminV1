@@ -142,7 +142,7 @@ function scriptArguments(payload) {
     "-House", String(payload.House),
     "-RName", String(payload.RName),
     "-RPhone", String(payload.RPhone),
-    "-UseMyNumber:$false",
+    "-UseMyNumber", "False",
     "-SaveAs", "Home",
   ];
 }
