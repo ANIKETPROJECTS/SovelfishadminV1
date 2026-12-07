@@ -25,5 +25,13 @@
 +
 +# ===================== SETTINGS =====================
  
-Only the top settings block changed. Screen taps, waits, checks, and the final
-"Book 2 Wheeler" safety stop remain unchanged.
+@@
+-  Write-Host "Pressed Confirm, but could not see 'Book 2 Wheeler'. Please check the phone."
++  Write-Host "STOPPED: Could not confirm the final review screen after pressing Confirm. Check the phone."
++  Write-Host "RETRY BLOCKED: Confirm was already pressed; check the phone before retrying."
++  exit 1
++
+The remaining screen taps and their coordinates are unchanged. Additional
+diagnostic-only changes add timestamped, PII-redacted ADB/UI-wait/tap/field and
+color-check logs plus an unhandled-error line number. The final failure path
+now exits non-zero and blocks automatic retry after Confirm was already tapped.

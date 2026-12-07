@@ -30,24 +30,50 @@ $GoodsConfirmX = 540; $GoodsConfirmY = 2235
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Drawing
+
+function Protect-DiagnosticText([string]$text) {
+  foreach ($value in @($Lat, $Lng, $House, $RName, $RPhone)) {
+    $sensitive = [string]$value
+    if (-not [string]::IsNullOrEmpty($sensitive)) {
+      $text = $text.Replace($sensitive, "[redacted]")
+    }
+  }
+  return $text
+}
+
+function Write-Diag([string]$message) {
+  $safeMessage = Protect-DiagnosticText $message
+  Write-Host ("[{0}] {1}" -f (Get-Date -Format "HH:mm:ss.fff"), $safeMessage)
+}
+
+trap {
+  $line = $_.InvocationInfo.ScriptLineNumber
+  $errorType = $_.Exception.GetType().Name
+  $errorMessage = Protect-DiagnosticText ([string]$_.Exception.Message)
+  Write-Diag ("STOPPED: Unexpected {0} at script line {1}: {2}" -f $errorType, $line, $errorMessage)
+  exit 1
+}
+
+Write-Diag ("Porter automation started; PowerShell {0}." -f $PSVersionTable.PSVersion)
 $adb = Join-Path $PSScriptRoot "adb.exe"
 if (-not (Test-Path $adb)) { $adb = "adb" }
 
 $dev = (& $adb devices) | Select-String "\sdevice$"
-if (-not $dev) { Write-Host "Phone not connected. Run: adb connect IP:PORT"; exit 1 }
+if (-not $dev) { Write-Diag "STOPPED: Phone not connected. Run: adb connect IP:PORT"; exit 1 }
+Write-Diag ("ADB reports {0} connected device(s); device identifiers are not logged." -f @($dev).Count)
 
 $wm = (& $adb shell wm size) -join " "
 $mm = [regex]::Matches($wm, '(\d+)x(\d+)')
-if ($mm.Count -eq 0) { Write-Host "Cannot read the phone screen size"; exit 1 }
+if ($mm.Count -eq 0) { Write-Diag "STOPPED: Cannot read the phone screen size"; exit 1 }
 $W = [int]$mm[$mm.Count - 1].Groups[1].Value
 $H = [int]$mm[$mm.Count - 1].Groups[2].Value
 $sx = $W / 1080.0
 $sy = $H / 2400.0
+Write-Diag ("Screen size {0}x{1}; touch scale x={2:N4}, y={3:N4}." -f $W, $H, $sx, $sy)
 
 function Fail([string]$msg) {
-  Write-Host ""
-  Write-Host "STOPPED: $msg"
-  Write-Host "Nothing further was pressed. Please check the phone."
+  Write-Diag "STOPPED: $msg"
+  Write-Diag "Nothing further was pressed. Please check the phone."
   exit 1
 }
 
@@ -79,10 +105,13 @@ function Read-Screen {
           }
         }
         if ($list.Count -gt 0) { return ,$list }
-      } catch {}
+      } catch {
+        Write-Diag ("Could not parse the UI hierarchy (attempt {0}/3, error {1})." -f ($t + 1), $_.Exception.GetType().Name)
+      }
     }
     Start-Sleep -Milliseconds 300
   }
+  Write-Diag "UI hierarchy was empty or unreadable after 3 attempts."
   return ,@()
 }
 
@@ -116,18 +145,31 @@ function Find-Node($scr, [string]$text, [string]$mode) {
 # Waits up to $timeout seconds for a label. Returns the node, or $null if not found.
 function Wait-Find([string]$text, [string]$mode, [double]$timeout) {
   $sw = [Diagnostics.Stopwatch]::StartNew()
+  Write-Diag ("UI wait: label='{0}', match={1}, timeout={2}s." -f $text, $mode, $timeout)
   do {
     $scr = Read-Screen
     if ($scr.Count -gt 0) {
       $n = Find-Node $scr $text $mode
-      if ($n) { return $n }
+      if ($n) {
+        Write-Diag ("UI match: label='{0}' at ({1},{2}) after {3:N2}s." -f $text, $n.CX, $n.CY, $sw.Elapsed.TotalSeconds)
+        return $n
+      }
     }
   } while ($sw.Elapsed.TotalSeconds -lt $timeout)
+  Write-Diag ("UI timeout: label='{0}' was not found after {1:N2}s." -f $text, $sw.Elapsed.TotalSeconds)
   return $null
 }
 
-function Tap-Node($n) { & $adb shell input tap $n.CX $n.CY | Out-Null }
-function Tap-XY($x, $y) { & $adb shell input tap ([int]($x * $sx)) ([int]($y * $sy)) | Out-Null }
+function Tap-Node($n) {
+  Write-Diag ("Tap UI node at screen ({0},{1})." -f $n.CX, $n.CY)
+  & $adb shell input tap $n.CX $n.CY | Out-Null
+}
+function Tap-XY($x, $y) {
+  $screenX = [int]($x * $sx)
+  $screenY = [int]($y * $sy)
+  Write-Diag ("Tap fixed screen position ({0},{1})." -f $screenX, $screenY)
+  & $adb shell input tap $screenX $screenY | Out-Null
+}
 
 function Hide-Kb {
   $c = (& $adb shell "dumpsys input_method | grep -c mInputShown=true") -join ""
@@ -135,7 +177,8 @@ function Hide-Kb {
   Start-Sleep -Milliseconds 300
 }
 
-function Type-Field($x, $y, [string]$txt) {
+function Type-Field($x, $y, [string]$fieldLabel, [string]$txt) {
+  Write-Diag ("Entering text in field '{0}' (text is not logged)." -f $fieldLabel)
   Tap-XY $x $y
   Start-Sleep -Milliseconds 350
   $t = $txt.Replace(" ", "%s")
@@ -170,7 +213,10 @@ function Row-Selected($cy) {
       if (($c.B - $c.R) -ge 10 -and $c.B -ge 230) { $hits++ }
     }
     return ($hits -ge 2)
-  } catch { return $null } finally { $bmp.Dispose() }
+  } catch {
+    Write-Diag ("Screenshot color read failed ({0})." -f $_.Exception.GetType().Name)
+    return $null
+  } finally { $bmp.Dispose() }
 }
 
 # $true = the bottom button is solid blue (enabled), $false = pale (disabled), $null = could not check
@@ -188,10 +234,10 @@ function Button-Enabled($cy) {
 # ---------- list mode (diagnostic) ----------
 if ($List) {
   $scr = Read-Screen
-  if ($scr.Count -eq 0) { Write-Host "Could not read the screen."; exit 1 }
+  if ($scr.Count -eq 0) { Write-Diag "STOPPED: Could not read the screen."; exit 1 }
   foreach ($n in $scr) {
     if ($n.Labels.Count -gt 0) {
-      $lab = ($n.Labels -join " | ") -replace "`n", " / "
+      $lab = Protect-DiagnosticText (($n.Labels -join " | ") -replace "`n", " / ")
       Write-Host ("[{0},{1}]-[{2},{3}]  {4}" -f $n.X1, $n.Y1, $n.X2, $n.Y2, $lab)
     }
   }
@@ -200,17 +246,20 @@ if ($List) {
 
 # ---------- 1. Home: 2 Wheeler ----------
 Write-Host "[1] Home: selecting 2 Wheeler..."
+Write-Diag "Starting from Porter Home; looking for the 2 Wheeler tile."
 $tile = Wait-Find "2 Wheeler" "exact" $Timeout
 if (-not $tile) { Fail "Could not find the '2 Wheeler' tile. Is Porter on the Home screen?" }
 Tap-Node $tile
 
 # ---------- 2. Drop location ----------
-Write-Host "[2] Entering drop coordinates $Lat,$Lng ..."
+Write-Host "[2] Entering saved drop coordinates (values are not logged)..."
 $drop = Wait-Find "Where is your Drop" "contains" 5
 if ($drop) { Tap-Node $drop } else { Tap-XY $DropX $DropY }
 Start-Sleep -Milliseconds 400
+Write-Diag "Typing saved drop coordinates; coordinate values are not logged."
 & $adb shell "input text '$Lat,$Lng'" | Out-Null
 Start-Sleep -Milliseconds ([int]($WaitSuggest * 1000))
+Write-Diag "Selecting the first drop-location suggestion."
 Tap-XY $FirstX $FirstY
 
 Write-Host "    waiting for the details screen..."
@@ -243,9 +292,9 @@ if ($left -gt 0) { Start-Sleep -Milliseconds ([int]($left * 1000)) }
 
 # ---------- 3. Details (fixed positions) ----------
 Write-Host "[3] Filling details..."
-Type-Field $HouseX $HouseY $House
-Type-Field $NameX $NameY $RName
-Type-Field $PhoneX $PhoneY $RPhone
+Type-Field $HouseX $HouseY "House/address" $House
+Type-Field $NameX $NameY "Recipient name" $RName
+Type-Field $PhoneX $PhoneY "Recipient mobile number" $RPhone
 
 if ($UseMyNumber) {
   Write-Host "    ticking Use my mobile number..."
@@ -330,6 +379,7 @@ if (-not $hit) { Fail "Could not find '$item' in the goods list. Confirm was not
 
 $sel = Row-Selected $hit.CY
 if ($sel -eq $null) { Fail "Could not take a screenshot to check the selection. Confirm was not pressed" }
+Write-Diag ("FMCG selected-row color check returned {0}." -f $sel)
 
 if ($sel) {
   Write-Host "    $item row is already highlighted"
@@ -363,8 +413,10 @@ for ($k = 0; $k -lt 4; $k++) {
   Start-Sleep -Milliseconds 400
 }
 if ($enabled -ne $true) { Fail "The Confirm button still looks disabled, so it was not pressed" }
+Write-Diag ("Goods Confirm enabled-color check passed at screen y={0}." -f $cy)
 
 & $adb shell input tap $cx $cy | Out-Null
+Write-Diag "Goods Confirm tapped. Waiting for the final review marker; final booking button will not be tapped."
 
 $final = Wait-Find "Book 2 Wheeler" "contains" 8
 if ($final) {
@@ -372,5 +424,7 @@ if ($final) {
   Write-Host "Done. On the final Review Booking screen. 'Book 2 Wheeler' was NOT pressed."
 } else {
   Write-Host ""
-  Write-Host "Pressed Confirm, but could not see 'Book 2 Wheeler'. Please check the phone."
+  Write-Host "STOPPED: Could not confirm the final review screen after pressing Confirm. Check the phone."
+  Write-Host "RETRY BLOCKED: Confirm was already pressed; check the phone before retrying."
+  exit 1
 }

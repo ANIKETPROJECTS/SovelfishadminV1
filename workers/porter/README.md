@@ -42,10 +42,17 @@ The worker checks for jobs about every three seconds. It does not open a listene
 ## Safety and recovery
 
 - The worker validates the payload again and passes each PowerShell parameter as a separate process argument; it does not build a shell command from customer text.
+- The PowerShell window shows timestamped UI waits, screen matches, touch coordinates, text-field names (never their values), ADB status, color checks, script exit code, and retry decision. Customer name, phone, address, and delivery coordinates are redacted.
 - A script failure gets at most one automatic retry. A timeout is not retried automatically; check the phone before using the CRM Retry button.
 - The script never presses the final **Book 2 Wheeler** button. Only press it after checking the Porter screen.
 - If the admin order says **Phone not connected**, reconnect with `adb connect IP:PORT`, make sure the device state is `device`, then click **Retry**.
 - To switch back to Borzo, set the Replit environment variable `DELIVERY_PROVIDER=borzo` and restart the API workflow. The default when unset is `porter`.
+
+## Sharing diagnostic logs
+
+- In the browser, open Developer Tools → **Console** and copy the `[Porter][Browser]` lines around Accept, Retry, and each job status change.
+- In PowerShell, copy the timestamped output from the job claim through its final result.
+- Do not share `.env`, the `WORKER_TOKEN`, or screenshots showing customer details. The worker redacts customer values from its PowerShell output.
 
 ## Required Replit setting
 

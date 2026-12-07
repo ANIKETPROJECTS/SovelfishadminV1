@@ -1104,6 +1104,7 @@ export default function Orders() {
   const [deliveryProvider, setDeliveryProvider] = useState<"porter" | "borzo">("porter");
   const [porterActionJobId, setPorterActionJobId] = useState("");
   const [porterTrackingReference, setPorterTrackingReference] = useState("");
+  const porterStatusLogRef = useRef<Map<string, string>>(new Map());
   const borzoAutoRefreshInFlightRef = useRef<Set<string>>(new Set());
   const borzoAutoRefreshNextAtRef = useRef<Map<string, number>>(new Map());
   const [mongoServerNow, setMongoServerNow] = useState<string | Date | null>(null);
@@ -3065,6 +3066,26 @@ export default function Orders() {
 
       const data = await apiFetch(`/api/orders?${params}`);
       const loadedOrders = data.orders ?? [];
+      for (const order of loadedOrders) {
+        const dispatch = order?.porterDispatch;
+        if (!dispatch?.status) continue;
+        const orderId = String(order.orderId ?? order._id ?? "");
+        const jobId = String(dispatch.jobId ?? "");
+        const updatedAt = String(dispatch.updatedAt ?? "");
+        const errorMessage = String(dispatch.errorMessage ?? "").slice(0, 180);
+        const signature = `${jobId}|${dispatch.status}|${updatedAt}|${errorMessage}`;
+        const key = String(order._id ?? orderId);
+        if (porterStatusLogRef.current.get(key) !== signature) {
+          console.info("[Porter][Browser] Job status observed", {
+            orderId,
+            jobId,
+            status: String(dispatch.status),
+            updatedAt: updatedAt || null,
+            error: errorMessage || undefined,
+          });
+          porterStatusLogRef.current.set(key, signature);
+        }
+      }
       setOrders(loadedOrders);
       setMongoServerNow(data.mongoServerNow ?? null);
       setTotal(data.total ?? 0);
@@ -3173,9 +3194,13 @@ export default function Orders() {
       .then((result) => {
         if (active && (result.provider === "porter" || result.provider === "borzo")) {
           setDeliveryProvider(result.provider);
+          console.info("[Porter][Browser] Delivery provider loaded", { provider: result.provider });
         }
       })
-      .catch(() => {
+      .catch((error: any) => {
+        console.error("[Porter][Browser] Provider lookup failed; using Porter default", {
+          errorName: String(error?.name ?? "Error"),
+        });
         if (active) setDeliveryProvider("porter");
       });
     return () => { active = false; };
@@ -3440,11 +3465,19 @@ export default function Orders() {
   const retryPorterJob = async (order: any) => {
     const jobId = String(order?.porterDispatch?.jobId ?? "");
     if (!jobId) return;
+    const orderId = String(order.orderId ?? order._id ?? "");
+    console.info("[Porter][Browser] Retry requested", { orderId, jobId });
     setPorterActionJobId(jobId);
     try {
       const result = await apiFetch(`/api/porter-jobs/${encodeURIComponent(jobId)}/retry`, { method: "POST" });
       updateLocalPorterOrder(String(order._id), result);
       const status = String(result?.job?.status ?? "");
+      console.info("[Porter][Browser] Retry response", {
+        orderId,
+        jobId,
+        status,
+        attempts: Number(result?.job?.attempts ?? 0),
+      });
       toast({
         title: status === "queued" ? "Porter job queued again" : "Porter job still needs attention",
         description: status === "queued"
@@ -3454,6 +3487,11 @@ export default function Orders() {
       });
       await load(true);
     } catch (error: any) {
+      console.error("[Porter][Browser] Retry request failed", {
+        orderId,
+        jobId,
+        errorName: String(error?.name ?? "Error"),
+      });
       toast({ title: "Could not retry Porter job", description: error.message, variant: "destructive" });
     } finally {
       setPorterActionJobId("");
@@ -3463,13 +3501,25 @@ export default function Orders() {
   const cancelPorterJob = async (order: any) => {
     const jobId = String(order?.porterDispatch?.jobId ?? "");
     if (!jobId) return;
+    const orderId = String(order.orderId ?? order._id ?? "");
+    console.info("[Porter][Browser] Cancel requested", { orderId, jobId });
     setPorterActionJobId(jobId);
     try {
       const result = await apiFetch(`/api/porter-jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
       updateLocalPorterOrder(String(order._id), result);
+      console.info("[Porter][Browser] Cancel response", {
+        orderId,
+        jobId,
+        status: String(result?.job?.status ?? result?.order?.porterDispatch?.status ?? "unknown"),
+      });
       toast({ title: "Queued Porter job cancelled" });
       await load(true);
     } catch (error: any) {
+      console.error("[Porter][Browser] Cancel request failed", {
+        orderId,
+        jobId,
+        errorName: String(error?.name ?? "Error"),
+      });
       toast({ title: "Could not cancel Porter job", description: error.message, variant: "destructive" });
     } finally {
       setPorterActionJobId("");
@@ -3479,6 +3529,8 @@ export default function Orders() {
   const markPorterJobBooked = async (order: any) => {
     const jobId = String(order?.porterDispatch?.jobId ?? "");
     if (!jobId) return;
+    const orderId = String(order.orderId ?? order._id ?? "");
+    console.info("[Porter][Browser] Mark booked requested", { orderId, jobId });
     setPorterActionJobId(jobId);
     try {
       const result = await apiFetch(`/api/porter-jobs/${encodeURIComponent(jobId)}/booked`, {
@@ -3486,10 +3538,21 @@ export default function Orders() {
         body: JSON.stringify({ trackingReference: porterTrackingReference }),
       });
       updateLocalPorterOrder(String(order._id), result);
+      console.info("[Porter][Browser] Mark booked response", {
+        orderId,
+        jobId,
+        status: String(result?.job?.status ?? result?.order?.porterDispatch?.status ?? "unknown"),
+        hasTrackingReference: Boolean(porterTrackingReference.trim()),
+      });
       setPorterTrackingReference("");
       toast({ title: "Porter booking marked as booked" });
       await load(true);
     } catch (error: any) {
+      console.error("[Porter][Browser] Mark booked request failed", {
+        orderId,
+        jobId,
+        errorName: String(error?.name ?? "Error"),
+      });
       toast({ title: "Could not mark Porter booking", description: error.message, variant: "destructive" });
     } finally {
       setPorterActionJobId("");
@@ -3550,7 +3613,10 @@ export default function Orders() {
         payload.subHubId = overrideSubHubId;
         payload.subHubName = overrideSubHubName ?? "";
       }
-      console.info(`[Orders] Accepting order ${order.orderId || orderId}.`);
+      console.info("[Orders][Browser] Accept request started", {
+        orderId: String(order.orderId || orderId),
+        deliveryProvider,
+      });
       const updateResult = await apiFetch(`/api/orders/${orderId}`, { method: "PUT", body: JSON.stringify(payload) });
       logBorzoDispatchResult(String(order.orderId || orderId), updateResult.borzo);
       if (updateResult.borzo && !updateResult.borzo.success) {
@@ -3561,6 +3627,16 @@ export default function Orders() {
       const porterDispatch = updateResult.order?.porterDispatch;
       const porterFailed = deliveryProvider === "porter" && porterDispatch?.status === "failed";
       const porterQueued = deliveryProvider === "porter" && porterDispatch?.status === "queued";
+      if (deliveryProvider === "porter") {
+        console.info("[Porter][Browser] Accept response", {
+          orderId: String(order.orderId || orderId),
+          jobId: String(porterDispatch?.jobId ?? ""),
+          jobStatus: String(porterDispatch?.status ?? "not-queued"),
+          errorCategory: porterFailed
+            ? String(porterDispatch?.errorMessage ?? "validation-failed").slice(0, 120)
+            : undefined,
+        });
+      }
       toast({
         title: borzoFailed
           ? "Order confirmed; Borzo submission failed"
@@ -3595,7 +3671,10 @@ export default function Orders() {
       }
       loadStats();
     } catch (err: any) {
-      console.error(`[Orders] Confirmation request failed for ${order.orderId || orderId}.`);
+      console.error("[Orders][Browser] Accept request failed", {
+        orderId: String(order.orderId || orderId),
+        errorName: String(err?.name ?? "Error"),
+      });
       toast({ title: "Error", description: err.message, variant: "destructive" });
     } finally {
       setAcceptingId(null);

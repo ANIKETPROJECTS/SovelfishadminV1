@@ -70,7 +70,24 @@ function runCommand(executable, args, options = {}) {
   return new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
+    let pendingStdout = "";
+    let pendingStderr = "";
     let timedOut = false;
+    let settled = false;
+    const emitLines = (pending, chunk, callback) => {
+      const lines = `${pending}${chunk}`.split(/\r?\n/);
+      const remaining = lines.pop() ?? "";
+      for (const line of lines) callback?.(line);
+      return remaining.slice(-8_000);
+    };
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (pendingStdout) options.onStdoutLine?.(pendingStdout);
+      if (pendingStderr) options.onStderrLine?.(pendingStderr);
+      resolve(result);
+    };
     const child = spawn(executable, args, {
       cwd: options.cwd,
       env: options.env,
@@ -84,15 +101,20 @@ function runCommand(executable, args, options = {}) {
     }, options.timeoutMs ?? 15_000);
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk) => { stdout = (stdout + chunk).slice(-120_000); });
-    child.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-120_000); });
+    child.stdout.on("data", (chunk) => {
+      stdout = (stdout + chunk).slice(-120_000);
+      pendingStdout = emitLines(pendingStdout, chunk, options.onStdoutLine);
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr = (stderr + chunk).slice(-120_000);
+      pendingStderr = emitLines(pendingStderr, chunk, options.onStderrLine);
+    });
     child.on("error", (error) => {
-      clearTimeout(timer);
-      resolve({ code: 1, stdout, stderr: `${stderr}\n${error.message}`, timedOut });
+      options.onStderrLine?.(error.message);
+      finish({ code: 1, stdout, stderr: `${stderr}\n${error.message}`, timedOut });
     });
     child.on("close", (code) => {
-      clearTimeout(timer);
-      resolve({ code: code ?? 1, stdout, stderr, timedOut });
+      finish({ code: code ?? 1, stdout, stderr, timedOut });
     });
   });
 }
@@ -191,6 +213,7 @@ async function main() {
 
   async function processJob(job) {
     const payload = job.payload;
+    console.info(`[${new Date().toISOString()}] [Porter Worker] Claimed job ${job.id} for order ${job.orderId}.`);
     const invalid = validatePayload(payload);
     if (invalid) {
       await report(job.id, {
@@ -206,7 +229,9 @@ async function main() {
     const logs = [];
     let finalResult = null;
     for (let attempt = 1; attempt <= 2; attempt++) {
+      console.info(`[${new Date().toISOString()}] [Porter Worker] Attempt ${attempt}/2: checking ADB connection.`);
       if (!phoneIsConnected(adbPath)) {
+        console.error(`[${new Date().toISOString()}] [Porter Worker] No authorized ADB device found; script was not started.`);
         finalResult = {
           status: "failed",
           errorMessage: "Phone not connected, run adb connect IP:PORT",
@@ -215,18 +240,33 @@ async function main() {
         };
         break;
       }
+      console.info(`[${new Date().toISOString()}] [Porter Worker] ADB device is reachable; starting PowerShell automation.`);
 
       const result = await runCommand(
         "powershell.exe",
         scriptArguments(payload),
-        { cwd: scrcpyFolder, env: childEnv, timeoutMs: SCRIPT_TIMEOUT_MS },
+        {
+          cwd: scrcpyFolder,
+          env: childEnv,
+          timeoutMs: SCRIPT_TIMEOUT_MS,
+          onStdoutLine: (line) => console.log(`[${new Date().toISOString()}] [PowerShell] ${redact(line, payload).slice(0, 1200)}`),
+          onStderrLine: (line) => console.error(`[${new Date().toISOString()}] [PowerShell stderr] ${redact(line, payload).slice(0, 1200)}`),
+        },
       );
-      logs.push(...outputLines(result, payload));
+      const attemptLog = outputLines(result, payload);
+      logs.push(...attemptLog);
       const completedOnReviewScreen =
         result.code === 0 &&
         !result.timedOut &&
         /Done\. On the final Review Booking screen\./.test(result.stdout ?? "") &&
         !/STOPPED:/.test(result.stdout ?? "");
+      console.info(`[${new Date().toISOString()}] [Porter Worker] Attempt ${attempt} finished`, {
+        exitCode: result.code,
+        timedOut: result.timedOut,
+        reviewSuccessMarker: completedOnReviewScreen,
+        stoppedMarker: /STOPPED:/.test(result.stdout ?? ""),
+        retryBlocked: /RETRY BLOCKED:/.test(result.stdout ?? ""),
+      });
       if (completedOnReviewScreen) {
         finalResult = {
           status: "ready_for_review",
@@ -248,16 +288,19 @@ async function main() {
       }
 
       const stoppedLine = String(result.stdout ?? "").split(/\r?\n/).find((line) => line.includes("STOPPED:"));
+      const retryBlocked = /RETRY BLOCKED:/.test(result.stdout ?? "");
       const failureMessage = stoppedLine
         ? redact(stoppedLine.replace(/^.*STOPPED:\s*/, "").trim(), payload)
-        : `Porter automation failed (exit code ${result.code}). Check the phone before retrying.`;
+        : result.code === 0
+          ? "PowerShell finished without confirming the review screen. Check the phone before retrying."
+          : `Porter automation failed (exit code ${result.code}). Check the phone before retrying.`;
       finalResult = {
         status: "failed",
         errorMessage: failureMessage.slice(0, 500),
         attempts: attempt,
         log: logs.slice(-50),
       };
-      if (attempt < 2 && phoneIsConnected(adbPath)) {
+      if (!retryBlocked && stoppedLine && attempt < 2 && phoneIsConnected(adbPath)) {
         console.log(`Job ${job.orderId}: automation did not reach review; trying once more.`);
         continue;
       }

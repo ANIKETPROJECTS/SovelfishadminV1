@@ -3,8 +3,8 @@ name: Porter booking worker
 description: Product decision for using the user's connected phone to prepare Porter bookings.
 ---
 
-Run the Porter screen automation on the user's own Windows PC with the connected Android phone. Stop at Porter's review screen and leave the final booking action to a person. Keep Borzo available behind an explicit provider setting.
+Run the Porter screen automation on the user's own Windows PC with the connected Android phone. Stop at Porter's review screen and leave the final booking action to a person. If confirmation was tapped but the review screen cannot be verified, treat the phone state as ambiguous and do not automatically retry. Keep Borzo available behind an explicit provider setting.
 
-**Why:** The user asked for order details to be prefilled in the Porter app without using Porter's API, while keeping human confirmation before the booking is submitted.
+**Why:** The user asked for order details to be prefilled in the Porter app without using Porter's API, while keeping human confirmation before the booking is submitted. Retrying after an unverified confirmation can repeat a partially completed phone flow.
 
-**How to apply:** When changing the local worker, phone automation, or delivery-provider selection, preserve the human review stop and never automate the final booking tap.
+**How to apply:** When changing the local worker, phone automation, or delivery-provider selection, preserve the human review stop, never automate the final booking tap, and require an explicit phone check before retrying an ambiguous post-confirmation failure.
