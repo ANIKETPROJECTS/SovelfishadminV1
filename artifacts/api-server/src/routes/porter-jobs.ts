@@ -534,6 +534,52 @@ adminRouter.post("/setup/cancel", requireMasterAdmin as any, async (req: ScopedR
   }
 });
 
+adminRouter.post("/setup/reset", requireMasterAdmin as any, async (req: ScopedRequest, res) => {
+  try {
+    const { setupCommands, setupSettings } = await getPorterCollections();
+    const now = new Date();
+    const cancelled = await setupCommands.updateMany(
+      {
+        type: { $in: ["connect_mobile", "disconnect_mobile"] },
+        status: { $in: ["queued", "running"] },
+      },
+      {
+        $set: {
+          status: "cancelled",
+          cancelRequested: true,
+          message: "Connection state reset by an administrator.",
+          updatedAt: now,
+          finishedAt: now,
+        },
+      },
+    );
+    await setupSettings.updateOne(
+      { _id: PORTER_SETUP_ID as any },
+      {
+        $set: {
+          desiredWorkerRunning: false,
+          scrcpyActive: false,
+          phoneConnected: false,
+          updatedAt: now,
+          updatedBy: req.admin?.email ?? "",
+        },
+      },
+      { upsert: true },
+    );
+    porterRequestLogger(req).info({
+      cancelledCommandCount: cancelled.modifiedCount,
+    }, "Porter connection state reset");
+    res.json({
+      reset: true,
+      cancelledCommandCount: cancelled.modifiedCount,
+      message: "Connection state reset. The worker will stop on its next check.",
+    });
+  } catch (error) {
+    porterRequestLogger(req).error({ err: error }, "Failed to reset Porter connection state");
+    res.status(500).json({ error: "InternalError", message: "Could not reset the Porter connection state." });
+  }
+});
+
 adminRouter.post("/setup/disconnect", requireMasterAdmin as any, async (req: ScopedRequest, res) => {
   try {
     const { setupSettings, setupCommands } = await getPorterCollections();
@@ -1065,17 +1111,30 @@ workerRouter.post("/porter-setup/heartbeat", async (req: any, res) => {
   try {
     const { setupSettings } = await getPorterCollections();
     const now = new Date();
-    await setupSettings.updateOne(
-      { _id: PORTER_SETUP_ID as any },
+    const reportedScrcpyActive = req.body?.scrcpyActive === true;
+    const reportedPhoneConnected = req.body?.phoneConnected === true;
+    const activeUpdate = await setupSettings.updateOne(
+      { _id: PORTER_SETUP_ID as any, desiredWorkerRunning: true },
       {
         $set: {
           workerLastSeen: now,
-          scrcpyActive: req.body?.scrcpyActive === true,
-          phoneConnected: req.body?.phoneConnected === true,
+          scrcpyActive: reportedScrcpyActive,
+          phoneConnected: reportedPhoneConnected,
         },
       },
-      { upsert: true },
     );
+    if (activeUpdate.matchedCount === 0) {
+      await setupSettings.updateOne(
+        { _id: PORTER_SETUP_ID as any, desiredWorkerRunning: { $ne: true } },
+        {
+          $set: {
+            workerLastSeen: now,
+            scrcpyActive: false,
+            phoneConnected: false,
+          },
+        },
+      );
+    }
     if (localFolder) {
       await setupSettings.updateOne(
         {

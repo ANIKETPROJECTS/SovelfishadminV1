@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, CheckCircle2, FolderOpen, Loader2, Power, Smartphone, Trash2, Wifi } from "lucide-react";
+import { AlertCircle, CheckCircle2, FolderOpen, Loader2, Power, RotateCcw, Smartphone, Trash2, Wifi } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -48,6 +48,7 @@ export default function PorterSetup() {
   const [savingAutoBooking, setSavingAutoBooking] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const [cancellingConnection, setCancellingConnection] = useState(false);
+  const [resettingConnection, setResettingConnection] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const folderEdited = useRef(false);
@@ -233,8 +234,33 @@ export default function PorterSetup() {
     }
   };
 
+  const resetConnection = async () => {
+    if (!window.confirm(
+      "Reset the Porter connection state? This cancels pending connection requests and asks the Windows worker to stop. You may need to reconnect the phone afterward.",
+    )) return;
+    setError("");
+    setNotice("");
+    setResettingConnection(true);
+    try {
+      const result = await apiFetch("/api/porter-jobs/setup/reset", {
+        method: "POST",
+      }) as { message: string };
+      const latest = await apiFetch("/api/porter-jobs/setup") as PorterSetupStatus;
+      setSetup(latest);
+      setNotice(result.message || "Connection state reset. You can connect again when the launcher is online.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not reset the Porter connection.");
+    } finally {
+      setResettingConnection(false);
+    }
+  };
+
   const command = setup?.latestCommand;
   const commandPending = command?.status === "queued" || command?.status === "running";
+  const showResetConnection = commandPending ||
+    setup?.desiredWorkerRunning === true ||
+    setup?.scrcpyActive === true ||
+    setup?.phoneConnected === true;
   const pendingLabel = disconnecting || command?.type === "disconnect_mobile" ? "Stopping…" : "Connecting…";
   const commandMessage = !command
     ? ""
@@ -504,6 +530,22 @@ export default function PorterSetup() {
                       <Power className="mr-2 h-4 w-4" />
                     )}
                     Stop connection
+                  </Button>
+                )}
+                {showResetConnection && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={resettingConnection}
+                    onClick={() => void resetConnection()}
+                    className="border-amber-300 text-amber-800 hover:bg-amber-50 hover:text-amber-900"
+                  >
+                    {resettingConnection ? (
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    ) : (
+                      <RotateCcw className="mr-2 h-4 w-4" />
+                    )}
+                    {resettingConnection ? "Resetting…" : "Reset connection"}
                   </Button>
                 )}
               </div>
