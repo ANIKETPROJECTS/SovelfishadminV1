@@ -473,7 +473,7 @@ function porterDispatchErrorMessage(dispatch: any): string {
     Number(dispatch?.orderCount) > 1 &&
     /^(?:Missing delivery coordinates|Missing or invalid delivery coordinates\.?)$/i.test(message)
   ) {
-    return "The merged job was read as a single-stop payload. Update the API and Windows worker together before retrying.";
+    return "The API sent two stops with valid coordinates, but the Windows worker rejected the payload before phone automation. Update and restart the worker; check that its log reports the multi-stop protocol version.";
   }
   return message;
 }

@@ -27,6 +27,7 @@ const VALID_WORKER_RESULTS = new Set(["ready_for_review", "failed"]);
 const VALID_SETUP_RESULTS = new Set(["succeeded", "failed", "cancelled"]);
 const ACTIVE_JOB_STATUSES = ["queued", "running", "ready_for_review"];
 const PORTER_SETUP_ID = "scrcpy";
+const PORTER_WORKER_PROTOCOL_VERSION = "porter-multistop-v1";
 
 adminRouter.use(requireAuth as any);
 adminRouter.use(loadScope as any);
@@ -122,6 +123,11 @@ function safeLogLines(value: unknown, payload?: any): string[] {
 function porterClientTraceId(req: any): string | undefined {
   const value = String(req.headers?.["x-porter-trace-id"] ?? "").trim();
   return /^[a-zA-Z0-9-]{16,80}$/.test(value) ? value : undefined;
+}
+
+function safePorterWorkerVersion(value: unknown): string {
+  const text = String(value ?? "").trim();
+  return /^[a-zA-Z0-9._-]{1,80}$/.test(text) ? text : "missing";
 }
 
 function constantTimeWorkerTokenMatches(candidate: string, expected: string): boolean {
@@ -1233,13 +1239,46 @@ workerRouter.get("/porter-jobs/next", async (req: any, res) => {
     const expectedStopCount = Array.isArray(job.orderObjectIds) && job.orderObjectIds.length > 0
       ? job.orderObjectIds.length
       : 1;
-    const payloadCheck = validatePorterJobPayload(job.payload, expectedStopCount);
-    if (!payloadCheck.valid) {
-      const payloadDiagnostics = porterPayloadDiagnostics(job.payload);
+    const workerVersion = safePorterWorkerVersion(req.headers?.["x-porter-worker-version"]);
+    const payloadDiagnostics = porterPayloadDiagnostics(job.payload);
+    if (expectedStopCount > 1 && workerVersion !== PORTER_WORKER_PROTOCOL_VERSION) {
+      const failedAt = new Date();
+      const errorMessage =
+        "The connected Windows Porter worker needs an update to support merged bookings. Update workers/porter/worker.mjs and restart the worker.";
       porterRequestLogger(req).error({
         serverRequestId: req.id,
         jobId: String(job._id),
         orderRefs: porterOrderRefs(job),
+        workerVersion,
+        requiredWorkerVersion: PORTER_WORKER_PROTOCOL_VERSION,
+        expectedStopCount,
+        payloadShape: payloadDiagnostics.shape,
+        payloadStopCount: payloadDiagnostics.stopCount,
+      }, "Porter worker update required for merged booking");
+      await jobs.updateOne(
+        { _id: job._id, status: "running" },
+        {
+          $set: {
+            status: "failed",
+            payload: null,
+            errorMessage,
+            finishedAt: failedAt,
+            updatedAt: failedAt,
+          },
+        },
+      );
+      const failedJob = await jobs.findOne({ _id: job._id });
+      if (failedJob) await syncPorterJobToOrder(failedJob);
+      res.json({ job: null });
+      return;
+    }
+    const payloadCheck = validatePorterJobPayload(job.payload, expectedStopCount);
+    if (!payloadCheck.valid) {
+      porterRequestLogger(req).error({
+        serverRequestId: req.id,
+        jobId: String(job._id),
+        orderRefs: porterOrderRefs(job),
+        workerVersion,
         expectedStopCount,
         payloadShape: payloadDiagnostics.shape,
         payloadStopCount: payloadDiagnostics.stopCount,
@@ -1264,15 +1303,16 @@ workerRouter.get("/porter-jobs/next", async (req: any, res) => {
       res.json({ job: null });
       return;
     }
-    const payloadDiagnostics = porterPayloadDiagnostics(payloadCheck.payload);
+    const validatedPayloadDiagnostics = porterPayloadDiagnostics(payloadCheck.payload);
     porterRequestLogger(req).info({
       serverRequestId: req.id,
       jobId: String(job._id),
       orderRefs: porterOrderRefs(job),
+      workerVersion,
       expectedStopCount,
-      payloadShape: payloadDiagnostics.shape,
-      payloadStopCount: payloadDiagnostics.stopCount,
-      stopCoordinates: payloadDiagnostics.stops,
+      payloadShape: validatedPayloadDiagnostics.shape,
+      payloadStopCount: validatedPayloadDiagnostics.stopCount,
+      stopCoordinates: validatedPayloadDiagnostics.stops,
     }, "Porter job claimed by phone worker");
     await syncPorterJobToOrder(job);
     res.json({
@@ -1313,6 +1353,23 @@ workerRouter.post("/porter-jobs/:id/result", async (req: any, res) => {
       ? redactPorterText(String(req.body?.errorMessage ?? "Porter automation failed.").trim().slice(0, 500), existing.payload)
       : "";
     const diagnosticLog = safeLogLines(req.body?.log, existing.payload);
+    const workerVersion = safePorterWorkerVersion(req.body?.workerVersion);
+    const failureStage = String(req.body?.failureStage ?? "").trim().slice(0, 80) || undefined;
+    const reportedPayloadDiagnostics = req.body?.payloadDiagnostics &&
+      typeof req.body.payloadDiagnostics === "object"
+      ? {
+          payloadShape: String(req.body.payloadDiagnostics.payloadShape ?? "").slice(0, 40),
+          payloadStopCount: Number(req.body.payloadDiagnostics.payloadStopCount) || 0,
+          stopCoordinates: Array.isArray(req.body.payloadDiagnostics.stopCoordinates)
+            ? req.body.payloadDiagnostics.stopCoordinates.slice(0, 20).map((stop: any) => ({
+                stop: Number(stop?.stop) || 0,
+                hasLatitude: stop?.hasLatitude === true,
+                hasLongitude: stop?.hasLongitude === true,
+                coordinatesValid: stop?.coordinatesValid === true,
+              }))
+            : [],
+        }
+      : undefined;
     const requestedAttempts = Number(req.body?.attempts);
     const attempts = Number.isFinite(requestedAttempts)
       ? Math.max(Number(existing.attempts) || 1, Math.min((Number(existing.attempts) || 1) + 1, requestedAttempts))
@@ -1339,6 +1396,9 @@ workerRouter.post("/porter-jobs/:id/result", async (req: any, res) => {
       orderRefs: porterOrderRefs(existing),
       status,
       attempts,
+      workerVersion,
+      failureStage,
+      workerPayloadDiagnostics: reportedPayloadDiagnostics,
       diagnosticLineCount: diagnosticLog.length,
       ...(status === "failed" ? {
         errorMessage,

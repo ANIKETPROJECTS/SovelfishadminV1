@@ -23,9 +23,9 @@ Every Pending order must remain selectable for a Porter merge regardless of its 
 
 **How to apply:** Block individual Accept while multiple Porter orders are selected, verify the merge response includes every selected order, and refuse to start a worker job unless its stop count matches its order count.
 
-**Why:** Preview and production can share the Porter job database while running different API versions, allowing a production worker to claim a Preview multi-stop job and reject its payload; a private Preview URL may also require Replit external-access authorization.
+**Why:** Preview and production can share the Porter job database while API and Windows worker versions differ, allowing an old worker to claim a multi-stop job and reject its payload; a private Preview URL may also require Replit external-access authorization.
 
-**How to apply:** Publish the multi-stop API before the Windows worker uses the published URL. Do not direct this worker to a private Preview URL unless Replit external-access authorization is configured and supported by the worker.
+**How to apply:** Require an explicit compatible worker protocol before dispatching merged jobs. Update the API and Windows worker together, and do not direct this worker to a private Preview URL unless Replit external-access authorization is configured and supported by the worker.
 
 **Why:** On the connected phone, the unlabeled plus button shares its row with the drop field; a stale absolute Y coordinate focused the field and opened the keyboard instead of opening Add Stops.
 

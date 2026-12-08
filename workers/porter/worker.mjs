@@ -10,6 +10,7 @@ const ENV_FILE = path.join(SCRIPT_DIR, ".env");
 const POLL_MS = 3_000;
 const SCRIPT_TIMEOUT_MS = 180_000;
 const SAFE_TEXT = /^[A-Za-z0-9 ,./-]+$/;
+const PORTER_WORKER_PROTOCOL_VERSION = "porter-multistop-v1";
 
 function loadEnvFile(filePath) {
   if (!existsSync(filePath)) return;
@@ -275,6 +276,7 @@ async function main() {
       headers: {
         "Content-Type": "application/json",
         "X-Worker-Token": workerToken,
+        "X-Porter-Worker-Version": PORTER_WORKER_PROTOCOL_VERSION,
         ...(options.headers ?? {}),
       },
       signal: AbortSignal.timeout(15_000),
@@ -489,7 +491,10 @@ async function main() {
   async function report(jobId, result) {
     await api(`/api/worker/porter-jobs/${encodeURIComponent(jobId)}/result`, {
       method: "POST",
-      body: JSON.stringify(result),
+      body: JSON.stringify({
+        ...result,
+        workerVersion: PORTER_WORKER_PROTOCOL_VERSION,
+      }),
     });
   }
 
@@ -523,6 +528,8 @@ async function main() {
         errorMessage: invalid,
         attempts: 1,
         log: [],
+        failureStage: "worker_payload_validation",
+        payloadDiagnostics: payloadSummary,
       });
       return;
     }
@@ -543,6 +550,8 @@ async function main() {
           errorMessage: "Could not prepare the temporary multi-stop details for the Porter worker.",
           attempts: 0,
           log: [],
+          failureStage: "multi_stop_file_prepare",
+          payloadDiagnostics: payloadSummary,
         });
         console.error(`Job ${job.orderId}: could not prepare the temporary stop list.`);
         return;
@@ -636,11 +645,17 @@ async function main() {
       };
     }
     try {
-      await report(job.id, finalResult);
+      await report(job.id, {
+        ...finalResult,
+        failureStage: finalResult.status === "failed" ? "phone_automation" : "review_screen",
+        payloadDiagnostics: payloadSummary,
+      });
       console.info(`[${new Date().toISOString()}] [Porter Worker] Job result reported`, {
         jobId: String(job.id ?? ""),
         orderRefs: String(job.orderId ?? "").split(",").map((value) => value.trim()).filter(Boolean),
         status: finalResult.status,
+        workerVersion: PORTER_WORKER_PROTOCOL_VERSION,
+        failureStage: finalResult.status === "failed" ? "phone_automation" : "review_screen",
         attempts: finalResult.attempts,
         errorMessage: finalResult.errorMessage || undefined,
         diagnosticLineCount: finalResult.log.length,
@@ -656,7 +671,7 @@ async function main() {
     }
   }
 
-  console.log("Porter worker started. It makes outbound HTTPS requests only.");
+  console.log("Porter worker started.", { workerProtocolVersion: PORTER_WORKER_PROTOCOL_VERSION });
   let waitingForScrcpyFolderLogged = false;
   let processingBooking = false;
   let heartbeatInFlight = false;
