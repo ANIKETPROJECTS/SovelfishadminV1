@@ -245,9 +245,15 @@ function Tap-Node($n) {
   & $adb shell input tap $x $y | Out-Null
 }
 function Tap-DropSuggestion($n) {
+  $x = [int]($W / 2)
+  $y = [int]$n.CY
+  Write-Diag ("Tap the detected drop-suggestion row at screen ({0},{1}); row bounds ({2},{3})-({4},{5})." -f $x, $y, $n.X1, $n.Y1, $n.X2, $n.Y2)
+  & $adb shell input tap $x $y | Out-Null
+}
+function Tap-DropSuggestionText($n) {
   $x = [int]$n.CX
   $y = [int]$n.CY
-  Write-Diag ("Tap the detected drop-suggestion text at screen ({0},{1})." -f $x, $y)
+  Write-Diag ("Fallback: tap the detected suggestion text at screen ({0},{1})." -f $x, $y)
   & $adb shell input tap $x $y | Out-Null
 }
 function Tap-XY($x, $y) {
@@ -518,11 +524,11 @@ function Fill-MergedStop([int]$index, $stop) {
 
   $selectionState = Wait-For-DropDetails 6 $targetLat $targetLng
   if ($selectionState -eq "search") {
-    $retrySuggestion = Wait-For-FirstDropSuggestion 4 $targetLat $targetLng
+    $retrySuggestion = Wait-For-FirstDropSuggestion 3 $targetLat $targetLng
     if ($retrySuggestion) {
-      Write-Diag ("The search stayed open for stop {0}; re-reading and tapping the first result text once." -f $index)
-      Tap-DropSuggestion $retrySuggestion
-      $selectionState = Wait-For-DropDetails 6 $targetLat $targetLng
+      Write-Diag ("The search stayed open for stop {0}; re-reading and tapping the detected suggestion text once." -f $index)
+      Tap-DropSuggestionText $retrySuggestion
+      $selectionState = Wait-For-DropDetails 5 $targetLat $targetLng
     }
   }
   if ($selectionState -ne "details") {
