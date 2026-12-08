@@ -19,7 +19,7 @@ import {
 import { isFutureNextDayOrder, isFuturePreorderOrder } from "../lib/next-day-order.mjs";
 import { isFtwPaymentOnHold } from "../services/ftw-order-lifecycle.js";
 import { sendOrderConfirmed } from "../services/whatsapp.js";
-import { porterLogger } from "../lib/logger.js";
+import { logger, porterLogger } from "../lib/logger.js";
 
 const adminRouter = Router();
 const workerRouter = Router();
@@ -764,7 +764,7 @@ adminRouter.post("/merge", async (req: ScopedRequest, res) => {
       })),
     });
     for (const order of selectedOrders) {
-      void sendOrderConfirmed({ ...order, status: "confirmed" }, porterRequestLogger(req)).catch((error) => {
+      void sendOrderConfirmed({ ...order, status: "confirmed" }, logger).catch((error) => {
         porterRequestLogger(req).warn({ err: error, orderId: String(order.orderId ?? order._id) }, "Could not send merged Porter order confirmation");
       });
     }

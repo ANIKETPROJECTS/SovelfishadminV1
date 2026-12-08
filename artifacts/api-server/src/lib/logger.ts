@@ -19,7 +19,10 @@ const sharedOptions = {
 
 // Non-Porter application logs are intentionally muted while this project is
 // focused on diagnosing the phone-booking flow.
-export const logger = pino({ ...sharedOptions, level: "silent" });
+export const logger = pino({
+  ...sharedOptions,
+  level: process.env.APP_LOG_LEVEL ?? "silent",
+});
 
 // Keep Porter diagnostics available independently of the general API logger.
 export const porterLogger = pino({

@@ -8,6 +8,7 @@
  * before the delivery partner arrives. The short_url is stored on the
  * order document and embedded in the out-for-delivery WhatsApp message.
  */
+import { logger as appLogger } from "../lib/logger.js";
 
 const RAZORPAY_API = "https://api.razorpay.com/v1";
 const TIMEOUT_MS = 10_000;
@@ -212,31 +213,24 @@ export async function createPaymentLink(
     const data: any = await resp.json();
 
     if (!resp.ok) {
-      (log ?? console).error(
+      (log ?? appLogger).error(
         { orderId, status: resp.status, error: data },
         "[Razorpay] Payment link creation failed"
-      );
-      console.error(
-        `[Razorpay] Failed to create payment link for order ${orderId}: ${resp.status} ${JSON.stringify(data)}`
       );
       return null;
     }
 
     const shortUrl = String(data.short_url ?? "").trim();
-    console.log(
-      `[Razorpay] Payment link created for order ${orderId}: ${shortUrl} (amount=₹${dueAmount})`
-    );
-    (log ?? console).info(
+    (log ?? appLogger).info(
       { orderId, shortUrl, amount: dueAmount, linkId: data.id },
       "[Razorpay] Payment link created"
     );
     return shortUrl || null;
   } catch (err: any) {
-    (log ?? console).error(
+    (log ?? appLogger).error(
       { orderId, err },
       "[Razorpay] Payment link creation error"
     );
-    console.error(`[Razorpay] Error creating payment link for order ${orderId}: ${String(err)}`);
     return null;
   } finally {
     clearTimeout(timer);

@@ -39,6 +39,6 @@ Every Pending order must remain selectable for a Porter merge regardless of its 
 
 **How to apply:** When changing the local worker, phone automation, order-status transitions, or delivery-provider selection, preserve the human review stop even when goods selection is skipped, reset only an unbooked terminal dispatch when status returns to Pending, never automate a final or unverified bottom-button tap, require an explicit phone check before retrying an ambiguous post-confirmation failure, and don't pass a Boolean value through `-File`.
 
-**Why:** Repeated successful polling and raw order snapshots buried Porter failures in PM2 output and exposed customer data.
+**Why:** During active Porter troubleshooting, continuous non-Porter output and raw order snapshots obscure failure details and expose customer data.
 
-**How to apply:** Keep routine successful polls quiet, retain request failures, and correlate merge diagnostics by trace/job ID using order references and coordinate-presence flags rather than addresses, phone numbers, or coordinate values.
+**How to apply:** Keep the general API logger silent while this troubleshooting scope is active. Emit only dedicated Porter lifecycle diagnostics keyed by trace/job ID, using order references and coordinate-presence flags rather than addresses, phone numbers, or coordinate values.
