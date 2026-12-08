@@ -35,7 +35,7 @@ function validCoordinates(latitudeValue, longitudeValue) {
   return { latitude, longitude };
 }
 
-export function validatePorterPayload(payload) {
+function validatePorterStop(payload) {
   if (!payload || typeof payload !== "object") {
     return { valid: false, errorMessage: "Missing Porter booking details." };
   }
@@ -79,7 +79,25 @@ export function validatePorterPayload(payload) {
   };
 }
 
-export function buildPorterPayloadFromOrder(order) {
+export function validatePorterPayload(payload) {
+  if (Array.isArray(payload?.Stops)) {
+    if (payload.Stops.length < 2) {
+      return { valid: false, errorMessage: "A merged Porter booking needs at least two delivery stops." };
+    }
+    const stops = [];
+    for (const [index, stop] of payload.Stops.entries()) {
+      const result = validatePorterStop(stop);
+      if (!result.valid) {
+        return { valid: false, errorMessage: `Stop ${index + 1}: ${result.errorMessage}` };
+      }
+      stops.push(result.payload);
+    }
+    return { valid: true, payload: { Stops: stops } };
+  }
+  return validatePorterStop(payload);
+}
+
+function buildPorterStopFromOrder(order) {
   const detail = order?.deliveryAddressDetail && typeof order.deliveryAddressDetail === "object"
     ? order.deliveryAddressDetail
     : {};
@@ -117,4 +135,24 @@ export function buildPorterPayloadFromOrder(order) {
     UseMyNumber: false,
     SaveAs: "Home",
   });
+}
+
+export function buildPorterPayloadFromOrder(order) {
+  return buildPorterStopFromOrder(order);
+}
+
+export function buildPorterPayloadFromOrders(orders) {
+  if (!Array.isArray(orders) || orders.length < 2) {
+    return { valid: false, errorMessage: "Select at least two orders for a merged Porter booking." };
+  }
+  const stops = [];
+  for (const [index, order] of orders.entries()) {
+    const result = buildPorterStopFromOrder(order);
+    if (!result.valid) {
+      const orderNumber = String(order?.orderId ?? order?._id ?? index + 1);
+      return { valid: false, errorMessage: `${orderNumber}: ${result.errorMessage}` };
+    }
+    stops.push(result.payload);
+  }
+  return validatePorterPayload({ Stops: stops });
 }

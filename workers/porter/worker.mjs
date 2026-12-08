@@ -1,5 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -30,15 +32,18 @@ function delay(ms) {
 
 function redact(text, payload) {
   let output = String(text ?? "");
-  for (const value of [payload?.Lat, payload?.Lng, payload?.House, payload?.RName, payload?.RPhone]) {
-    const secret = String(value ?? "");
-    if (secret.length > 0) output = output.split(secret).join("[redacted]");
+  const stops = Array.isArray(payload?.Stops) ? payload.Stops : [payload];
+  for (const stop of stops) {
+    for (const value of [stop?.Lat, stop?.Lng, stop?.House, stop?.RName, stop?.RPhone]) {
+      const secret = String(value ?? "");
+      if (secret.length > 0) output = output.split(secret).join("[redacted]");
+    }
   }
   return output;
 }
 
-function validatePayload(payload) {
-  if (!payload || typeof payload !== "object") {
+function validateStopPayload(payload) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return "The job did not include a Porter booking payload.";
   }
   const lat = Number(payload.Lat);
@@ -64,6 +69,18 @@ function validatePayload(payload) {
     return "The job contains an unsupported Porter booking option.";
   }
   return "";
+}
+
+function validatePayload(payload) {
+  if (Array.isArray(payload?.Stops)) {
+    if (payload.Stops.length < 2) return "A merged Porter booking needs at least two delivery stops.";
+    for (const [index, stop] of payload.Stops.entries()) {
+      const invalid = validateStopPayload(stop);
+      if (invalid) return `Stop ${index + 1}: ${invalid}`;
+    }
+    return "";
+  }
+  return validateStopPayload(payload);
 }
 
 function runCommand(executable, args, options = {}) {
@@ -132,19 +149,22 @@ function phoneIsConnected(adbPath, timeoutMs = 10_000) {
     .some((line) => /\sdevice\s*$/.test(line) && !/List of devices attached/.test(line));
 }
 
-function scriptArguments(payload) {
-  return [
+function scriptArguments(payload, stopsFile = "") {
+  const firstStop = Array.isArray(payload?.Stops) ? payload.Stops[0] : payload;
+  const args = [
     "-NoProfile",
     "-ExecutionPolicy", "Bypass",
     "-File", path.join(SCRIPT_DIR, "porter.ps1"),
-    "-Lat", String(payload.Lat),
-    "-Lng", String(payload.Lng),
-    "-House", String(payload.House),
-    "-RName", String(payload.RName),
-    "-RPhone", String(payload.RPhone),
+    "-Lat", String(firstStop.Lat),
+    "-Lng", String(firstStop.Lng),
+    "-House", String(firstStop.House),
+    "-RName", String(firstStop.RName),
+    "-RPhone", String(firstStop.RPhone),
     "-SaveAs", "Home",
     "-WorkerMode",
   ];
+  if (stopsFile) args.push("-StopsFile", stopsFile);
+  return args;
 }
 
 function outputLines(result, payload) {
@@ -475,6 +495,25 @@ async function main() {
 
     const logs = [];
     let finalResult = null;
+    let stopsFile = "";
+    if (Array.isArray(payload?.Stops)) {
+      try {
+        stopsFile = path.join(tmpdir(), `porter-stops-${randomUUID()}.json`);
+        writeFileSync(stopsFile, JSON.stringify(payload.Stops), { encoding: "utf8", flag: "wx" });
+      } catch {
+        if (stopsFile) {
+          try { rmSync(stopsFile, { force: true }); } catch { /* best-effort temp cleanup */ }
+        }
+        await report(job.id, {
+          status: "failed",
+          errorMessage: "Could not prepare the temporary multi-stop details for the Porter worker.",
+          attempts: 0,
+          log: [],
+        });
+        console.error(`Job ${job.orderId}: could not prepare the temporary stop list.`);
+        return;
+      }
+    }
     for (let attempt = 1; attempt <= 2; attempt++) {
       console.info(`[${new Date().toISOString()}] [Porter Worker] Attempt ${attempt}/2: checking ADB connection.`);
       if (!phoneIsConnected(adbPath)) {
@@ -491,7 +530,7 @@ async function main() {
 
       const result = await runCommand(
         "powershell.exe",
-        scriptArguments(payload),
+        scriptArguments(payload, stopsFile),
         {
           cwd: scrcpyFolder,
           env: childEnv,
@@ -569,6 +608,9 @@ async function main() {
       );
     } catch {
       console.error(`Job ${job.orderId}: could not report its result to the CRM; check connectivity.`);
+    }
+    if (stopsFile) {
+      try { rmSync(stopsFile, { force: true }); } catch { /* best-effort temp cleanup */ }
     }
   }
 

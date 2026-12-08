@@ -8,7 +8,8 @@ param(
   [ValidateSet("Home", "Shop", "Other", "None")]
   [string]$SaveAs = "Home",
   [switch]$List,
-  [switch]$WorkerMode
+  [switch]$WorkerMode,
+  [string]$StopsFile = ""
 )
 
 # ===================== SETTINGS =====================
@@ -17,6 +18,7 @@ $Timeout = 12             # max seconds to wait for each screen
 $CoordinateCharacterDelayMs = 100 # spacing between coordinate characters only
 # Fixed positions on a 1080x2400 screen (used where the screen cannot be read)
 $DropX = 528;    $DropY = 545
+$AddStopPlusX = 950; $AddStopPlusY = 660
 $FirstX = 540;   $FirstY = 790
 $HouseX = 540;   $HouseY = 1264
 $NameX = 400;    $NameY = 1458
@@ -29,12 +31,21 @@ $ConfirmX = 538; $ConfirmY = 2221
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Drawing
 $script:PhoneFlowStarted = $false
+$script:MultiStops = @()
 
 function Protect-DiagnosticText([string]$text) {
   foreach ($value in @($Lat, $Lng, $House, $RName, $RPhone)) {
     $sensitive = [string]$value
     if (-not [string]::IsNullOrEmpty($sensitive)) {
       $text = $text.Replace($sensitive, "[redacted]")
+    }
+  }
+  foreach ($stop in @($script:MultiStops)) {
+    foreach ($value in @($stop.Lat, $stop.Lng, $stop.House, $stop.RName, $stop.RPhone)) {
+      $sensitive = [string]$value
+      if (-not [string]::IsNullOrEmpty($sensitive)) {
+        $text = $text.Replace($sensitive, "[redacted]")
+      }
     }
   }
   return $text
@@ -93,7 +104,32 @@ function Stop-AtReview {
   exit 0
 }
 
-if ($Lat -notmatch '^-?\d{1,2}(?:\.\d+)?$' -or $Lng -notmatch '^-?\d{1,3}(?:\.\d+)?$') {
+if ($StopsFile) {
+  if (-not (Test-Path -LiteralPath $StopsFile -PathType Leaf)) {
+    Fail "The temporary multi-stop details file is missing."
+  }
+  try {
+    $stopData = [IO.File]::ReadAllText($StopsFile, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    $script:MultiStops = @($stopData)
+  } catch {
+    Fail "The temporary multi-stop details could not be read."
+  }
+  if ($script:MultiStops.Count -lt 2) { Fail "A merged booking must contain at least two stops." }
+  foreach ($stop in $script:MultiStops) {
+    if ([string]$stop.Lat -notmatch '^-?\d{1,2}(?:\.\d+)?$' -or [string]$stop.Lng -notmatch '^-?\d{1,3}(?:\.\d+)?$') {
+      Fail "A stop contains invalid coordinates."
+    }
+    if ([double]$stop.Lat -lt -90 -or [double]$stop.Lat -gt 90 -or [double]$stop.Lng -lt -180 -or [double]$stop.Lng -gt 180) {
+      Fail "A stop contains coordinates outside the valid geographic range."
+    }
+    if ([string]$stop.House -notmatch '^[A-Za-z0-9 ,./-]{1,180}$' -or
+        [string]$stop.RName -notmatch '^[A-Za-z0-9 ,./-]{1,80}$' -or
+        [string]$stop.RPhone -notmatch '^\d{10}$' -or
+        $stop.UseMyNumber -ne $false -or [string]$stop.SaveAs -ne "Home") {
+      Fail "A stop has incomplete or unsupported Porter details."
+    }
+  }
+} elseif ($Lat -notmatch '^-?\d{1,2}(?:\.\d+)?$' -or $Lng -notmatch '^-?\d{1,3}(?:\.\d+)?$') {
   Fail "Coordinates must be plain decimal latitude and longitude values"
 }
 
@@ -262,7 +298,7 @@ function Wait-For-ExactText([string]$expected, [double]$timeout) {
   return $false
 }
 
-function Find-FirstDropSuggestion($scr) {
+function Find-FirstDropSuggestion($scr, [string]$targetLat, [string]$targetLng) {
   $minY = [int](650 * $sy)
   $maxY = [int](1500 * $sy)
   $best = $null
@@ -273,7 +309,7 @@ function Find-FirstDropSuggestion($scr) {
     $label = ($node.Labels -join " ").Trim()
     if ([string]::IsNullOrWhiteSpace($label)) { continue }
     if ($label -match '(?i)no results|no locations|searching|where is your drop') { continue }
-    if ($label.Contains($Lat) -or $label.Contains($Lng)) { continue }
+    if ($label.Contains($targetLat) -or $label.Contains($targetLng)) { continue }
     $area = [int64]($node.X2 - $node.X1) * [int64]($node.Y2 - $node.Y1)
     if ($node.Y1 -lt $bestY -or ($node.Y1 -eq $bestY -and $area -lt $bestArea)) {
       $best = $node
@@ -284,13 +320,13 @@ function Find-FirstDropSuggestion($scr) {
   return $best
 }
 
-function Wait-For-FirstDropSuggestion([double]$timeout) {
+function Wait-For-FirstDropSuggestion([double]$timeout, [string]$targetLat, [string]$targetLng) {
   $sw = [Diagnostics.Stopwatch]::StartNew()
   Write-Diag ("Waiting up to {0}s for a selectable drop-location result." -f $timeout)
   do {
     $scr = Read-Screen
     if ($scr.Count -gt 0) {
-      $suggestion = Find-FirstDropSuggestion $scr
+      $suggestion = Find-FirstDropSuggestion $scr $targetLat $targetLng
       if ($suggestion) {
         Write-Diag ("Drop suggestion detected at screen ({0},{1}) after {2:N2}s; result text is not logged." -f $suggestion.CX, $suggestion.CY, $sw.Elapsed.TotalSeconds)
         return $suggestion
@@ -302,7 +338,7 @@ function Wait-For-FirstDropSuggestion([double]$timeout) {
   return $null
 }
 
-function Wait-For-DropDetails([double]$timeout) {
+function Wait-For-DropDetails([double]$timeout, [string]$targetLat, [string]$targetLng) {
   $markers = @("Receiver", "Save as", "Use my mobile number", "Enter Contact Details", "Confirm and Proceed", "Apartment")
   $sw = [Diagnostics.Stopwatch]::StartNew()
   $searchVisible = $false
@@ -312,7 +348,7 @@ function Wait-For-DropDetails([double]$timeout) {
       foreach ($marker in $markers) {
         if (Find-Node $scr $marker "contains") { return "details" }
       }
-      if (Screen-HasExactText $scr "$Lat,$Lng") { $searchVisible = $true }
+      if (Screen-HasExactText $scr "$targetLat,$targetLng") { $searchVisible = $true }
     }
     Start-Sleep -Milliseconds 150
   } while ($sw.Elapsed.TotalSeconds -lt $timeout)
@@ -411,6 +447,135 @@ function Button-Enabled($cy) {
   } catch { return $null } finally { $bmp.Dispose() }
 }
 
+function Wait-For-AddStopsScreen([double]$timeout) {
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  do {
+    $scr = Read-Screen
+    if ($scr.Count -gt 0 -and (
+      (Find-Node $scr "Add Stops" "contains") -or
+      (Find-Node $scr "Where is your Stop 1" "starts")
+    )) {
+      return $scr
+    }
+    Start-Sleep -Milliseconds 200
+  } while ($sw.Elapsed.TotalSeconds -lt $timeout)
+  return @()
+}
+
+function Wait-VisibleAddStopsNode([string]$label, [string]$mode, [double]$timeout) {
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  do {
+    $scr = Read-Screen
+    if ($scr.Count -gt 0) {
+      $node = Find-Node $scr $label $mode
+      if ($node -and $node.CX -ge 0 -and $node.CX -le $W -and $node.CY -ge 0 -and $node.CY -lt $H) {
+        return $node
+      }
+      if ($sw.Elapsed.TotalSeconds -lt ($timeout - 0.4)) {
+        $scrollX = [int]($W * 0.88)
+        & $adb shell input swipe $scrollX ([int]($H * 0.42)) $scrollX ([int]($H * 0.22)) 250 | Out-Null
+        Start-Sleep -Milliseconds 250
+      }
+    }
+  } while ($sw.Elapsed.TotalSeconds -lt $timeout)
+  return $null
+}
+
+function Fill-MergedStop([int]$index, $stop) {
+  $targetLat = [string]$stop.Lat
+  $targetLng = [string]$stop.Lng
+  $fieldLabel = "Where is your Stop $index"
+  Write-Host ("    entering Porter stop {0} of {1}..." -f $index, $script:MultiStops.Count)
+  $field = Wait-VisibleAddStopsNode $fieldLabel "starts" 6
+  if (-not $field) { Fail ("Could not find the entry field for stop {0}." -f $index) }
+  Tap-Node $field
+  if (-not (Wait-For-Keyboard 4)) { Fail ("The keyboard did not open for stop {0}." -f $index) }
+
+  $dropText = "$targetLat,$targetLng"
+  $coordinateVerified = $false
+  for ($attempt = 1; $attempt -le 2; $attempt++) {
+    if ($attempt -gt 1) { Clear-CurrentTextField }
+    Write-Diag ("Typing coordinates for stop {0} one character at a time with {1}ms spacing, attempt {2}/2." -f $index, $CoordinateCharacterDelayMs, $attempt)
+    foreach ($character in $dropText.ToCharArray()) {
+      $coordinateCharacter = [string]$character
+      & $adb shell "input text '$coordinateCharacter'" | Out-Null
+      Start-Sleep -Milliseconds $CoordinateCharacterDelayMs
+    }
+    $coordinateVerified = Wait-For-ExactText $dropText 4
+    if ($coordinateVerified) { break }
+  }
+  if (-not $coordinateVerified) { Fail ("The full coordinates for stop {0} could not be verified." -f $index) }
+
+  $suggestion = Wait-For-FirstDropSuggestion 10 $targetLat $targetLng
+  if (-not $suggestion) { Fail ("No selectable address suggestion appeared for stop {0}." -f $index) }
+  Tap-Node $suggestion
+
+  $selectionState = Wait-For-DropDetails 2 $targetLat $targetLng
+  if ($selectionState -eq "search") {
+    Write-Diag ("The search stayed open for stop {0}; tapping the first result once." -f $index)
+    Tap-XY $FirstX $FirstY
+    $selectionState = Wait-For-DropDetails 5 $targetLat $targetLng
+  }
+  if ($selectionState -ne "details") {
+    Fail ("Could not verify the recipient details page for stop {0}." -f $index)
+  }
+
+  Type-Field $HouseX $HouseY "House/address" ([string]$stop.House)
+  Type-Field $NameX $NameY "Recipient name" ([string]$stop.RName)
+  Type-Field $PhoneX $PhoneY "Recipient mobile number" ([string]$stop.RPhone)
+  Tap-XY $HomeX $ChipY
+  Tap-XY $ConfirmX $ConfirmY
+
+  $returnScreen = Wait-For-AddStopsScreen 12
+  if ($returnScreen.Count -eq 0) {
+    Fail ("Porter did not return to Add Stops after saving stop {0}." -f $index)
+  }
+  Write-Diag ("Stop {0} details were saved and the Add Stops screen returned." -f $index)
+}
+
+function Run-MergedStops {
+  Write-Host ("[2] Adding {0} Porter delivery stops..." -f $script:MultiStops.Count)
+  $dropField = Wait-Find "Where is your Drop" "contains" 5
+  if (-not $dropField) { Fail "Could not find the initial drop field before adding multiple stops." }
+  $addButton = Wait-Find "Add Stop" "contains" 1
+  if (-not $addButton) {
+    $initialScreen = Read-Screen
+    $addButton = Find-Node $initialScreen "+" "exact"
+  }
+  if ($addButton) {
+    Tap-Node $addButton
+  } else {
+    Write-Diag "The initial plus button has no accessibility label; using its verified route-screen position."
+    Tap-XY $AddStopPlusX $AddStopPlusY
+  }
+
+  $stopScreen = Wait-For-AddStopsScreen 8
+  if ($stopScreen.Count -eq 0) { Fail "Porter did not open the Add Stops page." }
+
+  for ($index = 1; $index -le $script:MultiStops.Count; $index++) {
+    $fieldLabel = "Where is your Stop $index"
+    $field = Find-Node $stopScreen $fieldLabel "starts"
+    if (-not $field) {
+      $addButton = Wait-VisibleAddStopsNode "Add Stop" "contains" 5
+      if (-not $addButton) { Fail ("Porter did not provide a field for stop {0}." -f $index) }
+      Tap-Node $addButton
+      $stopScreen = Wait-For-AddStopsScreen 6
+      $addedField = Wait-VisibleAddStopsNode $fieldLabel "starts" 6
+      if ($stopScreen.Count -eq 0 -or -not $addedField) {
+        Fail ("Porter did not add the requested stop {0}." -f $index)
+      }
+    }
+    Fill-MergedStop $index $script:MultiStops[$index - 1]
+    $stopScreen = Read-Screen
+    if ($stopScreen.Count -eq 0) { Fail "Could not verify the Porter stops after saving a recipient." }
+  }
+
+  $selectVehicle = Wait-VisibleAddStopsNode "Select Vehicle" "contains" 8
+  if (-not $selectVehicle) { Fail "Porter did not show Select Vehicle after all stops were added." }
+  Tap-Node $selectVehicle
+  Write-Diag "All requested stops were entered; moving to the existing vehicle selection flow."
+}
+
 # ---------- list mode (diagnostic) ----------
 if ($List) {
   $scr = Read-Screen
@@ -432,6 +597,9 @@ if (-not $tile) { Fail "Could not find the '2 Wheeler' tile. Is Porter on the Ho
 $script:PhoneFlowStarted = $true
 Tap-Node $tile
 
+if ($script:MultiStops.Count -gt 1) {
+  Run-MergedStops
+} else {
 # ---------- 2. Drop location ----------
 Write-Host "[2] Entering saved drop coordinates (values are not logged)..."
 $drop = Wait-Find "Where is your Drop" "contains" 5
@@ -455,7 +623,7 @@ if (-not $coordinateVerified) {
   Fail "The full drop coordinates could not be verified in the search field; no suggestion was selected"
 }
 
-$suggestion = Wait-For-FirstDropSuggestion 10
+$suggestion = Wait-For-FirstDropSuggestion 10 $Lat $Lng
 if (-not $suggestion) {
   Fail "No drop-location suggestion appeared; customer details were not entered"
 }
@@ -463,11 +631,11 @@ Write-Diag "Selecting the first visible drop-location result."
 Tap-Node $suggestion
 
 Write-Host "    waiting for the details screen..."
-$selectionState = Wait-For-DropDetails 2
+$selectionState = Wait-For-DropDetails 2 $Lat $Lng
 if ($selectionState -eq "search") {
   Write-Diag "The search is still open after tapping its accessibility target; tapping the center of the first result once."
   Tap-XY $FirstX $FirstY
-  $selectionState = Wait-For-DropDetails 5
+  $selectionState = Wait-For-DropDetails 5 $Lat $Lng
 }
 if ($selectionState -eq "details") {
   Write-Host "    details screen detected"
@@ -494,6 +662,7 @@ if ($SaveAs -eq "Other") { Write-Host "    selecting Other..."; Tap-XY $OtherX $
 
 Write-Host "[4] Pressing the bottom button (Confirm and Proceed)..."
 Tap-XY $ConfirmX $ConfirmY
+}
 
 # ---------- 5. Vehicle ----------
 Write-Host "[5] Select Vehicle: Proceed with 2 Wheeler..."

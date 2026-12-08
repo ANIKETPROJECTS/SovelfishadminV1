@@ -5,12 +5,20 @@ import { requireAuth, requireMasterAdmin } from "../middlewares/auth.js";
 import { loadScope, type ScopedRequest } from "../middlewares/scope.js";
 import {
   enqueuePorterJobForOrder,
+  enqueuePorterJobForOrders,
   getPorterCollections,
   getDeliveryProvider,
   porterDispatchSummary,
   syncPorterJobToOrder,
 } from "../services/porter-jobs.js";
-import { buildPorterPayloadFromOrder, validatePorterPayload } from "../services/porter-job-payload.mjs";
+import {
+  buildPorterPayloadFromOrder,
+  buildPorterPayloadFromOrders,
+  validatePorterPayload,
+} from "../services/porter-job-payload.mjs";
+import { isFutureNextDayOrder, isFuturePreorderOrder } from "../lib/next-day-order.mjs";
+import { isFtwPaymentOnHold } from "../services/ftw-order-lifecycle.js";
+import { sendOrderConfirmed } from "../services/whatsapp.js";
 
 const adminRouter = Router();
 const workerRouter = Router();
@@ -45,6 +53,7 @@ function publicJob(job: any) {
   return {
     id: String(job?._id ?? ""),
     orderId: String(job?.orderId ?? ""),
+    orderCount: Array.isArray(job?.orderObjectIds) ? job.orderObjectIds.length : 1,
     status: String(job?.status ?? ""),
     attempts: Number(job?.attempts) || 0,
     errorMessage: String(job?.errorMessage ?? ""),
@@ -529,7 +538,7 @@ adminRouter.get("/", async (req: ScopedRequest, res) => {
   }
   try {
     const { jobs } = await getPorterCollections();
-    const filter: Record<string, any> = {};
+    const filter: Record<string, any> = { mergedIntoJobId: { $exists: false } };
     if (!req.scope?.isMaster) {
       if (!req.scope?.subHubIds.length) {
         res.json({ provider: getDeliveryProvider(), jobs: [] });
@@ -543,6 +552,7 @@ adminRouter.get("/", async (req: ScopedRequest, res) => {
     const rows = await jobs.find(filter, {
       projection: {
         orderId: 1,
+        orderObjectIds: 1,
         status: 1,
         attempts: 1,
         errorMessage: 1,
@@ -598,6 +608,121 @@ adminRouter.post("/", async (req: ScopedRequest, res) => {
   }
 });
 
+adminRouter.post("/merge", async (req: ScopedRequest, res) => {
+  if (!canManageJobs(req)) {
+    res.status(403).json({ error: "Forbidden", message: "Delivery job management is not available to delivery accounts." });
+    return;
+  }
+  if (getDeliveryProvider() !== "porter") {
+    res.status(409).json({ error: "ProviderMismatch", message: "Porter merge is disabled while Borzo is selected." });
+    return;
+  }
+  try {
+    const requestedIds = Array.isArray(req.body?.orderIds)
+      ? req.body.orderIds.map((id: unknown) => String(id ?? "").trim()).filter(Boolean)
+      : [];
+    if (requestedIds.length < 2) {
+      res.status(400).json({ error: "ValidationError", message: "Select at least two orders for a merged Porter booking." });
+      return;
+    }
+    if (new Set(requestedIds).size !== requestedIds.length) {
+      res.status(400).json({ error: "ValidationError", message: "The selected order list contains duplicates." });
+      return;
+    }
+    const objectIds = requestedIds.map((id: string) => jobIdFromParam(id));
+    if (objectIds.some((id: any) => !id)) {
+      res.status(400).json({ error: "ValidationError", message: "One or more selected order IDs are invalid." });
+      return;
+    }
+
+    const { orders } = await getPorterCollections();
+    const foundOrders = await orders.find({
+      _id: { $in: objectIds },
+      isDeleted: { $ne: true },
+    }).toArray();
+    const foundById = new Map(foundOrders.map((order: any) => [String(order._id), order]));
+    const selectedOrders = objectIds.map((id: any) => foundById.get(String(id))).filter(Boolean) as any[];
+    if (selectedOrders.length !== requestedIds.length) {
+      res.status(404).json({ error: "NotFound", message: "One or more selected orders were not found." });
+      return;
+    }
+    if (selectedOrders.some((order) => !canAccessSubHub(req, String(order.subHubId ?? "")))) {
+      res.status(403).json({ error: "Forbidden", message: "One or more selected orders are outside your hub access." });
+      return;
+    }
+
+    const dateKey = (value: unknown) => {
+      if (value instanceof Date) return value.toISOString().slice(0, 10);
+      return String(value ?? "").trim().slice(0, 10);
+    };
+    const groupKey = (order: any) => [
+      String(order?.subHubId ?? "").trim(),
+      dateKey(order?.deliveryDate),
+      String(order?.scheduleType ?? "instant").trim().toLowerCase(),
+      String(order?.timeslotStart ?? "").trim().toLowerCase(),
+      String(order?.timeslotEnd ?? "").trim().toLowerCase(),
+    ].join("|");
+    const firstGroup = groupKey(selectedOrders[0]);
+    if (!selectedOrders[0]?.subHubId || !dateKey(selectedOrders[0]?.deliveryDate) ||
+      selectedOrders.some((order) => groupKey(order) !== firstGroup)) {
+      res.status(400).json({
+        error: "ValidationError",
+        message: "All selected orders must share the same sub-hub, delivery date, and delivery window.",
+      });
+      return;
+    }
+
+    const notReady = selectedOrders.find((order) => {
+      const orderNumber = String(order?.orderId ?? order?._id);
+      const sourceId = orderNumber.trim().replace(/^#+/, "").toUpperCase();
+      if (!sourceId.startsWith("FTS") && !sourceId.startsWith("FTW")) {
+        return `${orderNumber} is not a Fresh Stock Xchange order.`;
+      }
+      if (String(order?.status ?? "").toLowerCase() !== "pending") return `${orderNumber} is not pending.`;
+      if (String(order?.deliveryType ?? "delivery").toLowerCase() !== "delivery") {
+        return `${orderNumber} is not a delivery order.`;
+      }
+      if (!order?.isExpress && String(order?.scheduleType ?? "").toLowerCase() !== "express") {
+        return `${orderNumber} is not a Porter express order.`;
+      }
+      if (isFutureNextDayOrder(order) || isFuturePreorderOrder(order)) {
+        return `${orderNumber} is scheduled for a future day and cannot be merged yet.`;
+      }
+      if (isFtwPaymentOnHold(order)) return `${orderNumber} is still on payment hold.`;
+      return "";
+    });
+    if (notReady) {
+      res.status(409).json({ error: "OrderNotEligible", message: notReady });
+      return;
+    }
+
+    const job = await enqueuePorterJobForOrders(selectedOrders);
+    res.status(201).json({
+      job: publicJob(job),
+      orders: selectedOrders.map((order) => ({
+        _id: String(order._id),
+        porterDispatch: porterDispatchSummary(job),
+      })),
+    });
+    for (const order of selectedOrders) {
+      void sendOrderConfirmed({ ...order, status: "confirmed" }, req.log).catch((error) => {
+        req.log.warn({ err: error, orderId: String(order.orderId ?? order._id) }, "Could not send merged Porter order confirmation");
+      });
+    }
+  } catch (error: any) {
+    if (error?.code === "PORTER_BATCH_CONFLICT") {
+      res.status(409).json({ error: "MergeConflict", message: error.message });
+      return;
+    }
+    if (error?.code === "PORTER_BATCH_INVALID") {
+      res.status(400).json({ error: "ValidationError", message: error.message });
+      return;
+    }
+    req.log.error({ err: error }, "Failed to queue a merged Porter booking");
+    res.status(500).json({ error: "InternalError", message: "Failed to queue the merged Porter booking." });
+  }
+});
+
 adminRouter.post("/:id/retry", async (req: ScopedRequest, res) => {
   if (!canManageJobs(req)) {
     res.status(403).json({ error: "Forbidden", message: "Delivery job management is not available to delivery accounts." });
@@ -623,13 +748,24 @@ adminRouter.post("/:id/retry", async (req: ScopedRequest, res) => {
       res.status(409).json({ error: "InvalidJobState", message: "Only failed Porter jobs can be retried." });
       return;
     }
-    const orderId = jobIdFromParam(existing.orderObjectId);
-    const order = orderId ? await orders.findOne({ _id: orderId, isDeleted: { $ne: true } }) : null;
-    if (!order || order.status !== "confirmed" || order.deliveryType === "takeaway") {
-      res.status(409).json({ error: "InvalidOrderState", message: "The accepted delivery order is no longer available for retry." });
+    const orderIds = Array.isArray(existing.orderObjectIds) && existing.orderObjectIds.length > 1
+      ? existing.orderObjectIds.map((value: unknown) => jobIdFromParam(value)).filter(Boolean)
+      : [jobIdFromParam(existing.orderObjectId)].filter(Boolean);
+    const foundOrdersForRetry = await orders.find({
+      _id: { $in: orderIds },
+      isDeleted: { $ne: true },
+      status: "confirmed",
+      deliveryType: { $ne: "takeaway" },
+    }).toArray();
+    const retryOrdersById = new Map(foundOrdersForRetry.map((order: any) => [String(order._id), order]));
+    const ordersForRetry = orderIds.map((orderId: any) => retryOrdersById.get(String(orderId))).filter(Boolean) as any[];
+    if (ordersForRetry.length !== orderIds.length) {
+      res.status(409).json({ error: "InvalidOrderState", message: "One or more accepted delivery orders are no longer available for retry." });
       return;
     }
-    const prepared = buildPorterPayloadFromOrder(order);
+    const prepared = orderIds.length > 1
+      ? buildPorterPayloadFromOrders(ordersForRetry)
+      : buildPorterPayloadFromOrder(ordersForRetry[0]);
     const now = new Date();
     const update = prepared.valid
       ? {
@@ -656,7 +792,10 @@ adminRouter.post("/:id/retry", async (req: ScopedRequest, res) => {
     await jobs.updateOne({ _id: id, status: "failed" }, update as any);
     const job = await jobs.findOne({ _id: id });
     if (job) await syncPorterJobToOrder(job);
-    res.json({ job: job ? publicJob(job) : null, order: job ? { _id: String(order._id), porterDispatch: porterDispatchSummary(job) } : null });
+    res.json({
+      job: job ? publicJob(job) : null,
+      order: job ? { _id: String(ordersForRetry[0]._id), porterDispatch: porterDispatchSummary(job) } : null,
+    });
   } catch (error) {
     req.log.error({ err: error }, "Failed to retry Porter booking job");
     res.status(500).json({ error: "InternalError", message: "Failed to retry the Porter booking job." });

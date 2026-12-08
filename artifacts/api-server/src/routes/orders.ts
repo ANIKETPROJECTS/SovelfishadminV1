@@ -3160,6 +3160,7 @@ router.put("/:id", async (req: ScopedRequest, res) => {
       update.dueAmount = 0;
     }
 
+    let porterResetOrderCount = 0;
     const resettingPorterForPending =
       String(status ?? "") === "pending" &&
       String(prev.status ?? "") !== "pending" &&
@@ -3170,6 +3171,7 @@ router.put("/:id", async (req: ScopedRequest, res) => {
         res.status(409).json({ error: "PorterJobNotResettable", message: reset.message });
         return;
       }
+      porterResetOrderCount = reset.affectedOrderObjectIds?.length ?? 1;
     }
 
     const orderUpdate: Record<string, any> = { $set: update };
@@ -3603,6 +3605,7 @@ router.put("/:id", async (req: ScopedRequest, res) => {
       order: result,
       ...(borzoResult ? { borzo: borzoResult } : {}),
       ...(porterResult ? { porter: porterResult } : {}),
+      ...(porterResetOrderCount > 1 ? { porterReset: { orderCount: porterResetOrderCount } } : {}),
     });
 
     // --- WhatsApp notifications (fire-and-forget, never blocks the response) ---

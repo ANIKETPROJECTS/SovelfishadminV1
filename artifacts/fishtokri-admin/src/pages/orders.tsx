@@ -358,6 +358,38 @@ function borzoBatchIneligibility(order: any): string {
   return "";
 }
 
+function porterBatchIneligibility(order: any): string {
+  const orderNumber = String(order?.orderId ?? order?._id ?? "Order");
+  const sourceId = orderNumber.trim().replace(/^#+/, "").toUpperCase();
+  if (!sourceId.startsWith("FTS") && !sourceId.startsWith("FTW")) {
+    return "Only Fresh Stock Xchange orders can be merged.";
+  }
+  if (String(order?.status ?? "").toLowerCase() !== "pending") return "Only pending orders can be merged.";
+  if (String(order?.deliveryType ?? "delivery").toLowerCase() !== "delivery") return "Takeaway orders cannot be merged.";
+  if (!order?.isExpress && String(order?.scheduleType ?? "").toLowerCase() !== "express") {
+    return "Only Porter express orders can be merged.";
+  }
+  if (isFutureScheduledOrder(order)) return "Orders scheduled for a future day cannot be merged yet.";
+  if (isFtwPaymentOnHold(order)) return "Waiting for FTW payment.";
+  if (!String(order?.subHubId ?? "").trim() || !borzoBatchGroupKey(order).split("|")[1]) {
+    return "A sub-hub and delivery date are required.";
+  }
+  const detail = order?.deliveryAddressDetail && typeof order.deliveryAddressDetail === "object"
+    ? order.deliveryAddressDetail
+    : {};
+  const latitudeValue = detail.latitude ?? detail.lat ?? order?.deliveryLatitude;
+  const longitudeValue = detail.longitude ?? detail.lng ?? order?.deliveryLongitude;
+  const latitude = Number(latitudeValue);
+  const longitude = Number(longitudeValue);
+  if (
+    latitudeValue === undefined || latitudeValue === null || String(latitudeValue).trim() === "" ||
+    longitudeValue === undefined || longitudeValue === null || String(longitudeValue).trim() === "" ||
+    !Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
+    !Number.isFinite(longitude) || longitude < -180 || longitude > 180
+  ) return `${orderNumber} needs valid saved delivery coordinates before it can be merged.`;
+  return "";
+}
+
 function paymentStatusLabel(status: unknown): string {
   const value = String(status ?? "").trim().toLowerCase();
   if (isFullyPaidStatus(value)) return "Paid";
@@ -3036,7 +3068,9 @@ export default function Orders() {
   }, [orders, batchSelectedIds]);
   const selectedBatchGroup = selectedBatchOrders[0] ? borzoBatchGroupKey(selectedBatchOrders[0]) : "";
   const getBatchSelectionDisabledReason = (order: any) => {
-    const reason = borzoBatchIneligibility(order);
+    const reason = deliveryProvider === "porter"
+      ? porterBatchIneligibility(order)
+      : borzoBatchIneligibility(order);
     if (reason) return reason;
     if (selectedBatchGroup && borzoBatchGroupKey(order) !== selectedBatchGroup) {
       return "Selected orders must share the same sub-hub, delivery date, and delivery time window.";
@@ -3044,12 +3078,12 @@ export default function Orders() {
     return "";
   };
   const showBatchSelection =
-    deliveryProvider === "borzo" &&
+    (deliveryProvider === "borzo" || deliveryProvider === "porter") &&
     !["history", "invoices", "deleted"].includes(activeTab);
 
   useEffect(() => {
     setBatchSelectedIds([]);
-  }, [activeTab, page, search, statusFilter, deliveryTypeFilter, dateFrom, dateTo, subHubFilter, payFilter, payModeFilter]);
+  }, [activeTab, page, search, statusFilter, deliveryTypeFilter, dateFrom, dateTo, subHubFilter, payFilter, payModeFilter, deliveryProvider]);
 
   // Persons to show in the modal (hub-filtered or all)
   const modalPersons = useMemo(() => {
@@ -3378,7 +3412,9 @@ export default function Orders() {
             : movedOutOfDelivered
               ? "Previous payment info was cleared. Re-record payment when delivered again."
               : nextStatus === "pending" && deliveryProvider === "porter"
-                ? "Porter status reset. Accept again to start a fresh phone run."
+                ? Number(updateResult.porterReset?.orderCount) > 1
+                  ? `${updateResult.porterReset.orderCount} orders in the merged Porter booking were returned to Pending. Select them again to restart the route.`
+                  : "Porter status reset. Accept again to start a fresh phone run."
                 : undefined,
         ...(borzoFailed ? { variant: "destructive" as const } : {}),
       });
@@ -3863,6 +3899,62 @@ export default function Orders() {
         description: message,
         variant: "destructive",
       });
+    } finally {
+      setBatchSubmitting(false);
+    }
+  };
+
+  const mergeOrdersIntoPorterRun = async () => {
+    const selected = batchSelectedIds
+      .map((id) => orders.find((order) => String(order._id) === id))
+      .filter(Boolean) as any[];
+    if (selected.length < 2) {
+      toast({ title: "Select at least two orders", description: "Choose two or more eligible pending Porter express orders." });
+      return;
+    }
+    const invalidSelection = selected.find((order) => porterBatchIneligibility(order));
+    if (invalidSelection) {
+      toast({
+        title: "Orders are no longer eligible",
+        description: porterBatchIneligibility(invalidSelection),
+        variant: "destructive",
+      });
+      setBatchSelectedIds([]);
+      await load();
+      return;
+    }
+    if (selected.some((order) => borzoBatchGroupKey(order) !== borzoBatchGroupKey(selected[0]))) {
+      toast({
+        title: "Orders must share a pickup and delivery window",
+        description: "Select orders from the same sub-hub, delivery date, and delivery time window.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    const orderIds = selected.map((order) => String(order._id));
+    const orderNumbers = selected.map((order) => String(order.orderId || order._id));
+    setBatchSubmitting(true);
+    try {
+      await apiFetch("/api/porter-jobs/merge", {
+        method: "POST",
+        body: JSON.stringify({ orderIds }),
+      });
+      setBatchSelectedIds([]);
+      await load();
+      loadStats();
+      toast({
+        title: "Merged Porter booking queued",
+        description: `${orderNumbers.length} orders were accepted as one Porter booking with ${orderNumbers.length} customer stops. The phone flow will stop at Review Booking for you to check.`,
+      });
+    } catch (error: any) {
+      toast({
+        title: "Could not merge Porter orders",
+        description: error?.message ?? "Refresh the list and try again.",
+        variant: "destructive",
+      });
+      await load();
+      loadStats();
     } finally {
       setBatchSubmitting(false);
     }
@@ -4499,9 +4591,13 @@ export default function Orders() {
             <div className="flex items-start gap-2">
               <Truck className="mt-0.5 h-4 w-4 shrink-0 text-blue-700" />
               <div>
-                <p className="text-sm font-semibold text-blue-950">Batch orders into one Borzo route</p>
+                <p className="text-sm font-semibold text-blue-950">
+                  {deliveryProvider === "porter" ? "Merge orders into one Porter booking" : "Batch orders into one Borzo route"}
+                </p>
                 <p className="text-xs text-blue-800">
-                  Select paid pending delivery orders from the same sub-hub, date, and time window. COD is not included.
+                  {deliveryProvider === "porter"
+                    ? "Select pending Porter express orders from the same sub-hub, date, and time window."
+                    : "Select paid pending delivery orders from the same sub-hub, date, and time window. COD is not included."}
                 </p>
               </div>
               {batchSelectedIds.length > 0 && (
@@ -4523,12 +4619,15 @@ export default function Orders() {
               )}
               <button
                 type="button"
+                  data-testid={deliveryProvider === "porter" ? "button-porter-merge" : "button-borzo-batch"}
                 disabled={batchSelectedIds.length < 2 || batchSubmitting}
-                onClick={confirmOrdersAsBorzoBatch}
+                onClick={() => void (deliveryProvider === "porter" ? mergeOrdersIntoPorterRun() : confirmOrdersAsBorzoBatch())}
                 className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {batchSubmitting ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Truck className="h-3.5 w-3.5" />}
-                {batchSubmitting ? "Sending batch…" : "Confirm as one Borzo route"}
+                {batchSubmitting
+                  ? (deliveryProvider === "porter" ? "Queueing Porter merge…" : "Sending batch…")
+                  : (deliveryProvider === "porter" ? "Queue merged Porter booking" : "Confirm as one Borzo route")}
               </button>
             </div>
           </div>
@@ -4621,7 +4720,7 @@ export default function Orders() {
             <table className="w-full text-sm">
               <thead>
                 <tr className="bg-white border-b border-gray-200 text-xs font-semibold text-black uppercase tracking-wide">
-                  {showBatchSelection && <th className="px-2 py-4 text-center">Batch</th>}
+                  {showBatchSelection && <th className="px-2 py-4 text-center">{deliveryProvider === "porter" ? "Merge" : "Batch"}</th>}
                   <th className="px-3 py-4 text-center">Customer</th>
                   <th className="px-3 py-4 text-center">Items</th>
                   {hasFtwOrdersOnPage && <th className="px-3 py-4 text-left">Notes</th>}
@@ -4649,10 +4748,11 @@ export default function Orders() {
                         <td className="px-2 py-4 text-center">
                           <input
                             type="checkbox"
-                            aria-label={`Add ${o.orderId || "order"} to Borzo batch`}
+                            data-testid={`${deliveryProvider === "porter" ? "checkbox-porter-merge" : "checkbox-borzo-batch"}-${batchOrderId}`}
+                            aria-label={`Add ${o.orderId || "order"} to ${deliveryProvider === "porter" ? "Porter merge" : "Borzo batch"}`}
                             checked={batchChecked}
                             disabled={(!batchChecked && !!batchDisabledReason) || batchSubmitting}
-                            title={batchDisabledReason || "Select this order for a grouped Borzo route"}
+                            title={batchDisabledReason || (deliveryProvider === "porter" ? "Select this order for a multi-stop Porter booking" : "Select this order for a grouped Borzo route")}
                             onClick={(event) => event.stopPropagation()}
                             onChange={(event) => {
                               setBatchSelectedIds((current) => event.target.checked
@@ -4876,7 +4976,7 @@ export default function Orders() {
                               o.porterDispatch.status === "ready_for_review" ? "text-emerald-800" :
                               "text-blue-800"
                             }`}>
-                              Porter: {porterStatusLabel(o.porterDispatch.status)}
+                              Porter{Number(o.porterDispatch.orderCount) > 1 ? ` · ${o.porterDispatch.orderCount} stops` : ""}: {porterStatusLabel(o.porterDispatch.status)}
                             </p>
                             {o.porterDispatch.errorMessage && (
                               <p className="mt-0.5 text-[10px] text-red-700 break-words">
@@ -7428,7 +7528,7 @@ export default function Orders() {
                       }`}
                     >
                       <p className="text-sm font-extrabold text-black">
-                        Porter: {porterStatusLabel(selectedOrder.porterDispatch.status)}
+                        Porter{Number(selectedOrder.porterDispatch.orderCount) > 1 ? ` · ${selectedOrder.porterDispatch.orderCount} stops` : ""}: {porterStatusLabel(selectedOrder.porterDispatch.status)}
                       </p>
                       {selectedOrder.porterDispatch.status === "ready_for_review" && (
                         <>

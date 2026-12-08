@@ -7,6 +7,12 @@ Run the Porter screen automation on the user's own Windows PC with the connected
 
 When launching with `powershell.exe -File`, command-line values arrive as strings; passing `$false` to a `[bool]` parameter fails. Use a worker-only switch and force the boolean inside the script.
 
+For merged bookings, preserve the order in which the admin selected orders as the Porter stop sequence, and only merge orders sharing a pickup sub-hub and delivery window. Returning any member of an unbooked merged route to Pending resets the whole route group to Pending so the route can be rebuilt as a unit.
+
+**Why:** Porter uses one route and one phone booking for the group; splitting the order statuses or changing the selection order could leave the route inconsistent with the admin's intent.
+
+**How to apply:** Keep the ordered stop payload aligned with the selected order IDs. Validate common pickup/date/time-window eligibility before enqueueing, and reset all active members together when an unbooked merged dispatch returns to Pending.
+
 **Why:** The user asked for order details to be prefilled in the Porter app without using Porter's API, while keeping human confirmation before the booking is submitted, manually returning the phone to Home between orders, and restarting an unbooked run by moving the order to Pending and accepting it again. Retrying after an unverified confirmation can repeat a partially completed phone flow, and the `-File` argument conversion was confirmed by the user's Windows error.
 
 **How to apply:** When changing the local worker, phone automation, order-status transitions, or delivery-provider selection, preserve the human review stop even when goods selection is skipped, reset only an unbooked terminal dispatch when status returns to Pending, never automate a final or unverified bottom-button tap, require an explicit phone check before retrying an ambiguous post-confirmation failure, and don't pass a Boolean value through `-File`.
