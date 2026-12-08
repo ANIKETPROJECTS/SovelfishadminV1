@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { Upload, Link, X, Loader2, ImageIcon } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { uploadImageFile } from "@/lib/image-upload";
 
 function getToken() {
   return localStorage.getItem("fishtokri_token") || "";
@@ -37,17 +38,7 @@ export function ImageUpload({ value, onChange, folder = "fishtokri", label = "Im
     setUploadError("");
     setUploading(true);
     try {
-      const base = import.meta.env.BASE_URL?.replace(/\/$/, "") || "";
-      const formData = new FormData();
-      formData.append("image", file);
-      const res = await fetch(`${base}/api/upload?folder=${folder}`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${getToken()}` },
-        body: formData,
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message || "Upload failed");
-      onChange(data.url);
+      onChange(await uploadImageFile(file, folder));
     } catch (err: any) {
       setUploadError(err.message || "Upload failed");
     } finally {

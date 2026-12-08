@@ -24,6 +24,7 @@ import { useToast } from "@/hooks/use-toast";
 import { getCurrentAdminScope } from "@/lib/api";
 import { printHtmlWithQZ } from "@/lib/qz-print";
 import { ImageUpload } from "@/components/image-upload";
+import { uploadImageFile } from "@/lib/image-upload";
 
 // ─── HELPERS ──────────────────────────────────────────────────────────────────
 
@@ -813,16 +814,7 @@ function VendorRecipeEditor({ recipe, onChange, onRemove }: { recipe: any; onCha
   const handleImageFile = async (file: File) => {
     setImageUploading(true);
     try {
-      const fd = new FormData();
-      fd.append("image", file);
-      const res = await fetch(`${getBase()}/api/upload?folder=fishtokri/recipes`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${getToken()}` },
-        body: fd,
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message ?? "Upload failed");
-      upd("image", data.url);
+      upd("image", await uploadImageFile(file, "fishtokri/recipes"));
     } catch (err: any) {
       alert(err.message ?? "Upload failed");
     } finally {

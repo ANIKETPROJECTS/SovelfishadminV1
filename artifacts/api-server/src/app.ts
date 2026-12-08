@@ -38,6 +38,7 @@ app.use("/api", router);
 // Works in both dev (Replit) and production (VPS) since cwd is the project root in both.
 const imagesDir = path.join(process.cwd(), "Images");
 fs.mkdirSync(imagesDir, { recursive: true });
+fs.mkdirSync(path.join(imagesDir, "freshstock", "productimages"), { recursive: true });
 app.use("/images", express.static(imagesDir));
 
 // In production, serve the React frontend from the built dist folder.

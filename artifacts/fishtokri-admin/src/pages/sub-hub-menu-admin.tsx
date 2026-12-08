@@ -37,6 +37,7 @@ import { useToast } from "@/hooks/use-toast";
 import { PaginationBar } from "@/components/pagination-bar";
 import { usePaginated } from "@/hooks/use-paginated";
 import { ImageUpload } from "@/components/image-upload";
+import { uploadImageFile } from "@/lib/image-upload";
 import { BannerVideosTab } from "@/components/BannerVideosTab";
 import { AudioRecordingsTab } from "@/components/AudioRecordingsTab";
 import { ProductVariantsManager, type ProductVariantsManagerHandle } from "@/components/product-variants-manager";
@@ -2861,16 +2862,7 @@ function RecipeEditor({ recipe, onChange, onRemove }: { recipe: any; onChange: (
   const handleImageFile = async (file: File) => {
     setImageUploading(true);
     try {
-      const fd = new FormData();
-      fd.append("image", file);
-      const res = await fetch("/api/upload?folder=fishtokri/recipes", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${getToken()}` },
-        body: fd,
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message ?? "Upload failed");
-      upd("image", data.url);
+      upd("image", await uploadImageFile(file, "fishtokri/recipes"));
     } catch (err: any) {
       alert(err.message ?? "Upload failed");
     } finally {
@@ -3113,16 +3105,7 @@ function ProductModal({ isOpen, onClose, product, subHubId, categories, onSaved,
   const handleProductImageFile = async (file: File) => {
     setProductImageUploading(true);
     try {
-      const fd = new FormData();
-      fd.append("image", file);
-      const res = await fetch("/api/upload?folder=fishtokri/products", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${getToken()}` },
-        body: fd,
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message ?? "Upload failed");
-      setProductImageUrl(data.url);
+      setProductImageUrl(await uploadImageFile(file, "freshstock/productimages"));
     } catch (err: any) {
       alert(err.message ?? "Upload failed");
     } finally {
@@ -3941,16 +3924,7 @@ function CategoryModal({ isOpen, onClose, category, subHubId, onSaved, nextOrder
   const handleCatImageFile = async (file: File) => {
     setCatImageUploading(true);
     try {
-      const fd = new FormData();
-      fd.append("image", file);
-      const res = await fetch("/api/upload?folder=fishtokri/categories", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${getToken()}` },
-        body: fd,
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message ?? "Upload failed");
-      setImageUrl(data.url);
+      setImageUrl(await uploadImageFile(file, "fishtokri/categories"));
     } catch (err: any) {
       alert(err.message ?? "Upload failed");
     } finally {
@@ -4622,16 +4596,7 @@ function CarouselModal({ isOpen, onClose, carousel, subHubId, onSaved, nextOrder
   const handleImageFile = async (file: File) => {
     setImageUploading(true);
     try {
-      const fd = new FormData();
-      fd.append("image", file);
-      const res = await fetch("/api/upload?folder=fishtokri/banners", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${getToken()}` },
-        body: fd,
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message ?? "Upload failed");
-      setImageUrl(data.url);
+      setImageUrl(await uploadImageFile(file, "fishtokri/banners"));
     } catch (err: any) {
       toast({ title: "Upload failed", description: err.message, variant: "destructive" });
     } finally {
