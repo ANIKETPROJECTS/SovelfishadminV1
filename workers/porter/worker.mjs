@@ -11,6 +11,7 @@ const POLL_MS = 3_000;
 const SCRIPT_TIMEOUT_MS = 180_000;
 const SAFE_TEXT = /^[A-Za-z0-9 ,./-]+$/;
 const PORTER_WORKER_PROTOCOL_VERSION = "porter-multistop-v1";
+const PORTER_WORKER_INSTANCE_ID = randomUUID();
 
 function loadEnvFile(filePath) {
   if (!existsSync(filePath)) return;
@@ -271,12 +272,16 @@ async function main() {
   }
 
   async function api(pathname, options = {}) {
-    const response = await fetch(`${crmBaseUrl}${pathname}`, {
+    const requestPath = pathname === "/api/worker/porter-jobs/next"
+      ? `${pathname}?workerVersion=${encodeURIComponent(PORTER_WORKER_PROTOCOL_VERSION)}&workerInstanceId=${encodeURIComponent(PORTER_WORKER_INSTANCE_ID)}`
+      : pathname;
+    const response = await fetch(`${crmBaseUrl}${requestPath}`, {
       ...options,
       headers: {
         "Content-Type": "application/json",
         "X-Worker-Token": workerToken,
         "X-Porter-Worker-Version": PORTER_WORKER_PROTOCOL_VERSION,
+        "X-Porter-Worker-Instance": PORTER_WORKER_INSTANCE_ID,
         ...(options.headers ?? {}),
       },
       signal: AbortSignal.timeout(15_000),
@@ -494,6 +499,7 @@ async function main() {
       body: JSON.stringify({
         ...result,
         workerVersion: PORTER_WORKER_PROTOCOL_VERSION,
+        workerInstanceId: PORTER_WORKER_INSTANCE_ID,
       }),
     });
   }
@@ -511,6 +517,8 @@ async function main() {
     const payloadSummary = payloadDiagnostics(payload);
     console.info(`[${new Date().toISOString()}] [Porter Worker] Job claimed`, {
       jobId: String(job.id ?? ""),
+      workerVersion: PORTER_WORKER_PROTOCOL_VERSION,
+      workerInstanceId: PORTER_WORKER_INSTANCE_ID,
       orderRefs: String(job.orderId ?? "").split(",").map((value) => value.trim()).filter(Boolean),
       selectedOrderCount: Number(job.orderCount) || payloadSummary.payloadStopCount,
       ...payloadSummary,
@@ -652,6 +660,8 @@ async function main() {
       });
       console.info(`[${new Date().toISOString()}] [Porter Worker] Job result reported`, {
         jobId: String(job.id ?? ""),
+        workerVersion: PORTER_WORKER_PROTOCOL_VERSION,
+        workerInstanceId: PORTER_WORKER_INSTANCE_ID,
         orderRefs: String(job.orderId ?? "").split(",").map((value) => value.trim()).filter(Boolean),
         status: finalResult.status,
         workerVersion: PORTER_WORKER_PROTOCOL_VERSION,
@@ -671,7 +681,10 @@ async function main() {
     }
   }
 
-  console.log("Porter worker started.", { workerProtocolVersion: PORTER_WORKER_PROTOCOL_VERSION });
+  console.log("Porter worker started.", {
+    workerProtocolVersion: PORTER_WORKER_PROTOCOL_VERSION,
+    workerInstanceId: PORTER_WORKER_INSTANCE_ID,
+  });
   let waitingForScrcpyFolderLogged = false;
   let processingBooking = false;
   let heartbeatInFlight = false;

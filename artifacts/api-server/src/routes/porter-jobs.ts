@@ -130,6 +130,11 @@ function safePorterWorkerVersion(value: unknown): string {
   return /^[a-zA-Z0-9._-]{1,80}$/.test(text) ? text : "missing";
 }
 
+function safePorterWorkerInstanceId(value: unknown): string {
+  const text = String(value ?? "").trim();
+  return /^[a-zA-Z0-9-]{16,80}$/.test(text) ? text : "missing";
+}
+
 function constantTimeWorkerTokenMatches(candidate: string, expected: string): boolean {
   const expectedHash = createHash("sha256").update(expected).digest();
   const candidateHash = createHash("sha256").update(candidate).digest();
@@ -1239,7 +1244,17 @@ workerRouter.get("/porter-jobs/next", async (req: any, res) => {
     const expectedStopCount = Array.isArray(job.orderObjectIds) && job.orderObjectIds.length > 0
       ? job.orderObjectIds.length
       : 1;
-    const workerVersion = safePorterWorkerVersion(req.headers?.["x-porter-worker-version"]);
+    const headerWorkerVersion = String(req.headers?.["x-porter-worker-version"] ?? "").trim();
+    const queryWorkerVersion = String(req.query?.workerVersion ?? "").trim();
+    const workerVersion = safePorterWorkerVersion(queryWorkerVersion || headerWorkerVersion);
+    const workerVersionSource = queryWorkerVersion
+      ? "query"
+      : headerWorkerVersion
+        ? "header"
+        : "missing";
+    const workerInstanceId = safePorterWorkerInstanceId(
+      req.query?.workerInstanceId ?? req.headers?.["x-porter-worker-instance"],
+    );
     const payloadDiagnostics = porterPayloadDiagnostics(job.payload);
     if (expectedStopCount > 1 && workerVersion !== PORTER_WORKER_PROTOCOL_VERSION) {
       const failedAt = new Date();
@@ -1250,6 +1265,8 @@ workerRouter.get("/porter-jobs/next", async (req: any, res) => {
         jobId: String(job._id),
         orderRefs: porterOrderRefs(job),
         workerVersion,
+        workerVersionSource,
+        workerInstanceId,
         requiredWorkerVersion: PORTER_WORKER_PROTOCOL_VERSION,
         expectedStopCount,
         payloadShape: payloadDiagnostics.shape,
@@ -1279,6 +1296,8 @@ workerRouter.get("/porter-jobs/next", async (req: any, res) => {
         jobId: String(job._id),
         orderRefs: porterOrderRefs(job),
         workerVersion,
+        workerVersionSource,
+        workerInstanceId,
         expectedStopCount,
         payloadShape: payloadDiagnostics.shape,
         payloadStopCount: payloadDiagnostics.stopCount,
@@ -1309,6 +1328,8 @@ workerRouter.get("/porter-jobs/next", async (req: any, res) => {
       jobId: String(job._id),
       orderRefs: porterOrderRefs(job),
       workerVersion,
+      workerVersionSource,
+      workerInstanceId,
       expectedStopCount,
       payloadShape: validatedPayloadDiagnostics.shape,
       payloadStopCount: validatedPayloadDiagnostics.stopCount,
@@ -1354,6 +1375,7 @@ workerRouter.post("/porter-jobs/:id/result", async (req: any, res) => {
       : "";
     const diagnosticLog = safeLogLines(req.body?.log, existing.payload);
     const workerVersion = safePorterWorkerVersion(req.body?.workerVersion);
+    const workerInstanceId = safePorterWorkerInstanceId(req.body?.workerInstanceId);
     const failureStage = String(req.body?.failureStage ?? "").trim().slice(0, 80) || undefined;
     const reportedPayloadDiagnostics = req.body?.payloadDiagnostics &&
       typeof req.body.payloadDiagnostics === "object"
@@ -1397,6 +1419,7 @@ workerRouter.post("/porter-jobs/:id/result", async (req: any, res) => {
       status,
       attempts,
       workerVersion,
+      workerInstanceId,
       failureStage,
       workerPayloadDiagnostics: reportedPayloadDiagnostics,
       diagnosticLineCount: diagnosticLog.length,
