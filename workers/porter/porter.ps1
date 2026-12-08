@@ -105,6 +105,27 @@ function Read-Screen {
             $x1 = [int]$Matches[1]; $y1 = [int]$Matches[2]
             $x2 = [int]$Matches[3]; $y2 = [int]$Matches[4]
             if ($x2 -le $x1 -or $y2 -le $y1) { continue }
+            $cx = [int](($x1 + $x2) / 2); $cy = [int](($y1 + $y2) / 2)
+            $tapX = $cx; $tapY = $cy
+            $maxClickableHeight = [int](500 * $sy)
+            $ancestor = $n.ParentNode
+            while ($ancestor -and $ancestor.LocalName -eq "node") {
+              if ($ancestor.GetAttribute("clickable") -eq "true") {
+                $parentBounds = [regex]::Match($ancestor.GetAttribute("bounds"), '\[(\d+),(\d+)\]\[(\d+),(\d+)\]')
+                if ($parentBounds.Success) {
+                  $parentX1 = [int]$parentBounds.Groups[1].Value
+                  $parentY1 = [int]$parentBounds.Groups[2].Value
+                  $parentX2 = [int]$parentBounds.Groups[3].Value
+                  $parentY2 = [int]$parentBounds.Groups[4].Value
+                  if (($parentY2 - $parentY1) -le $maxClickableHeight) {
+                    $tapX = [int](($parentX1 + $parentX2) / 2)
+                    $tapY = [int](($parentY1 + $parentY2) / 2)
+                    break
+                  }
+                }
+              }
+              $ancestor = $ancestor.ParentNode
+            }
             $labels = @()
             foreach ($a in @("text", "content-desc", "hint")) {
               $v = $n.GetAttribute($a)
@@ -113,7 +134,8 @@ function Read-Screen {
             $list += [pscustomobject]@{
               Labels = $labels
               X1 = $x1; Y1 = $y1; X2 = $x2; Y2 = $y2
-              CX = [int](($x1 + $x2) / 2); CY = [int](($y1 + $y2) / 2)
+              CX = $cx; CY = $cy
+              TapX = $tapX; TapY = $tapY
             }
           }
         }
@@ -174,8 +196,10 @@ function Wait-Find([string]$text, [string]$mode, [double]$timeout) {
 }
 
 function Tap-Node($n) {
-  Write-Diag ("Tap UI node at screen ({0},{1})." -f $n.CX, $n.CY)
-  & $adb shell input tap $n.CX $n.CY | Out-Null
+  $x = if ($null -ne $n.PSObject.Properties["TapX"]) { $n.TapX } else { $n.CX }
+  $y = if ($null -ne $n.PSObject.Properties["TapY"]) { $n.TapY } else { $n.CY }
+  Write-Diag ("Tap UI target at screen ({0},{1})." -f $x, $y)
+  & $adb shell input tap $x $y | Out-Null
 }
 function Tap-XY($x, $y) {
   $screenX = [int]($x * $sx)
@@ -269,6 +293,24 @@ function Wait-For-FirstDropSuggestion([double]$timeout) {
   } while ($sw.Elapsed.TotalSeconds -lt $timeout)
   Write-Diag ("No selectable drop-location result appeared after {0:N2}s." -f $sw.Elapsed.TotalSeconds)
   return $null
+}
+
+function Wait-For-DropDetails([double]$timeout) {
+  $markers = @("Receiver", "Save as", "Use my mobile number", "Enter Contact Details", "Confirm and Proceed", "Apartment")
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  $searchVisible = $false
+  do {
+    $scr = Read-Screen
+    if ($scr.Count -gt 0) {
+      foreach ($marker in $markers) {
+        if (Find-Node $scr $marker "contains") { return "details" }
+      }
+      if (Screen-HasExactText $scr "$Lat,$Lng") { $searchVisible = $true }
+    }
+    Start-Sleep -Milliseconds 150
+  } while ($sw.Elapsed.TotalSeconds -lt $timeout)
+  if ($searchVisible) { return "search" }
+  return "unknown"
 }
 
 function Hide-Kb {
@@ -383,26 +425,15 @@ Write-Diag "Selecting the first visible drop-location result."
 Tap-Node $suggestion
 
 Write-Host "    waiting for the details screen..."
-$markers = @("Receiver", "Save as", "Use my mobile number", "Enter Contact Details", "Confirm and Proceed", "Apartment")
-$sw = [Diagnostics.Stopwatch]::StartNew()
-$seen = $false
-$stillSearch = $false
-while ($sw.Elapsed.TotalSeconds -lt 5 -and -not $seen) {
-  $scr = Read-Screen
-  if ($scr.Count -gt 0) {
-    foreach ($m in $markers) {
-      if (Find-Node $scr $m "contains") { $seen = $true; break }
-    }
-    if (-not $seen) {
-      foreach ($n in $scr) {
-        foreach ($l in $n.Labels) { if ($l.Contains($Lat)) { $stillSearch = $true } }
-      }
-    }
-  }
+$selectionState = Wait-For-DropDetails 2
+if ($selectionState -eq "search") {
+  Write-Diag "The search is still open after tapping its accessibility target; tapping the center of the first result once."
+  Tap-XY $FirstX $FirstY
+  $selectionState = Wait-For-DropDetails 5
 }
-if ($seen) {
+if ($selectionState -eq "details") {
   Write-Host "    details screen detected"
-} elseif ($stillSearch) {
+} elseif ($selectionState -eq "search") {
   Fail "The drop search is still showing, so the first suggestion was not selected"
 } else {
   Fail "Could not verify the recipient-details screen after selecting a drop location; customer details were not entered"

@@ -104,6 +104,35 @@ function formatCartBulkWeight(weightKg: number): string {
   return `${grams} g`;
 }
 
+function getOrderItemWeightLabel(item: any): string {
+  const bulkWeightKg = Number(item?.bulkWeightKg);
+  if (Number.isFinite(bulkWeightKg) && bulkWeightKg > 0) return formatCartBulkWeight(bulkWeightKg);
+
+  const fishWeightKg = Number(item?.fishWeightKg);
+  if (Number.isFinite(fishWeightKg) && fishWeightKg > 0) return formatCartBulkWeight(fishWeightKg);
+
+  return String(item?.productWeightLabel ?? item?.netWeight ?? item?.weightLabel ?? "").trim();
+}
+
+function weightInGrams(value: string): number | null {
+  const match = value.match(/(\d+(?:\.\d+)?)\s*(kg|kgs|g|grams?)\b/i);
+  if (!match) return null;
+  const amount = Number(match[1]);
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  return amount * (/^kg/i.test(match[2]) ? 1000 : 1);
+}
+
+function itemNameIncludesWeight(name: string, weightLabel: string): boolean {
+  const labelWeight = weightInGrams(weightLabel);
+  if (labelWeight == null) return name.toLocaleLowerCase().includes(weightLabel.toLocaleLowerCase());
+  return Array.from(name.matchAll(/(\d+(?:\.\d+)?)\s*(kg|kgs|g|grams?)\b/gi)).some((match) => {
+    const amount = Number(match[1]);
+    if (!Number.isFinite(amount) || amount <= 0) return false;
+    const grams = amount * (/^kg/i.test(match[2]) ? 1000 : 1);
+    return Math.abs(grams - labelWeight) < 1;
+  });
+}
+
 // POS edit state can contain hydrated Mongo/React objects from legacy order
 // data. Keep request serialization defensive: the API only needs the plain
 // fields assembled in the payload, and a circular metadata reference must not
@@ -4635,8 +4664,11 @@ export default function Orders() {
                         ) : (
                           <div className="space-y-0.5 max-w-[220px]">
                             {items.map((it: any, i: number) => (
-                              <p key={i} className="text-sm text-black truncate">
+                              <p key={i} className="max-w-[220px] break-words text-sm text-black leading-snug" title={`${it.name}${getOrderItemWeightLabel(it) && !itemNameIncludesWeight(String(it.name ?? ""), getOrderItemWeightLabel(it)) ? ` · ${getOrderItemWeightLabel(it)}` : ""} × ${Number(it.quantity) || 1}`}>
                                 <span className="font-medium">{it.name}</span>
+                                {getOrderItemWeightLabel(it) && !itemNameIncludesWeight(String(it.name ?? ""), getOrderItemWeightLabel(it)) && (
+                                  <span className="text-gray-600"> · {getOrderItemWeightLabel(it)}</span>
+                                )}
                                 <span> × {Number(it.quantity) || 1}</span>
                                 {Array.isArray(it.cuttingMethods) && it.cuttingMethods.length > 0 && (
                                   <span className="block truncate text-[10px] text-gray-500">Cut: {it.cuttingMethods.join(", ")}</span>

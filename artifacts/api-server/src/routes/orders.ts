@@ -241,6 +241,77 @@ async function enrichOrderTimeslots(orders: any[], log: any): Promise<any[]> {
 }
 
 /**
+ * Resolve catalog weights for older order items that only saved productId.
+ * Explicit per-order fish/portion weights remain authoritative.
+ */
+async function attachOrderItemProductWeights(orders: any[], log: any): Promise<any[]> {
+  const productIdsBySubHub = new Map<string, Set<string>>();
+
+  for (const order of orders) {
+    const subHubId = String(order?.subHubId ?? "").trim();
+    if (!toId(subHubId) || !Array.isArray(order?.items)) continue;
+    for (const item of order.items) {
+      const productId = String(item?.productId ?? "").trim();
+      if (
+        !toId(productId) ||
+        Number(item?.bulkWeightKg) > 0 ||
+        Number(item?.fishWeightKg) > 0 ||
+        String(item?.productWeightLabel ?? item?.netWeight ?? item?.weightLabel ?? "").trim()
+      ) continue;
+      if (!productIdsBySubHub.has(subHubId)) productIdsBySubHub.set(subHubId, new Set());
+      productIdsBySubHub.get(subHubId)!.add(productId);
+    }
+  }
+
+  const labelsBySubHub = new Map<string, Map<string, string>>();
+  await Promise.all(Array.from(productIdsBySubHub.entries()).map(async ([subHubId, productIds]) => {
+    try {
+      const subHub = await SubHub.findById(toId(subHubId)).select("dbName").lean() as any;
+      if (!subHub?.dbName) return;
+      const connection = await getSubHubDbConnection(String(subHub.dbName));
+      const objectIds = Array.from(productIds)
+        .map((id) => toId(id))
+        .filter((id): id is mongoose.mongo.ObjectId => id !== null);
+      const products = await connection.db!.collection("products")
+        .find({ _id: { $in: objectIds } })
+        .project({ netWeight: 1, variantLabel: 1, weight: 1, grossWeight: 1 })
+        .toArray();
+      const labels = new Map<string, string>();
+      for (const product of products as any[]) {
+        const label = String(
+          product?.netWeight ||
+          product?.variantLabel ||
+          product?.weight ||
+          product?.grossWeight ||
+          "",
+        ).trim();
+        if (label) labels.set(String(product._id), label);
+      }
+      labelsBySubHub.set(subHubId, labels);
+    } catch (err) {
+      log.warn({ err, subHubId }, "Could not resolve product weights for order list");
+    }
+  }));
+
+  return orders.map((order) => {
+    const labels = labelsBySubHub.get(String(order?.subHubId ?? ""));
+    if (!labels || !Array.isArray(order?.items)) return order;
+    return {
+      ...order,
+      items: order.items.map((item: any) => {
+        if (
+          Number(item?.bulkWeightKg) > 0 ||
+          Number(item?.fishWeightKg) > 0 ||
+          String(item?.productWeightLabel ?? item?.netWeight ?? item?.weightLabel ?? "").trim()
+        ) return item;
+        const label = labels.get(String(item?.productId ?? ""));
+        return label ? { ...item, productWeightLabel: label } : item;
+      }),
+    };
+  });
+}
+
+/**
  * Atomically adjusts a customer's walletBalance and appends a transaction record.
  * Use this instead of bare `$inc: { walletBalance }` so the wallet tracker has full history.
  */
@@ -880,6 +951,7 @@ router.get("/", async (req: ScopedRequest, res) => {
     } catch (error) {
       req.log.error({ err: error }, "Could not attach Porter job status to the order list");
     }
+    displayOrders = await attachOrderItemProductWeights(displayOrders as any[], req.log);
     let mongoServerNow = new Date();
     if (displayOrders.some((order: any) => isFtwPaymentOnHold(order) && String(order.paymentStatus).toLowerCase() === "pending")) {
       try {
