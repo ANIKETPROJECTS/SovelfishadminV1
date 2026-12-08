@@ -3739,7 +3739,7 @@ export default function Orders() {
       return;
     }
     const confirmed = window.confirm(stoppingRunningWorker
-      ? "Stop only this running Porter automation and keep the Windows worker and phone window connected? The phone may be left on a partial screen. All orders in this merged job will return to Pending. Return Porter to Home and verify no booking was submitted before resuming the paused queue."
+      ? "Stop only this running Porter automation and keep the Windows worker and phone connected? All orders in this job will return to Pending. After the worker confirms the stop, the queue will resume automatically and start the oldest queued job on the current phone screen. Stop does not return the phone to Home or undo a booking already submitted. Continue only if no booking was submitted and the phone is ready for the next job."
       : "Remove this Porter job from the queue? It will not be sent to the phone, and all selected orders will return to Pending.");
     if (!confirmed) return;
 
@@ -3763,7 +3763,7 @@ export default function Orders() {
           ? "Automation stopped; phone connection kept open"
           : "Job removed; orders returned to Pending",
         description: automationCancelRequested
-          ? `${affectedOrdersLabel} returned to Pending. Porter queue is paused; return the phone to Home, verify no booking was submitted, then choose Resume queue here or in Porter Setup.`
+          ? `${affectedOrdersLabel} returned to Pending. The queue will resume automatically after the Windows worker acknowledges the stop. If it remains paused, use Resume queue here or in Porter Setup.`
           : `${affectedOrdersLabel} returned to Pending and can be selected for a new merge.`,
       });
       await Promise.all([load(true), refreshPorterQueueStatus()]);
@@ -4815,14 +4815,14 @@ export default function Orders() {
                   </p>
                   <p className="text-xs text-amber-900">
                     {porterQueueStatus.automationActive
-                      ? "Wait for the worker to confirm the stop before resuming."
+                      ? "Waiting for the worker to confirm the stop. The queue will resume automatically after confirmation."
                       : !porterQueueStatus.workerOnline ||
                           !porterQueueStatus.desiredWorkerRunning ||
                           !porterQueueStatus.scrcpyActive ||
                           !porterQueueStatus.phoneConnected ||
                           !porterQueueStatus.workerSupportsScriptCancel
                         ? "Reconnect the phone and use the updated Windows worker before resuming."
-                        : "A job can remain queued here. Return the phone to Porter Home and verify the previous booking was not submitted, then resume without reconnecting the phone."}
+                        : "Automatic resume has not cleared the pause yet. Verify the phone is ready for the next job, then use Resume queue without reconnecting."}
                   </p>
                 </div>
               </div>

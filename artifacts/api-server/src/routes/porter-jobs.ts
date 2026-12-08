@@ -1590,7 +1590,7 @@ workerRouter.post("/porter-jobs/:id/cancel-ack", async (req: any, res) => {
     const acknowledged = await setupSettings.updateOne(
       { _id: PORTER_SETUP_ID as any, activeAutomationJobId: String(id) },
       {
-        $set: { automationActive: false, updatedAt: new Date() },
+        $set: { automationActive: false, automationQueuePaused: false, updatedAt: new Date() },
         $unset: { activeAutomationJobId: "" },
       },
     );
