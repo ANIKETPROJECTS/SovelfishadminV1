@@ -184,10 +184,17 @@ function Read-Screen {
               $v = $n.GetAttribute($a)
               if (-not [string]::IsNullOrWhiteSpace($v)) { $labels += $v.Trim() }
             }
+            $className = $n.GetAttribute("class")
             $list += [pscustomobject]@{
               Labels = $labels
+              Text = $n.GetAttribute("text")
+              Hint = $n.GetAttribute("hint")
+              Editable = (
+                $className -match '(?i)EditText|AutoCompleteTextView|TextInput' -or
+                $n.GetAttribute("editable") -eq "true"
+              )
               Clickable = $n.GetAttribute("clickable") -eq "true"
-              ClassName = $n.GetAttribute("class")
+              ClassName = $className
               ResourceId = $n.GetAttribute("resource-id")
               ClickableAncestors = @($clickableAncestors)
               X1 = $x1; Y1 = $y1; X2 = $x2; Y2 = $y2
@@ -495,10 +502,40 @@ function Hide-Kb {
   } while ($sw.Elapsed.TotalSeconds -lt 1.5)
 }
 
+function Find-EditableFieldAt($scr, [int]$screenX, [int]$screenY) {
+  $best = $null
+  $bestArea = [int64]::MaxValue
+  foreach ($node in $scr) {
+    if (-not $node.Editable) { continue }
+    if ($screenX -lt $node.X1 -or $screenX -gt $node.X2 -or
+        $screenY -lt $node.Y1 -or $screenY -gt $node.Y2) { continue }
+    $area = [int64]($node.X2 - $node.X1) * [int64]($node.Y2 - $node.Y1)
+    if ($area -lt $bestArea) {
+      $best = $node
+      $bestArea = $area
+    }
+  }
+  return $best
+}
+
 function Type-Field($x, $y, [string]$fieldLabel, [string]$txt) {
-  Write-Diag ("Entering text in field '{0}' (text is not logged)." -f $fieldLabel)
+  $screenX = [int]($x * $sx)
+  $screenY = [int]($y * $sy)
+  $scr = Read-Screen
+  $field = Find-EditableFieldAt $scr $screenX $screenY
+  if (-not $field) {
+    Fail ("Could not identify the editable component for '{0}'; no text was entered." -f $fieldLabel)
+  }
+  $existingText = [string]$field.Text
+  if (-not [string]::IsNullOrWhiteSpace($existingText)) {
+    Write-Diag ("Field '{0}' already contains text ({1} characters); leaving it unchanged." -f $fieldLabel, $existingText.Trim().Length)
+    Hide-Kb
+    return
+  }
+
+  Write-Diag ("Field '{0}' is empty; entering the order value. Text is not logged." -f $fieldLabel)
   Tap-XY $x $y
-  Start-Sleep -Milliseconds 350
+  if (-not (Wait-For-Keyboard 3)) { Fail ("The keyboard did not open for '{0}'; no text was entered." -f $fieldLabel) }
   $t = $txt.Replace(" ", "%s")
   & $adb shell "input text '$t'" | Out-Null
   Hide-Kb

@@ -31,13 +31,17 @@ Every Pending order must remain selectable for a Porter merge regardless of its 
 
 **How to apply:** Anchor the plus-button tap's vertical coordinate to the detected drop-field row, then verify Porter opened Add Stops before entering any stop details.
 
-**Why:** For a merged stop, the detected suggestion's accessibility node had a clickable parent centered over the search field; tapping the parent center left the search open even though the suggestion itself was visible.
+**Why:** Porter exposes separate text children and click parents for a location result; choosing the smallest node or an unscoped parent can hit the wrong component.
 
-**How to apply:** In merged-stop search, tap the detected suggestion node's own center and wait for the recipient-details screen; if search remains open, re-read the first result before one safe retry.
+**How to apply:** Anchor the hierarchy to the active search field, select the first result's clickable node or bounded clickable ancestor below it, and verify recipient details before filling.
 
 **Why:** The user asked for order details to be prefilled in the Porter app without using Porter's API, while keeping human confirmation before the booking is submitted, manually returning the phone to Home between orders, and restarting an unbooked run by moving the order to Pending and accepting it again. Retrying after an unverified confirmation can repeat a partially completed phone flow, and the `-File` argument conversion was confirmed by the user's Windows error.
 
 **How to apply:** When changing the local worker, phone automation, order-status transitions, or delivery-provider selection, preserve the human review stop even when goods selection is skipped, reset only an unbooked terminal dispatch when status returns to Pending, never automate a final or unverified bottom-button tap, require an explicit phone check before retrying an ambiguous post-confirmation failure, and don't pass a Boolean value through `-File`.
+
+**Why:** Porter can prefill saved address, recipient-name, or mobile fields after a location is selected; typing over existing values can duplicate or disturb them.
+
+**How to apply:** Before typing, inspect the editable component's current text. Leave any non-empty field unchanged, close the keyboard, and type only into a confirmed-empty field. Never log field contents.
 
 **Why:** During active Porter troubleshooting, continuous non-Porter output and raw order snapshots obscure failure details and expose customer data.
 
