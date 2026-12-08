@@ -47,6 +47,7 @@ The launcher makes outbound HTTPS requests only. It stays available and starts `
 - Vehicle, option, and goods taps no longer add fixed post-tap delays; the next screen or selection check determines when to continue. After Proceed, the worker detects whether Porter opened Choose Goods Type, the goods list, or Review Booking directly. A direct Review Booking transition is reported as ready for manual review. If the screen is ambiguous, the worker stops without tapping a bottom button. On the goods path it verifies the selected row and visible Confirm control before proceeding. It never taps Book 2 Wheeler.
 - A safe failure before tapping 2 Wheeler gets at most one automatic retry. After the phone flow starts, failures are not auto-retried; return Porter to Home before using the CRM Retry button. A timeout is never retried automatically.
 - The script never presses the final **Book 2 Wheeler** button. Only press it after checking the Porter screen.
+- To restart an unbooked Porter run, set the order back to **Pending** and accept it again; the previous dispatch state is cleared and a fresh job is queued. The reset is refused while a worker is running or after a booking is marked booked.
 - If the admin order says **Phone not connected**, reconnect with `adb connect IP:PORT`, make sure the device state is `device`, then click **Retry**.
 - To switch back to Borzo, set the Replit environment variable `DELIVERY_PROVIDER=borzo` and restart the API workflow. The default when unset is `porter`.
 

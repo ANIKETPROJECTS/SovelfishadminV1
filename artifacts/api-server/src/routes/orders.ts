@@ -43,6 +43,7 @@ import {
   enqueuePorterJobForOrder,
   getDeliveryProvider,
   isPorterAutoBookingEnabled,
+  resetPorterJobForPendingOrder,
 } from "../services/porter-jobs.js";
 
 const router = Router();
@@ -3159,9 +3160,23 @@ router.put("/:id", async (req: ScopedRequest, res) => {
       update.dueAmount = 0;
     }
 
+    const resettingPorterForPending =
+      String(status ?? "") === "pending" &&
+      String(prev.status ?? "") !== "pending" &&
+      getDeliveryProvider() === "porter";
+    if (resettingPorterForPending) {
+      const reset = await resetPorterJobForPendingOrder(String(oid));
+      if (!reset.ok) {
+        res.status(409).json({ error: "PorterJobNotResettable", message: reset.message });
+        return;
+      }
+    }
+
+    const orderUpdate: Record<string, any> = { $set: update };
+    if (resettingPorterForPending) orderUpdate.$unset = { porterDispatch: "" };
     const result = await conn.db.collection(COLLECTION).findOneAndUpdate(
       { _id: oid, isDeleted: { $ne: true } },
-      { $set: update },
+      orderUpdate,
       { returnDocument: "after" }
     );
     if (!result) { res.status(404).json({ error: "NotFound", message: "Order not found" }); return; }
@@ -3379,7 +3394,9 @@ router.put("/:id", async (req: ScopedRequest, res) => {
 
     if (shouldAttemptPorter && autoPorterBookingEnabled) {
       try {
-        const job = await enqueuePorterJobForOrder(orderAfterUpdate);
+        const job = await enqueuePorterJobForOrder(orderAfterUpdate, {
+          requeueExistingIfPending: String(prev.status ?? "") === "pending",
+        });
         porterResult = {
           jobId: String(job._id),
           status: job.status,

@@ -3377,7 +3377,9 @@ export default function Orders() {
             ? `Borzo accepted order ${updateResult.borzo.borzoOrderId ?? ""} (status: ${updateResult.borzo.borzoOrderStatus ?? "new"}).`
             : movedOutOfDelivered
               ? "Previous payment info was cleared. Re-record payment when delivered again."
-              : undefined,
+              : nextStatus === "pending" && deliveryProvider === "porter"
+                ? "Porter status reset. Accept again to start a fresh phone run."
+                : undefined,
         ...(borzoFailed ? { variant: "destructive" as const } : {}),
       });
       setSelectedOrder((o: any) => {
@@ -3387,6 +3389,7 @@ export default function Orders() {
           status: nextStatus,
           ...(updateResult.order?.borzoDispatch ? { borzoDispatch: updateResult.order.borzoDispatch } : {}),
         };
+        if (nextStatus === "pending") delete next.porterDispatch;
         if (movedOutOfDelivered) {
           const totalAmt = Number(o?.total) > 0 ? Number(o.total) : orderTotal(o?.items);
           next.payments = [];
