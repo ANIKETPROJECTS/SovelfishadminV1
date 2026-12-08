@@ -111,12 +111,27 @@ function getOrderItemWeightLabel(item: any): string {
   const fishWeightKg = Number(item?.fishWeightKg);
   if (Number.isFinite(fishWeightKg) && fishWeightKg > 0) return formatCartBulkWeight(fishWeightKg);
 
+  const weightKgPerUnit = Number(item?.weightKgPerUnit);
+  if (Number.isFinite(weightKgPerUnit) && weightKgPerUnit > 0) return formatCartBulkWeight(weightKgPerUnit);
+
+  const minWeightKgPerUnit = Number(item?.weightMinKgPerUnit);
+  const maxWeightKgPerUnit = Number(item?.weightMaxKgPerUnit);
+  if (
+    Number.isFinite(minWeightKgPerUnit) && minWeightKgPerUnit > 0 &&
+    Number.isFinite(maxWeightKgPerUnit) && maxWeightKgPerUnit > 0
+  ) {
+    const minLabel = formatCartBulkWeight(minWeightKgPerUnit);
+    const maxLabel = formatCartBulkWeight(maxWeightKgPerUnit);
+    return minLabel === maxLabel ? minLabel : `${minLabel}–${maxLabel}`;
+  }
+
+  const unitWeight = String(item?.unit ?? "").match(/\d+(?:[.,]\d+)?\s*(?:kg|kgs|g|grams?|gm)\b/i)?.[0];
+  if (unitWeight) return unitWeight.replace(/(\d)(kg|kgs|g|grams?|gm)\b/i, "$1 $2").replace(",", ".");
+
   const savedWeightLabel = String(item?.productWeightLabel ?? item?.netWeight ?? item?.weightLabel ?? "").trim();
   if (savedWeightLabel) return savedWeightLabel;
 
-  const unitWeight = String(item?.unit ?? "").match(/\d+(?:[.,]\d+)?\s*(?:kg|kgs|g|grams?|gm)\b/i)?.[0];
-  if (!unitWeight) return "";
-  return unitWeight.replace(/(\d)(kg|kgs|g|grams?|gm)\b/i, "$1 $2").replace(",", ".");
+  return "";
 }
 
 function weightInGrams(value: string): number | null {
