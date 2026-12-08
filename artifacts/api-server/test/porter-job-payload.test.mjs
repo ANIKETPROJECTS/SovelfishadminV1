@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   buildPorterPayloadFromOrder,
   buildPorterPayloadFromOrders,
+  validatePorterJobPayload,
   validatePorterPayload,
 } from "../src/services/porter-job-payload.mjs";
 
@@ -126,6 +127,45 @@ test("rejects a merged Porter payload with fewer than two stops", () => {
     valid: false,
     errorMessage: "A merged Porter booking needs at least two delivery stops.",
   });
+});
+
+test("refuses to run a one-stop payload for a two-order Porter job", () => {
+  const payload = {
+    Lat: "19.21",
+    Lng: "72.95",
+    House: "Flat 101",
+    RName: "Test Customer",
+    RPhone: "9999999999",
+    UseMyNumber: false,
+    SaveAs: "Home",
+  };
+  const result = validatePorterJobPayload(payload, 2);
+
+  assert.deepEqual(result, {
+    valid: false,
+    errorMessage: "Porter job has 1 stop for 2 selected orders; it was not started.",
+  });
+});
+
+test("accepts a merged Porter payload only when stops match selected orders", () => {
+  const built = buildPorterPayloadFromOrders([
+    {
+      customerName: "First Customer",
+      phone: "9999999999",
+      deliveryAddressDetail: { latitude: 19.21, longitude: 72.95, building: "Flat 101" },
+    },
+    {
+      customerName: "Second Customer",
+      phone: "8888888888",
+      deliveryAddressDetail: { latitude: 19.22, longitude: 72.96, building: "Flat 202" },
+    },
+  ]);
+  assert.equal(built.valid, true);
+  assert.equal(validatePorterJobPayload(built.payload, 2).valid, true);
+  assert.equal(
+    validatePorterJobPayload(built.payload, 1).errorMessage,
+    "Porter job has 2 stops for 1 selected order; it was not started.",
+  );
 });
 
 test("identifies the order with an invalid merged stop", () => {

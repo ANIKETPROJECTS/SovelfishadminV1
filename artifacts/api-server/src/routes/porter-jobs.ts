@@ -14,7 +14,7 @@ import {
 import {
   buildPorterPayloadFromOrder,
   buildPorterPayloadFromOrders,
-  validatePorterPayload,
+  validatePorterJobPayload,
 } from "../services/porter-job-payload.mjs";
 import { isFutureNextDayOrder, isFuturePreorderOrder } from "../lib/next-day-order.mjs";
 import { isFtwPaymentOnHold } from "../services/ftw-order-lifecycle.js";
@@ -1142,7 +1142,10 @@ workerRouter.get("/porter-jobs/next", async (req: any, res) => {
       res.json({ job: null });
       return;
     }
-    const payloadCheck = validatePorterPayload(job.payload);
+    const expectedStopCount = Array.isArray(job.orderObjectIds) && job.orderObjectIds.length > 0
+      ? job.orderObjectIds.length
+      : 1;
+    const payloadCheck = validatePorterJobPayload(job.payload, expectedStopCount);
     if (!payloadCheck.valid) {
       const failedAt = new Date();
       await jobs.updateOne(

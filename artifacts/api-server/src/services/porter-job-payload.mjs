@@ -97,6 +97,21 @@ export function validatePorterPayload(payload) {
   return validatePorterStop(payload);
 }
 
+export function validatePorterJobPayload(payload, expectedStopCount) {
+  const expected = Number(expectedStopCount);
+  if (!Number.isInteger(expected) || expected < 1) {
+    return { valid: false, errorMessage: "The Porter job has an invalid selected-order count." };
+  }
+  const actual = Array.isArray(payload?.Stops) ? payload.Stops.length : 1;
+  if (actual !== expected) {
+    return {
+      valid: false,
+      errorMessage: `Porter job has ${actual} stop${actual === 1 ? "" : "s"} for ${expected} selected order${expected === 1 ? "" : "s"}; it was not started.`,
+    };
+  }
+  return validatePorterPayload(payload);
+}
+
 function buildPorterStopFromOrder(order) {
   const detail = order?.deliveryAddressDetail && typeof order.deliveryAddressDetail === "object"
     ? order.deliveryAddressDetail

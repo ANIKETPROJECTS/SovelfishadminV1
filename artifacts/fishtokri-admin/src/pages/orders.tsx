@@ -3644,6 +3644,17 @@ export default function Orders() {
   };
 
   const acceptOrder = async (order: any, overrideSubHubId?: string, overrideSubHubName?: string) => {
+    if (deliveryProvider === "porter" && batchSelectedIds.length > 1) {
+      console.warn("[Porter][Browser] Individual Accept blocked while multiple orders are selected for a merge.", {
+        selectedCount: batchSelectedIds.length,
+      });
+      toast({
+        title: "Multiple orders are selected",
+        description: "Use “Queue merged Porter booking” to accept them as one multi-stop route, or clear the selection to accept one order.",
+        variant: "destructive",
+      });
+      return;
+    }
     if (isFutureScheduledOrder(order)) {
       toast({
         title: isFuturePreorderOrder(order) ? "Preorder" : "Next Day Order",
@@ -3932,10 +3943,38 @@ export default function Orders() {
     const orderNumbers = selected.map((order) => String(order.orderId || order._id));
     setBatchSubmitting(true);
     try {
-      await apiFetch("/api/porter-jobs/merge", {
+      console.info("[Porter][Browser] Merge request started", {
+        selectedCount: orderIds.length,
+        orderIds,
+      });
+      const result = await apiFetch("/api/porter-jobs/merge", {
         method: "POST",
         body: JSON.stringify({ orderIds }),
       });
+      const returnedOrderIds = Array.isArray(result?.orders)
+        ? result.orders.map((order: any) => String(order?._id ?? ""))
+        : [];
+      const jobOrderCount = Number(result?.job?.orderCount);
+      const hasAllSelectedOrders = orderIds.every((id) => returnedOrderIds.includes(id));
+      console.info("[Porter][Browser] Merge response", {
+        selectedCount: orderIds.length,
+        jobId: String(result?.job?.id ?? ""),
+        jobStatus: String(result?.job?.status ?? "unknown"),
+        jobOrderCount,
+        returnedOrderCount: returnedOrderIds.length,
+        containsAllSelectedOrders: hasAllSelectedOrders,
+      });
+      if (
+        jobOrderCount !== orderIds.length ||
+        returnedOrderIds.length !== orderIds.length ||
+        !hasAllSelectedOrders
+      ) {
+        setBatchSelectedIds([]);
+        await load();
+        throw new Error(
+          `The server returned ${Number.isFinite(jobOrderCount) ? jobOrderCount : "an unknown number of"} orders for a ${orderIds.length}-order merge. Refresh Orders and check each Porter status before retrying.`,
+        );
+      }
       setBatchSelectedIds([]);
       await load();
       loadStats();
@@ -3944,6 +3983,10 @@ export default function Orders() {
         description: `${orderNumbers.length} orders were accepted as one Porter booking with ${orderNumbers.length} customer stops. The phone flow will stop at Review Booking for you to check.`,
       });
     } catch (error: any) {
+      console.error("[Porter][Browser] Merge request failed or returned an incomplete group.", {
+        selectedCount: orderIds.length,
+        errorName: String(error?.name ?? "Error"),
+      });
       toast({
         title: "Could not merge Porter orders",
         description: error?.message ?? "Refresh the list and try again.",
@@ -4592,7 +4635,9 @@ export default function Orders() {
                 </p>
                 <p className="text-xs text-blue-800">
                   {deliveryProvider === "porter"
-                    ? "Any pending order can be selected. To merge, orders must share a sub-hub, date, and time window and have valid delivery details."
+                    ? batchSelectedIds.length > 1
+                      ? "Multiple orders are selected. Use the merge button; individual Accept is blocked until you clear the selection."
+                      : "Any pending order can be selected. To merge, orders must share a sub-hub, date, and time window and have valid delivery details."
                     : "Select paid pending delivery orders from the same sub-hub, date, and time window. COD is not included."}
                 </p>
               </div>
