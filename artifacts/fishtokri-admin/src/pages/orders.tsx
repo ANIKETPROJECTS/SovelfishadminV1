@@ -7160,10 +7160,15 @@ export default function Orders() {
                     {(selectedOrder.items ?? []).map((item: any, i: number) => {
                       const qty = Number(item.quantity || 1);
                       const lineTotal = Number(item.price) * qty;
+                      const weightLabel = getOrderItemWeightLabel(item);
+                      const showWeight = weightLabel && !itemNameIncludesWeight(String(item.name ?? ""), weightLabel);
                       return (
                         <li key={i} className="flex items-center justify-between gap-3">
                           <div className="min-w-0 flex-1">
                             <p className="font-bold text-black text-base">{item.name}</p>
+                            {showWeight && (
+                              <p className="text-sm font-semibold text-[#364F9F] mt-0.5">Weight: {weightLabel}</p>
+                            )}
                             {Array.isArray(item.cuttingMethods) && item.cuttingMethods.length > 0 && (
                               <p className="text-sm text-[#364F9F] mt-0.5">Cutting: {item.cuttingMethods.join(", ")}</p>
                             )}
