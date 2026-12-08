@@ -59,6 +59,16 @@ import "react-day-picker/style.css";
 // Keep legacy assignment data and processing available for historical records.
 const DELIVERY_PARTNER_ASSIGNMENT_ENABLED = false;
 
+type PorterQueueControlStatus = {
+  automationQueuePaused: boolean;
+  automationActive: boolean;
+  desiredWorkerRunning: boolean;
+  workerOnline: boolean;
+  scrcpyActive: boolean;
+  phoneConnected: boolean;
+  workerSupportsScriptCancel: boolean;
+};
+
 /**
  * Tinted PNG icon — uses CSS mask-image so the provided black PNG silhouettes
  * can be re-coloured with the brand palette (e.g. #F05B4E).
@@ -1188,6 +1198,8 @@ export default function Orders() {
   const [orders, setOrders] = useState<any[]>([]);
   const [deliveryProvider, setDeliveryProvider] = useState<"porter" | "borzo">("porter");
   const [porterActionJobId, setPorterActionJobId] = useState("");
+  const [porterQueueStatus, setPorterQueueStatus] = useState<PorterQueueControlStatus | null>(null);
+  const [resumingPorterQueue, setResumingPorterQueue] = useState(false);
   const [porterTrackingReference, setPorterTrackingReference] = useState("");
   const porterStatusLogRef = useRef<Map<string, string>>(new Map());
   const borzoAutoRefreshInFlightRef = useRef<Set<string>>(new Set());
@@ -1706,6 +1718,28 @@ export default function Orders() {
   // Load sub-hubs when super-hub changes
   // Auto-select hub for super_hub users when only one option is available.
   const adminScope = useMemo(() => getCurrentAdminScope(), []);
+  const refreshPorterQueueStatus = useCallback(async () => {
+    if (adminScope.role !== "master_admin" || deliveryProvider !== "porter") {
+      setPorterQueueStatus(null);
+      return null;
+    }
+    try {
+      const status = await apiFetch("/api/porter-jobs/setup") as PorterQueueControlStatus;
+      setPorterQueueStatus(status);
+      return status;
+    } catch {
+      return null;
+    }
+  }, [adminScope.role, deliveryProvider]);
+  useEffect(() => {
+    if (adminScope.role !== "master_admin" || deliveryProvider !== "porter") {
+      setPorterQueueStatus(null);
+      return;
+    }
+    void refreshPorterQueueStatus();
+    const interval = window.setInterval(() => void refreshPorterQueueStatus(), 2_000);
+    return () => window.clearInterval(interval);
+  }, [adminScope.role, deliveryProvider, refreshPorterQueueStatus]);
 
   // Build a per-day sequential order number map from loaded orders
   const dailySeqMap = useMemo(() => {
@@ -3589,9 +3623,78 @@ export default function Orders() {
     );
   }, []);
 
+  const resumePorterQueue = async () => {
+    if (adminScope.role !== "master_admin") {
+      toast({
+        title: "Master Admin required",
+        description: "Only a Master Admin can resume the Porter queue after Stop.",
+        variant: "destructive",
+      });
+      return false;
+    }
+    let status = porterQueueStatus;
+    if (!status) status = await refreshPorterQueueStatus();
+    if (!status) {
+      toast({
+        title: "Could not check Porter queue",
+        description: "Refresh Orders or open Porter Setup and check the worker connection.",
+        variant: "destructive",
+      });
+      return false;
+    }
+    if (!status.automationQueuePaused) return true;
+    if (status.automationActive) {
+      toast({
+        title: "Porter is still stopping",
+        description: "Wait for the worker to confirm the previous automation has stopped.",
+        variant: "destructive",
+      });
+      return false;
+    }
+    if (
+      !status.workerOnline ||
+      !status.desiredWorkerRunning ||
+      !status.scrcpyActive ||
+      !status.phoneConnected ||
+      !status.workerSupportsScriptCancel
+    ) {
+      toast({
+        title: "Porter worker is not ready",
+        description: "Keep the updated Windows worker and phone connected before resuming the queue.",
+        variant: "destructive",
+      });
+      return false;
+    }
+    if (!window.confirm(
+      "The Porter queue is paused after Stop. Return the phone to Porter Home and verify the previous booking was not submitted before resuming. The oldest queued job will start next.",
+    )) return false;
+
+    setResumingPorterQueue(true);
+    try {
+      await apiFetch("/api/porter-jobs/setup/resume", { method: "POST" });
+      await refreshPorterQueueStatus();
+      toast({
+        title: "Porter queue resumed",
+        description: "The oldest queued booking will start on the connected phone.",
+      });
+      return true;
+    } catch (error: any) {
+      toast({
+        title: "Could not resume Porter queue",
+        description: error.message || "Check Porter Setup and retry.",
+        variant: "destructive",
+      });
+      await refreshPorterQueueStatus();
+      return false;
+    } finally {
+      setResumingPorterQueue(false);
+    }
+  };
+
   const retryPorterJob = async (order: any) => {
     const jobId = String(order?.porterDispatch?.jobId ?? "");
     if (!jobId) return;
+    if (!(await resumePorterQueue())) return;
     const orderId = String(order.orderId ?? order._id ?? "");
     console.info("[Porter][Browser] Retry requested", { orderId, jobId });
     setPorterActionJobId(jobId);
@@ -3660,10 +3763,10 @@ export default function Orders() {
           ? "Automation stopped; phone connection kept open"
           : "Job removed; orders returned to Pending",
         description: automationCancelRequested
-          ? `${affectedOrdersLabel} returned to Pending. Porter queue is paused; return the phone to Home, verify no booking was submitted, then choose Resume queue in Porter Setup.`
+          ? `${affectedOrdersLabel} returned to Pending. Porter queue is paused; return the phone to Home, verify no booking was submitted, then choose Resume queue here or in Porter Setup.`
           : `${affectedOrdersLabel} returned to Pending and can be selected for a new merge.`,
       });
-      await load(true);
+      await Promise.all([load(true), refreshPorterQueueStatus()]);
     } catch (error: any) {
       console.error("[Porter][Browser] Stop request failed", {
         jobId,
@@ -3761,10 +3864,11 @@ export default function Orders() {
       return;
     }
 
+    const isPorter = !!order.isExpress || order.scheduleType === "express";
+    if (deliveryProvider === "porter" && isPorter && !(await resumePorterQueue())) return;
     const orderId = String(order._id);
     setAcceptingId(orderId);
     try {
-      const isPorter = !!order.isExpress || order.scheduleType === "express";
       const payload: Record<string, any> = { status: "confirmed" };
       if (isPorter) {
         payload.assignedDeliveryPersonId = "porter_delivery";
@@ -4008,6 +4112,7 @@ export default function Orders() {
     const orderIds = selected.map((order) => String(order._id));
     const orderNumbers = selected.map((order) => String(order.orderId || order._id));
     const clientTraceId = crypto.randomUUID();
+    if (!(await resumePorterQueue())) return;
     setBatchSubmitting(true);
     try {
       console.info("[Porter][Browser] Merge submitted", {
@@ -4697,6 +4802,50 @@ export default function Orders() {
               : `${total} order${total !== 1 ? "s" : ""} found`}
           {statusFilter && activeTab !== "invoices" && !payFilter && <span className="ml-1">· filtered by <strong>{STATUS_CONFIG[statusFilter]?.label}</strong></span>}
         </div>
+
+        {deliveryProvider === "porter" &&
+          adminScope.role === "master_admin" &&
+          porterQueueStatus?.automationQueuePaused && (
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                <div>
+                  <p className="text-sm font-semibold text-amber-950">
+                    {porterQueueStatus.automationActive ? "Porter automation is still stopping" : "Porter queue paused after Stop"}
+                  </p>
+                  <p className="text-xs text-amber-900">
+                    {porterQueueStatus.automationActive
+                      ? "Wait for the worker to confirm the stop before resuming."
+                      : !porterQueueStatus.workerOnline ||
+                          !porterQueueStatus.desiredWorkerRunning ||
+                          !porterQueueStatus.scrcpyActive ||
+                          !porterQueueStatus.phoneConnected ||
+                          !porterQueueStatus.workerSupportsScriptCancel
+                        ? "Reconnect the phone and use the updated Windows worker before resuming."
+                        : "A job can remain queued here. Return the phone to Porter Home and verify the previous booking was not submitted, then resume without reconnecting the phone."}
+                  </p>
+                </div>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                disabled={
+                  resumingPorterQueue ||
+                  porterQueueStatus.automationActive ||
+                  !porterQueueStatus.workerOnline ||
+                  !porterQueueStatus.desiredWorkerRunning ||
+                  !porterQueueStatus.scrcpyActive ||
+                  !porterQueueStatus.phoneConnected ||
+                  !porterQueueStatus.workerSupportsScriptCancel
+                }
+                onClick={() => void resumePorterQueue()}
+                className="shrink-0 bg-amber-700 text-white hover:bg-amber-800"
+              >
+                {resumingPorterQueue && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                Resume queue
+              </Button>
+            </div>
+          )}
 
         {showBatchSelection && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2.5">

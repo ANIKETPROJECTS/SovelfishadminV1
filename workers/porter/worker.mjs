@@ -741,6 +741,7 @@ async function main() {
     workerInstanceId: PORTER_WORKER_INSTANCE_ID,
   });
   let waitingForScrcpyFolderLogged = false;
+  let queuePausedLogged = false;
   let processingBooking = false;
   let heartbeatInFlight = false;
   setInterval(async () => {
@@ -771,8 +772,21 @@ async function main() {
       if (setupResult.command) await processSetupCommand(setupResult.command);
       const workerState = await exitIfWorkerNotRequested();
 
-      if (adbPath && workerState.automationQueuePaused !== true) {
+      if (!adbPath) {
+        queuePausedLogged = false;
+        if (!waitingForScrcpyFolderLogged) {
+          console.warn("Porter worker is waiting for a valid scrcpy folder. Set it in Admin → Porter Setup.");
+          waitingForScrcpyFolderLogged = true;
+        }
+      } else if (workerState.automationQueuePaused === true) {
         waitingForScrcpyFolderLogged = false;
+        if (!queuePausedLogged) {
+          console.info("Porter queue is paused after Stop. Return the phone to Porter Home, then resume the queue in Orders or Porter Setup.");
+        }
+        queuePausedLogged = true;
+      } else {
+        waitingForScrcpyFolderLogged = false;
+        queuePausedLogged = false;
         const result = await api("/api/worker/porter-jobs/next");
         if (result.job) {
           processingBooking = true;
@@ -782,9 +796,6 @@ async function main() {
             processingBooking = false;
           }
         }
-      } else if (!waitingForScrcpyFolderLogged) {
-        console.warn("Porter worker is waiting for a valid scrcpy folder. Set it in Admin → Porter Setup.");
-        waitingForScrcpyFolderLogged = true;
       }
     } catch (error) {
       console.error(`Porter worker could not poll the CRM: ${error.message}`);
