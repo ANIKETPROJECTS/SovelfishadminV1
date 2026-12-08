@@ -13,7 +13,6 @@ param(
 
 # ===================== SETTINGS =====================
 $WaitSuggest = 1.5        # seconds for the suggestion list to load
-$WaitDetails = 2.5        # minimum seconds to let the details screen load
 $Timeout = 12             # max seconds to wait for each screen
 $CoordinateCharacterDelayMs = 100 # spacing between coordinate characters only
 # Fixed positions on a 1080x2400 screen (used where the screen cannot be read)
@@ -88,6 +87,10 @@ function Fail([string]$msg) {
     Write-Diag "RETRY BLOCKED: Porter may be partway through the booking flow; return the app to Home before retrying."
   }
   exit 1
+}
+
+if ($Lat -notmatch '^-?\d{1,2}(?:\.\d+)?$' -or $Lng -notmatch '^-?\d{1,3}(?:\.\d+)?$') {
+  Fail "Coordinates must be plain decimal latitude and longitude values"
 }
 
 # Reads every labelled element on the phone screen. Returns an empty list if unreadable.
@@ -315,8 +318,14 @@ function Wait-For-DropDetails([double]$timeout) {
 
 function Hide-Kb {
   $c = (& $adb shell "dumpsys input_method | grep -c mInputShown=true") -join ""
-  if ($c -match '[1-9]') { & $adb shell input keyevent 4 | Out-Null }
-  Start-Sleep -Milliseconds 300
+  if ($c -notmatch '[1-9]') { return }
+  & $adb shell input keyevent 4 | Out-Null
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  do {
+    $c = (& $adb shell "dumpsys input_method | grep -c mInputShown=true") -join ""
+    if ($c -notmatch '[1-9]') { return }
+    Start-Sleep -Milliseconds 75
+  } while ($sw.Elapsed.TotalSeconds -lt 1.5)
 }
 
 function Type-Field($x, $y, [string]$fieldLabel, [string]$txt) {
@@ -402,16 +411,19 @@ if (-not (Wait-For-Keyboard 4)) { Fail "The drop search field did not open its k
 
 $dropText = "$Lat,$Lng"
 $coordinateVerified = $false
-for ($attempt = 1; $attempt -le 2; $attempt++) {
-  if ($attempt -gt 1) { Clear-CurrentTextField }
-  Write-Diag ("Typing coordinates one character at a time with {0}ms spacing, attempt {1}/2; values are not logged." -f $CoordinateCharacterDelayMs, $attempt)
+Clear-CurrentTextField
+Write-Diag "Sending the full coordinate pair in one input call; verifying the complete visible value."
+& $adb shell "input text '$dropText'" | Out-Null
+$coordinateVerified = Wait-For-ExactText $dropText 2.5
+if (-not $coordinateVerified) {
+  Clear-CurrentTextField
+  Write-Diag ("Fast coordinate entry was not verified; retrying one character at a time with {0}ms spacing. Values are not logged." -f $CoordinateCharacterDelayMs)
   foreach ($character in $dropText.ToCharArray()) {
     $coordinateCharacter = [string]$character
     & $adb shell "input text '$coordinateCharacter'" | Out-Null
     Start-Sleep -Milliseconds $CoordinateCharacterDelayMs
   }
   $coordinateVerified = Wait-For-ExactText $dropText 4
-  if ($coordinateVerified) { break }
 }
 if (-not $coordinateVerified) {
   Fail "The full drop coordinates could not be verified in the search field; no suggestion was selected"
@@ -438,8 +450,6 @@ if ($selectionState -eq "details") {
 } else {
   Fail "Could not verify the recipient-details screen after selecting a drop location; customer details were not entered"
 }
-$left = $WaitDetails - $sw.Elapsed.TotalSeconds
-if ($left -gt 0) { Start-Sleep -Milliseconds ([int]($left * 1000)) }
 
 # ---------- 3. Details (fixed positions) ----------
 Write-Host "[3] Filling details..."
