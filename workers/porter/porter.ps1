@@ -264,12 +264,6 @@ function Tap-DropSuggestion($n) {
   Write-Diag ("Tap UI-selected suggestion component ({0}) at ({1},{2}); component bounds ({3},{4})-({5},{6}), text bounds ({7},{8})-({9},{10})." -f $n.TargetClass, $x, $y, $n.TargetX1, $n.TargetY1, $n.TargetX2, $n.TargetY2, $n.X1, $n.Y1, $n.X2, $n.Y2)
   & $adb shell input tap $x $y | Out-Null
 }
-function Tap-DropSuggestionText($n) {
-  $x = [int]$n.CX
-  $y = [int]$n.CY
-  Write-Diag ("Fallback: tap the detected suggestion text at screen ({0},{1})." -f $x, $y)
-  & $adb shell input tap $x $y | Out-Null
-}
 function Tap-XY($x, $y) {
   $screenX = [int]($x * $sx)
   $screenY = [int]($y * $sy)
@@ -349,44 +343,69 @@ function Find-FirstDropSuggestion($scr, [string]$targetLat, [string]$targetLng) 
     if ([string]::IsNullOrWhiteSpace($label)) { continue }
     if ($label.Length -lt 4 -or $label -match '(?i)no results|no locations|searching|where is your drop') { continue }
     if ($label.Contains($targetLat) -or $label.Contains($targetLng)) { continue }
+    if ($node.ClassName -match '(?i)ImageView|ImageButton|EditText|Keyboard|Keyboard\$Key') { continue }
 
     $target = $null
     $targetSource = ""
-    if ($node.Clickable -and $node.Y1 -ge $searchBottom) {
+    $nodeHeight = $node.Y2 - $node.Y1
+    if ($node.Clickable -and $node.Y1 -ge $searchBottom -and
+        $node.Y2 -le $H -and $nodeHeight -le [int](500 * $sy)) {
       $target = $node
       $targetSource = "clickable-node"
     } else {
       foreach ($parent in $node.ClickableAncestors) {
         $containsNode = $parent.X1 -le $node.X1 -and $parent.Y1 -le $node.Y1 -and
           $parent.X2 -ge $node.X2 -and $parent.Y2 -ge $node.Y2
-        if ($containsNode -and $parent.Y1 -ge $searchBottom -and $parent.Y2 -le $H) {
+        $parentHeight = $parent.Y2 - $parent.Y1
+        if ($containsNode -and $parent.Y1 -ge $searchBottom -and
+            $parent.Y2 -le $H -and $parentHeight -le [int](500 * $sy)) {
           $target = $parent
           $targetSource = "clickable-ancestor"
           break
         }
       }
     }
-    if (-not $target) {
-      $target = $node
-      $targetSource = "text-node-fallback"
-    }
 
     $isTextComponent = $node.ClassName -match '(?i)TextView|Text|Compose'
-    $score = $label.Length + $(if ($isTextComponent) { 1000 } else { 0 }) +
-      $(if ($targetSource -ne "text-node-fallback") { 2000 } else { 0 })
-    if ($node.Y1 -lt $bestY -or ($node.Y1 -eq $bestY -and $score -gt $bestScore)) {
+    $score = $label.Length
+    if ($isTextComponent) { $score += 1000 }
+    if ($target) { $score += 2000 }
+    $canTap = [bool]$target
+    $preferCandidate = -not $best
+    if (-not $preferCandidate -and $canTap -and -not $best.CanTap) {
+      $preferCandidate = $true
+    } elseif (-not $preferCandidate) {
+      $bestCanTap = [bool]$best.CanTap
+      if ($canTap -eq $bestCanTap) {
+        $preferCandidate = $node.Y1 -lt $bestY -or ($node.Y1 -eq $bestY -and $score -gt $bestScore)
+      }
+    }
+    if ($preferCandidate) {
+      $tapX = $null; $tapY = $null
+      $targetSourceValue = "no-clickable-component"
+      $targetClassValue = ""; $targetResourceIdValue = ""
+      $targetX1 = $null; $targetY1 = $null; $targetX2 = $null; $targetY2 = $null
+      if ($target) {
+        $tapX = $target.CX; $tapY = $target.CY
+        $targetSourceValue = $targetSource
+        $targetClassValue = $target.ClassName
+        $targetResourceIdValue = $target.ResourceId
+        $targetX1 = $target.X1; $targetY1 = $target.Y1
+        $targetX2 = $target.X2; $targetY2 = $target.Y2
+      }
       $best = [pscustomobject]@{
         Labels = $node.Labels
         ClassName = $node.ClassName
         ResourceId = $node.ResourceId
         X1 = $node.X1; Y1 = $node.Y1; X2 = $node.X2; Y2 = $node.Y2
         CX = $node.CX; CY = $node.CY
-        TapX = $target.CX; TapY = $target.CY
-        TargetSource = $targetSource
-        TargetClass = $target.ClassName
-        TargetResourceId = $target.ResourceId
-        TargetX1 = $target.X1; TargetY1 = $target.Y1
-        TargetX2 = $target.X2; TargetY2 = $target.Y2
+        CanTap = $canTap
+        TapX = $tapX; TapY = $tapY
+        TargetSource = $targetSourceValue
+        TargetClass = $targetClassValue
+        TargetResourceId = $targetResourceIdValue
+        TargetX1 = $targetX1; TargetY1 = $targetY1
+        TargetX2 = $targetX2; TargetY2 = $targetY2
       }
       $bestY = $node.Y1
       $bestScore = $score
@@ -397,19 +416,27 @@ function Find-FirstDropSuggestion($scr, [string]$targetLat, [string]$targetLng) 
 
 function Wait-For-FirstDropSuggestion([double]$timeout, [string]$targetLat, [string]$targetLng) {
   $sw = [Diagnostics.Stopwatch]::StartNew()
+  $sawVisibleUnclickableResult = $false
   Write-Diag ("Waiting up to {0}s for a selectable drop-location result." -f $timeout)
   do {
     $scr = Read-Screen
     if ($scr.Count -gt 0) {
       $suggestion = Find-FirstDropSuggestion $scr $targetLat $targetLng
       if ($suggestion) {
-        Write-Diag ("Suggestion component selected from UI hierarchy after {0:N2}s; source={1}, nodeClass={2}, nodeResourceId={3}, targetClass={4}, targetResourceId={5}, labelLength={6}. Text is not logged." -f $sw.Elapsed.TotalSeconds, $suggestion.TargetSource, $suggestion.ClassName, $suggestion.ResourceId, $suggestion.TargetClass, $suggestion.TargetResourceId, (($suggestion.Labels -join " ").Length))
-        return $suggestion
+        if ($suggestion.CanTap) {
+          Write-Diag ("Suggestion component selected from UI hierarchy after {0:N2}s; source={1}, nodeClass={2}, nodeResourceId={3}, targetClass={4}, targetResourceId={5}, nodeBounds=({6},{7})-({8},{9}), targetBounds=({10},{11})-({12},{13}), labelLength={14}. Text is not logged." -f $sw.Elapsed.TotalSeconds, $suggestion.TargetSource, $suggestion.ClassName, $suggestion.ResourceId, $suggestion.TargetClass, $suggestion.TargetResourceId, $suggestion.X1, $suggestion.Y1, $suggestion.X2, $suggestion.Y2, $suggestion.TargetX1, $suggestion.TargetY1, $suggestion.TargetX2, $suggestion.TargetY2, (($suggestion.Labels -join " ").Length))
+          return $suggestion
+        }
+        $sawVisibleUnclickableResult = $true
       }
     }
     Start-Sleep -Milliseconds 250
   } while ($sw.Elapsed.TotalSeconds -lt $timeout)
-  Write-Diag ("No selectable drop-location result appeared after {0:N2}s." -f $sw.Elapsed.TotalSeconds)
+  if ($sawVisibleUnclickableResult) {
+    Write-Diag "A suggestion-like component was visible, but the UI hierarchy exposed no clickable row; no tap was sent."
+  } else {
+    Write-Diag ("No selectable drop-location result appeared after {0:N2}s." -f $sw.Elapsed.TotalSeconds)
+  }
   return $null
 }
 
@@ -589,8 +616,8 @@ function Fill-MergedStop([int]$index, $stop) {
   if ($selectionState -eq "search") {
     $retrySuggestion = Wait-For-FirstDropSuggestion 3 $targetLat $targetLng
     if ($retrySuggestion) {
-      Write-Diag ("The search stayed open for stop {0}; re-reading and tapping the detected suggestion text once." -f $index)
-      Tap-DropSuggestionText $retrySuggestion
+      Write-Diag ("The search stayed open for stop {0}; re-scanning the UI hierarchy and re-tapping the current clickable component once." -f $index)
+      Tap-DropSuggestion $retrySuggestion
       $selectionState = Wait-For-DropDetails 5 $targetLat $targetLng
     }
   }
