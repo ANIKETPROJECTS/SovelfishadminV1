@@ -370,8 +370,8 @@ function porterBatchIneligibility(order: any): string {
   const detail = order?.deliveryAddressDetail && typeof order.deliveryAddressDetail === "object"
     ? order.deliveryAddressDetail
     : {};
-  const latitudeValue = detail.latitude ?? detail.lat ?? order?.deliveryLatitude;
-  const longitudeValue = detail.longitude ?? detail.lng ?? order?.deliveryLongitude;
+  const latitudeValue = detail.latitude ?? detail.lat ?? order?.deliveryLatitude ?? order?.latitude;
+  const longitudeValue = detail.longitude ?? detail.lng ?? order?.deliveryLongitude ?? order?.longitude;
   const latitude = Number(latitudeValue);
   const longitude = Number(longitudeValue);
   if (

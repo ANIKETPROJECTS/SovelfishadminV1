@@ -82,6 +82,44 @@ test("builds an ordered multi-stop payload from several saved orders", () => {
   });
 });
 
+test("uses legacy top-level coordinates for single and merged orders", () => {
+  const first = buildPorterPayloadFromOrder({
+    orderId: "FTS-201",
+    latitude: 19.23,
+    longitude: 72.97,
+    address: "Flat 201",
+    customerName: "First Customer",
+    phone: "9999999999",
+  });
+  const merged = buildPorterPayloadFromOrders([
+    {
+      orderId: "FTS-201",
+      latitude: 19.23,
+      longitude: 72.97,
+      address: "Flat 201",
+      customerName: "First Customer",
+      phone: "9999999999",
+    },
+    {
+      orderId: "FTS-202",
+      deliveryLatitude: 19.24,
+      deliveryLongitude: 72.98,
+      address: "Flat 202",
+      customerName: "Second Customer",
+      phone: "8888888888",
+    },
+  ]);
+
+  assert.equal(first.valid, true);
+  assert.equal(first.payload.Lat, "19.23");
+  assert.equal(first.payload.Lng, "72.97");
+  assert.equal(merged.valid, true);
+  assert.deepEqual(
+    merged.payload.Stops.map(({ Lat, Lng }) => [Lat, Lng]),
+    [["19.23", "72.97"], ["19.24", "72.98"]],
+  );
+});
+
 test("rejects a merged Porter payload with fewer than two stops", () => {
   const result = validatePorterPayload({ Stops: [] });
   assert.deepEqual(result, {

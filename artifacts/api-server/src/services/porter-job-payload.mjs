@@ -102,12 +102,21 @@ function buildPorterStopFromOrder(order) {
     ? order.deliveryAddressDetail
     : {};
   const coordinates = validCoordinates(
-    detail.latitude ?? detail.lat ?? order?.deliveryLatitude,
-    detail.longitude ?? detail.lng ?? order?.deliveryLongitude,
+    detail.latitude ?? detail.lat ?? order?.deliveryLatitude ?? order?.latitude,
+    detail.longitude ?? detail.lng ?? order?.deliveryLongitude ?? order?.longitude,
   );
   if (!coordinates) {
     const hasAnyCoordinate =
-      [detail.latitude, detail.lat, order?.deliveryLatitude, detail.longitude, detail.lng, order?.deliveryLongitude]
+      [
+        detail.latitude,
+        detail.lat,
+        order?.deliveryLatitude,
+        order?.latitude,
+        detail.longitude,
+        detail.lng,
+        order?.deliveryLongitude,
+        order?.longitude,
+      ]
         .some((value) => value !== undefined && value !== null && String(value).trim() !== "");
     return {
       valid: false,
