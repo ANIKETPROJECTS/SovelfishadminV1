@@ -759,7 +759,6 @@ adminRouter.post("/merge", async (req: ScopedRequest, res) => {
     const payloadDiagnostics = porterPayloadDiagnostics(job.payload);
     porterRequestLogger(req).info({
       clientTraceId,
-      serverRequestId: req.id,
       jobId: String(job._id ?? ""),
       orderRefs,
       selectedCount: requestedIds.length,
@@ -783,7 +782,6 @@ adminRouter.post("/merge", async (req: ScopedRequest, res) => {
     if (error?.code === "PORTER_BATCH_CONFLICT") {
       porterRequestLogger(req).warn({
         clientTraceId,
-        serverRequestId: req.id,
         selectedCount,
         orderRefs,
         errorCode: String(error.code),
@@ -795,7 +793,6 @@ adminRouter.post("/merge", async (req: ScopedRequest, res) => {
     if (error?.code === "PORTER_BATCH_INVALID") {
       porterRequestLogger(req).warn({
         clientTraceId,
-        serverRequestId: req.id,
         selectedCount,
         orderRefs,
         errorCode: String(error.code),
@@ -807,7 +804,6 @@ adminRouter.post("/merge", async (req: ScopedRequest, res) => {
     porterRequestLogger(req).error({
       err: error,
       clientTraceId,
-      serverRequestId: req.id,
       selectedCount,
       orderRefs,
     }, "Failed to queue a merged Porter booking");
@@ -1261,7 +1257,6 @@ workerRouter.get("/porter-jobs/next", async (req: any, res) => {
       const errorMessage =
         "The connected Windows Porter worker needs an update to support merged bookings. Update workers/porter/worker.mjs and restart the worker.";
       porterRequestLogger(req).error({
-        serverRequestId: req.id,
         jobId: String(job._id),
         orderRefs: porterOrderRefs(job),
         workerVersion,
@@ -1292,7 +1287,6 @@ workerRouter.get("/porter-jobs/next", async (req: any, res) => {
     const payloadCheck = validatePorterJobPayload(job.payload, expectedStopCount);
     if (!payloadCheck.valid) {
       porterRequestLogger(req).error({
-        serverRequestId: req.id,
         jobId: String(job._id),
         orderRefs: porterOrderRefs(job),
         workerVersion,
@@ -1324,7 +1318,6 @@ workerRouter.get("/porter-jobs/next", async (req: any, res) => {
     }
     const validatedPayloadDiagnostics = porterPayloadDiagnostics(payloadCheck.payload);
     porterRequestLogger(req).info({
-      serverRequestId: req.id,
       jobId: String(job._id),
       orderRefs: porterOrderRefs(job),
       workerVersion,
@@ -1413,7 +1406,6 @@ workerRouter.post("/porter-jobs/:id/result", async (req: any, res) => {
     const job = await jobs.findOne({ _id: id });
     if (job) await syncPorterJobToOrder(job);
     const resultLogFields = {
-      serverRequestId: req.id,
       jobId: String(existing._id),
       orderRefs: porterOrderRefs(existing),
       status,
