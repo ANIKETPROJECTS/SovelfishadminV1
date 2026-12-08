@@ -526,16 +526,46 @@ function Type-Field($x, $y, [string]$fieldLabel, [string]$txt) {
   if (-not $field) {
     Fail ("Could not identify the editable component for '{0}'; no text was entered." -f $fieldLabel)
   }
-  $existingText = [string]$field.Text
-  if (-not [string]::IsNullOrWhiteSpace($existingText)) {
-    Write-Diag ("Field '{0}' already contains text ({1} characters); leaving it unchanged." -f $fieldLabel, $existingText.Trim().Length)
-    Hide-Kb
-    return
-  }
-
-  Write-Diag ("Field '{0}' is empty; entering the order value. Text is not logged." -f $fieldLabel)
   Tap-XY $x $y
   if (-not (Wait-For-Keyboard 3)) { Fail ("The keyboard did not open for '{0}'; no text was entered." -f $fieldLabel) }
+
+  $scr = Read-Screen
+  $field = Find-EditableFieldAt $scr $screenX $screenY
+  if (-not $field) {
+    Hide-Kb
+    Fail ("Could not re-identify the focused field for '{0}'; no text was entered." -f $fieldLabel)
+  }
+
+  $existingText = [string]$field.Text
+  if (-not [string]::IsNullOrEmpty($existingText)) {
+    Write-Diag ("Replacing existing text in field '{0}' ({1} characters); contents are not logged." -f $fieldLabel, $existingText.Length)
+    for ($attempt = 0; $attempt -lt 2 -and -not [string]::IsNullOrEmpty($existingText); $attempt++) {
+      & $adb shell "input keyevent 123" | Out-Null # Move cursor to the end.
+      $deleteCount = $existingText.Length + 4
+      while ($deleteCount -gt 0) {
+        $batchSize = [Math]::Min(40, $deleteCount)
+        $deleteKeys = (@(67) * $batchSize) -join " " # KEYCODE_DEL
+        & $adb shell "input keyevent $deleteKeys" | Out-Null
+        $deleteCount -= $batchSize
+      }
+      Start-Sleep -Milliseconds 150
+      $scr = Read-Screen
+      $field = Find-EditableFieldAt $scr $screenX $screenY
+      if (-not $field) {
+        Hide-Kb
+        Fail ("Could not verify that '{0}' was cleared; no replacement text was entered." -f $fieldLabel)
+      }
+      $existingText = [string]$field.Text
+    }
+    if (-not [string]::IsNullOrEmpty($existingText)) {
+      Hide-Kb
+      Fail ("Could not clear the existing value in '{0}'; no replacement text was entered." -f $fieldLabel)
+    }
+    Write-Diag ("Existing text cleared from field '{0}'." -f $fieldLabel)
+  } else {
+    Write-Diag ("Field '{0}' is empty; entering the order value. Text is not logged." -f $fieldLabel)
+  }
+
   $t = $txt.Replace(" ", "%s")
   & $adb shell "input text '$t'" | Out-Null
   Hide-Kb

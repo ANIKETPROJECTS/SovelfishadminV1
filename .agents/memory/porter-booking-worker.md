@@ -39,9 +39,9 @@ Every Pending order must remain selectable for a Porter merge regardless of its 
 
 **How to apply:** Preserve the human review stop and never automate the final booking tap. Normal status changes must continue blocking running or booked Porter jobs; only an explicit, confirmed Master Admin force-to-Pending action may cancel a running job, request worker shutdown, and reset its merged order group. Keep booked jobs blocked, and require a phone check confirming no booking was submitted before retrying.
 
-**Why:** Porter can prefill saved address, recipient-name, or mobile fields after a location is selected; typing over existing values can duplicate or disturb them.
+**Why:** Porter can prefill saved address, recipient-name, or mobile values after a location is selected; each field must contain the current order's value rather than an appended old value.
 
-**How to apply:** Before typing, inspect the editable component's current text. Leave any non-empty field unchanged, close the keyboard, and type only into a confirmed-empty field. Never log field contents.
+**How to apply:** Identify and focus each editable field, clear any existing text, verify it is empty, and then enter the current order's value. Never log field contents.
 
 **Why:** During active Porter troubleshooting, continuous non-Porter output and raw order snapshots obscure failure details and expose customer data.
 
