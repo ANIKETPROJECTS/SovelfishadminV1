@@ -150,7 +150,9 @@ function Read-Screen {
             if ($x2 -le $x1 -or $y2 -le $y1) { continue }
             $cx = [int](($x1 + $x2) / 2); $cy = [int](($y1 + $y2) / 2)
             $tapX = $cx; $tapY = $cy
+            $hasTapAncestor = $false
             $maxClickableHeight = [int](500 * $sy)
+            $clickableAncestors = @()
             $ancestor = $n.ParentNode
             while ($ancestor -and $ancestor.LocalName -eq "node") {
               if ($ancestor.GetAttribute("clickable") -eq "true") {
@@ -160,10 +162,18 @@ function Read-Screen {
                   $parentY1 = [int]$parentBounds.Groups[2].Value
                   $parentX2 = [int]$parentBounds.Groups[3].Value
                   $parentY2 = [int]$parentBounds.Groups[4].Value
-                  if (($parentY2 - $parentY1) -le $maxClickableHeight) {
+                  $clickableAncestors += [pscustomobject]@{
+                    X1 = $parentX1; Y1 = $parentY1
+                    X2 = $parentX2; Y2 = $parentY2
+                    CX = [int](($parentX1 + $parentX2) / 2)
+                    CY = [int](($parentY1 + $parentY2) / 2)
+                    ClassName = $ancestor.GetAttribute("class")
+                    ResourceId = $ancestor.GetAttribute("resource-id")
+                  }
+                  if (-not $hasTapAncestor -and ($parentY2 - $parentY1) -le $maxClickableHeight) {
                     $tapX = [int](($parentX1 + $parentX2) / 2)
                     $tapY = [int](($parentY1 + $parentY2) / 2)
-                    break
+                    $hasTapAncestor = $true
                   }
                 }
               }
@@ -176,6 +186,10 @@ function Read-Screen {
             }
             $list += [pscustomobject]@{
               Labels = $labels
+              Clickable = $n.GetAttribute("clickable") -eq "true"
+              ClassName = $n.GetAttribute("class")
+              ResourceId = $n.GetAttribute("resource-id")
+              ClickableAncestors = @($clickableAncestors)
               X1 = $x1; Y1 = $y1; X2 = $x2; Y2 = $y2
               CX = $cx; CY = $cy
               TapX = $tapX; TapY = $tapY
@@ -245,9 +259,9 @@ function Tap-Node($n) {
   & $adb shell input tap $x $y | Out-Null
 }
 function Tap-DropSuggestion($n) {
-  $x = [int]($W / 2)
-  $y = [int]$n.CY
-  Write-Diag ("Tap the detected drop-suggestion row at screen ({0},{1}); row bounds ({2},{3})-({4},{5})." -f $x, $y, $n.X1, $n.Y1, $n.X2, $n.Y2)
+  $x = [int]$n.TapX
+  $y = [int]$n.TapY
+  Write-Diag ("Tap UI-selected suggestion component ({0}) at ({1},{2}); component bounds ({3},{4})-({5},{6}), text bounds ({7},{8})-({9},{10})." -f $n.TargetClass, $x, $y, $n.TargetX1, $n.TargetY1, $n.TargetX2, $n.TargetY2, $n.X1, $n.Y1, $n.X2, $n.Y2)
   & $adb shell input tap $x $y | Out-Null
 }
 function Tap-DropSuggestionText($n) {
@@ -311,22 +325,71 @@ function Wait-For-ExactText([string]$expected, [double]$timeout) {
 }
 
 function Find-FirstDropSuggestion($scr, [string]$targetLat, [string]$targetLng) {
-  $minY = [int](650 * $sy)
-  $maxY = [int](1500 * $sy)
+  $coordinateText = [regex]::Replace("$targetLat,$targetLng", '\s', "")
+  $searchField = $null
+  $searchFieldArea = [int64]::MaxValue
+  foreach ($node in $scr) {
+    $normalizedLabel = [regex]::Replace(($node.Labels -join " "), '\s', "")
+    if (-not $normalizedLabel.Contains($coordinateText)) { continue }
+    $area = [int64]($node.X2 - $node.X1) * [int64]($node.Y2 - $node.Y1)
+    if ($area -lt $searchFieldArea) {
+      $searchField = $node
+      $searchFieldArea = $area
+    }
+  }
+  if (-not $searchField) { return $null }
+
+  $searchBottom = $searchField.Y2
   $best = $null
   $bestY = [int]::MaxValue
-  $bestArea = [int64]::MaxValue
+  $bestScore = [int]::MinValue
   foreach ($node in $scr) {
-    if ($node.CY -lt $minY -or $node.CY -gt $maxY -or $node.Labels.Count -eq 0) { continue }
+    if ($node.Labels.Count -eq 0 -or $node.Y1 -lt $searchBottom) { continue }
     $label = ($node.Labels -join " ").Trim()
     if ([string]::IsNullOrWhiteSpace($label)) { continue }
-    if ($label -match '(?i)no results|no locations|searching|where is your drop') { continue }
+    if ($label.Length -lt 4 -or $label -match '(?i)no results|no locations|searching|where is your drop') { continue }
     if ($label.Contains($targetLat) -or $label.Contains($targetLng)) { continue }
-    $area = [int64]($node.X2 - $node.X1) * [int64]($node.Y2 - $node.Y1)
-    if ($node.Y1 -lt $bestY -or ($node.Y1 -eq $bestY -and $area -lt $bestArea)) {
-      $best = $node
+
+    $target = $null
+    $targetSource = ""
+    if ($node.Clickable -and $node.Y1 -ge $searchBottom) {
+      $target = $node
+      $targetSource = "clickable-node"
+    } else {
+      foreach ($parent in $node.ClickableAncestors) {
+        $containsNode = $parent.X1 -le $node.X1 -and $parent.Y1 -le $node.Y1 -and
+          $parent.X2 -ge $node.X2 -and $parent.Y2 -ge $node.Y2
+        if ($containsNode -and $parent.Y1 -ge $searchBottom -and $parent.Y2 -le $H) {
+          $target = $parent
+          $targetSource = "clickable-ancestor"
+          break
+        }
+      }
+    }
+    if (-not $target) {
+      $target = $node
+      $targetSource = "text-node-fallback"
+    }
+
+    $isTextComponent = $node.ClassName -match '(?i)TextView|Text|Compose'
+    $score = $label.Length + $(if ($isTextComponent) { 1000 } else { 0 }) +
+      $(if ($targetSource -ne "text-node-fallback") { 2000 } else { 0 })
+    if ($node.Y1 -lt $bestY -or ($node.Y1 -eq $bestY -and $score -gt $bestScore)) {
+      $best = [pscustomobject]@{
+        Labels = $node.Labels
+        ClassName = $node.ClassName
+        ResourceId = $node.ResourceId
+        X1 = $node.X1; Y1 = $node.Y1; X2 = $node.X2; Y2 = $node.Y2
+        CX = $node.CX; CY = $node.CY
+        TapX = $target.CX; TapY = $target.CY
+        TargetSource = $targetSource
+        TargetClass = $target.ClassName
+        TargetResourceId = $target.ResourceId
+        TargetX1 = $target.X1; TargetY1 = $target.Y1
+        TargetX2 = $target.X2; TargetY2 = $target.Y2
+      }
       $bestY = $node.Y1
-      $bestArea = $area
+      $bestScore = $score
     }
   }
   return $best
@@ -340,7 +403,7 @@ function Wait-For-FirstDropSuggestion([double]$timeout, [string]$targetLat, [str
     if ($scr.Count -gt 0) {
       $suggestion = Find-FirstDropSuggestion $scr $targetLat $targetLng
       if ($suggestion) {
-        Write-Diag ("Drop suggestion detected at screen ({0},{1}) after {2:N2}s; result text is not logged." -f $suggestion.CX, $suggestion.CY, $sw.Elapsed.TotalSeconds)
+        Write-Diag ("Suggestion component selected from UI hierarchy after {0:N2}s; source={1}, nodeClass={2}, nodeResourceId={3}, targetClass={4}, targetResourceId={5}, labelLength={6}. Text is not logged." -f $sw.Elapsed.TotalSeconds, $suggestion.TargetSource, $suggestion.ClassName, $suggestion.ResourceId, $suggestion.TargetClass, $suggestion.TargetResourceId, (($suggestion.Labels -join " ").Length))
         return $suggestion
       }
     }
