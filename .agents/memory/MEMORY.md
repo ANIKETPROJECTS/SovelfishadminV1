@@ -24,7 +24,7 @@
 - [Sub-hub menu shortcut routing](subhub-menu-shortcut.md) — keep each Sub Hub Dashboard button opening its menu admin; add a separate sidebar shortcut for Menu Management.
 - [Delivery-person role retirement](delivery-person-role-retirement.md) — exclude new assignments but preserve existing accounts and legacy delivery behavior.
 - [Borzo test dispatch](borzo-test-dispatch.md) — use the order-time recipient address and separate declared goods value from Borzo fees.
-- [Porter booking worker](porter-booking-worker.md) — preserve the single flow; merged routes follow selection order and reset together, always stopping for human review.
+- [Porter booking worker](porter-booking-worker.md) — preserve the single flow; all Pending orders remain selectable; merged routes follow selection order and stop for human review.
 - [Instant delivery schedule type](instant-delivery-schedule-type.md) — delivery orders should use `instant`, not `standard` or time-slot schedules.
 - [City/area delivery fee](city-area-product-pricing.md) — require a configured city/area for delivery and add its fee once per order; pincode fees are retired.
 - [Banner video directory scope](banner-video-directories.md) — each sub-hub can use its own VPS folder for banner video files.

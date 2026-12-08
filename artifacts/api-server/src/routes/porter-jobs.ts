@@ -674,16 +674,9 @@ adminRouter.post("/merge", async (req: ScopedRequest, res) => {
 
     const notReady = selectedOrders.find((order) => {
       const orderNumber = String(order?.orderId ?? order?._id);
-      const sourceId = orderNumber.trim().replace(/^#+/, "").toUpperCase();
-      if (!sourceId.startsWith("FTS") && !sourceId.startsWith("FTW")) {
-        return `${orderNumber} is not a Fresh Stock Xchange order.`;
-      }
       if (String(order?.status ?? "").toLowerCase() !== "pending") return `${orderNumber} is not pending.`;
       if (String(order?.deliveryType ?? "delivery").toLowerCase() !== "delivery") {
         return `${orderNumber} is not a delivery order.`;
-      }
-      if (!order?.isExpress && String(order?.scheduleType ?? "").toLowerCase() !== "express") {
-        return `${orderNumber} is not a Porter express order.`;
       }
       if (isFutureNextDayOrder(order) || isFuturePreorderOrder(order)) {
         return `${orderNumber} is scheduled for a future day and cannot be merged yet.`;

@@ -9,9 +9,15 @@ When launching with `powershell.exe -File`, command-line values arrive as string
 
 For merged bookings, preserve the order in which the admin selected orders as the Porter stop sequence, and only merge orders sharing a pickup sub-hub and delivery window. Returning any member of an unbooked merged route to Pending resets the whole route group to Pending so the route can be rebuilt as a unit.
 
+Every Pending order must remain selectable for a Porter merge regardless of its Express flag or order type. Validate actual delivery and route requirements when the admin submits the merge, not by disabling the order checkbox.
+
 **Why:** Porter uses one route and one phone booking for the group; splitting the order statuses or changing the selection order could leave the route inconsistent with the admin's intent.
 
 **How to apply:** Keep the ordered stop payload aligned with the selected order IDs. Validate common pickup/date/time-window eligibility before enqueueing, and reset all active members together when an unbooked merged dispatch returns to Pending.
+
+**Why:** The user requires order selection to depend only on Pending status, so admins can compose a route from any pending order type and learn about route incompatibility when submitting.
+
+**How to apply:** Keep Porter checkboxes enabled for every Pending order. Retain server-side checks for actual route creation and return a clear reason if the selected orders cannot be booked together.
 
 **Why:** The user asked for order details to be prefilled in the Porter app without using Porter's API, while keeping human confirmation before the booking is submitted, manually returning the phone to Home between orders, and restarting an unbooked run by moving the order to Pending and accepting it again. Retrying after an unverified confirmation can repeat a partially completed phone flow, and the `-File` argument conversion was confirmed by the user's Windows error.
 

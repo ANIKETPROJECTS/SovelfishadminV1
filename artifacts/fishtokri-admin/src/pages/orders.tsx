@@ -360,15 +360,8 @@ function borzoBatchIneligibility(order: any): string {
 
 function porterBatchIneligibility(order: any): string {
   const orderNumber = String(order?.orderId ?? order?._id ?? "Order");
-  const sourceId = orderNumber.trim().replace(/^#+/, "").toUpperCase();
-  if (!sourceId.startsWith("FTS") && !sourceId.startsWith("FTW")) {
-    return "Only Fresh Stock Xchange orders can be merged.";
-  }
   if (String(order?.status ?? "").toLowerCase() !== "pending") return "Only pending orders can be merged.";
   if (String(order?.deliveryType ?? "delivery").toLowerCase() !== "delivery") return "Takeaway orders cannot be merged.";
-  if (!order?.isExpress && String(order?.scheduleType ?? "").toLowerCase() !== "express") {
-    return "Only Porter express orders can be merged.";
-  }
   if (isFutureScheduledOrder(order)) return "Orders scheduled for a future day cannot be merged yet.";
   if (isFtwPaymentOnHold(order)) return "Waiting for FTW payment.";
   if (!String(order?.subHubId ?? "").trim() || !borzoBatchGroupKey(order).split("|")[1]) {
@@ -3068,11 +3061,14 @@ export default function Orders() {
   }, [orders, batchSelectedIds]);
   const selectedBatchGroup = selectedBatchOrders[0] ? borzoBatchGroupKey(selectedBatchOrders[0]) : "";
   const getBatchSelectionDisabledReason = (order: any) => {
-    const reason = deliveryProvider === "porter"
-      ? porterBatchIneligibility(order)
-      : borzoBatchIneligibility(order);
+    if (deliveryProvider === "porter") {
+      return String(order?.status ?? "").toLowerCase() === "pending"
+        ? ""
+        : "Only pending orders can be selected for a Porter merge.";
+    }
+    const reason = borzoBatchIneligibility(order);
     if (reason) return reason;
-    if (selectedBatchGroup && borzoBatchGroupKey(order) !== selectedBatchGroup) {
+    if (deliveryProvider === "borzo" && selectedBatchGroup && borzoBatchGroupKey(order) !== selectedBatchGroup) {
       return "Selected orders must share the same sub-hub, delivery date, and delivery time window.";
     }
     return "";
@@ -3909,7 +3905,7 @@ export default function Orders() {
       .map((id) => orders.find((order) => String(order._id) === id))
       .filter(Boolean) as any[];
     if (selected.length < 2) {
-      toast({ title: "Select at least two orders", description: "Choose two or more eligible pending Porter express orders." });
+      toast({ title: "Select at least two orders", description: "Choose two or more pending delivery orders with valid Porter details." });
       return;
     }
     const invalidSelection = selected.find((order) => porterBatchIneligibility(order));
@@ -4596,7 +4592,7 @@ export default function Orders() {
                 </p>
                 <p className="text-xs text-blue-800">
                   {deliveryProvider === "porter"
-                    ? "Select pending Porter express orders from the same sub-hub, date, and time window."
+                    ? "Any pending order can be selected. To merge, orders must share a sub-hub, date, and time window and have valid delivery details."
                     : "Select paid pending delivery orders from the same sub-hub, date, and time window. COD is not included."}
                 </p>
               </div>
