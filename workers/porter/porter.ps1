@@ -411,19 +411,16 @@ if (-not (Wait-For-Keyboard 4)) { Fail "The drop search field did not open its k
 
 $dropText = "$Lat,$Lng"
 $coordinateVerified = $false
-Clear-CurrentTextField
-Write-Diag "Sending the full coordinate pair in one input call; verifying the complete visible value."
-& $adb shell "input text '$dropText'" | Out-Null
-$coordinateVerified = Wait-For-ExactText $dropText 2.5
-if (-not $coordinateVerified) {
-  Clear-CurrentTextField
-  Write-Diag ("Fast coordinate entry was not verified; retrying one character at a time with {0}ms spacing. Values are not logged." -f $CoordinateCharacterDelayMs)
+for ($attempt = 1; $attempt -le 2; $attempt++) {
+  if ($attempt -gt 1) { Clear-CurrentTextField }
+  Write-Diag ("Typing coordinates one character at a time with {0}ms spacing, attempt {1}/2; values are not logged." -f $CoordinateCharacterDelayMs, $attempt)
   foreach ($character in $dropText.ToCharArray()) {
     $coordinateCharacter = [string]$character
     & $adb shell "input text '$coordinateCharacter'" | Out-Null
     Start-Sleep -Milliseconds $CoordinateCharacterDelayMs
   }
   $coordinateVerified = Wait-For-ExactText $dropText 4
+  if ($coordinateVerified) { break }
 }
 if (-not $coordinateVerified) {
   Fail "The full drop coordinates could not be verified in the search field; no suggestion was selected"
