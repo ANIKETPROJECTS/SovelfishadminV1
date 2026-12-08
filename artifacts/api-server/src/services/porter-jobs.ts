@@ -170,7 +170,7 @@ export async function requestPorterWorkerStop(
 
 export async function resetPorterJobForPendingOrder(
   orderObjectId: string,
-  options: { forceRunning?: boolean } = {},
+  options: { forceRunning?: boolean; expectedJobId?: string } = {},
 ) {
   const { jobs, orders } = await getPorterCollections();
   const forceRunning = options.forceRunning === true;
@@ -181,6 +181,18 @@ export async function resetPorterJobForPendingOrder(
   if (!existing) existing = await jobs.findOne({ orderObjectId });
   if (existing?.mergedIntoJobId) {
     existing = await jobs.findOne({ _id: existing.mergedIntoJobId });
+  }
+  if (!existing && options.expectedJobId) {
+    return {
+      ok: false as const,
+      message: "The Porter job changed while it was being stopped. Refresh and try again.",
+    };
+  }
+  if (existing && options.expectedJobId && String(existing._id) !== options.expectedJobId) {
+    return {
+      ok: false as const,
+      message: "The Porter job no longer matches these orders. Refresh and try again.",
+    };
   }
   if (!existing) {
     return {

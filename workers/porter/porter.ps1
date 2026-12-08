@@ -15,7 +15,6 @@ param(
 # ===================== SETTINGS =====================
 $WaitSuggest = 1.5        # seconds for the suggestion list to load
 $Timeout = 12             # max seconds to wait for each screen
-$CoordinateCharacterDelayMs = 100 # spacing between coordinate characters only
 # Fixed positions on a 1080x2400 screen (used where the screen cannot be read)
 $DropX = 528;    $DropY = 545
 $AddStopPlusX = 950
@@ -30,6 +29,21 @@ $ConfirmX = 538; $ConfirmY = 2221
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Windows.Forms
+if (-not ("PorterScrcpyWindow" -as [type])) {
+  Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class PorterScrcpyWindow {
+  [DllImport("user32.dll")]
+  public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")]
+  public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")]
+  public static extern IntPtr GetForegroundWindow();
+}
+"@
+}
 $script:PhoneFlowStarted = $false
 $script:MultiStops = @()
 
@@ -293,14 +307,6 @@ function Wait-For-Keyboard([double]$timeout) {
   return $false
 }
 
-function Clear-CurrentTextField {
-  Write-Diag "Clearing the focused drop-search field before a coordinate re-entry."
-  $keyCodes = @("123")
-  for ($i = 0; $i -lt 35; $i++) { $keyCodes += "67" }
-  & $adb shell input keyevent @keyCodes | Out-Null
-  Start-Sleep -Milliseconds 250
-}
-
 function Screen-HasExactText($scr, [string]$expected) {
   $expectedNormalized = [regex]::Replace($expected, '\s', "")
   foreach ($node in $scr) {
@@ -312,18 +318,88 @@ function Screen-HasExactText($scr, [string]$expected) {
   return $false
 }
 
-function Wait-For-ExactText([string]$expected, [double]$timeout) {
+function Clear-PorterHostClipboard {
+  try {
+    Set-Clipboard -Value "" -ErrorAction Stop
+  } catch {
+    Write-Diag "Could not clear the Windows clipboard after Porter text entry."
+  }
+}
+
+function Focus-PorterPhoneWindow {
+  $process = Get-Process -Name "scrcpy" -ErrorAction SilentlyContinue |
+    Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } |
+    Select-Object -First 1
+  if (-not $process) { Fail "The visible scrcpy phone window could not be found; no text was pasted." }
+  $process.Refresh()
+  $windowHandle = [IntPtr]$process.MainWindowHandle
+  [PorterScrcpyWindow]::ShowWindowAsync($windowHandle, 9) | Out-Null
+  [PorterScrcpyWindow]::SetForegroundWindow($windowHandle) | Out-Null
+  Start-Sleep -Milliseconds 150
+  if ([PorterScrcpyWindow]::GetForegroundWindow() -ne $windowHandle) {
+    Fail "Could not focus the scrcpy phone window; no text was pasted."
+  }
+}
+
+function Wait-For-FocusedFieldText(
+  [string]$expected,
+  [string]$resourceId,
+  [string]$className,
+  [double]$timeout
+) {
   $sw = [Diagnostics.Stopwatch]::StartNew()
   do {
     $scr = Read-Screen
-    if ($scr.Count -gt 0 -and (Screen-HasExactText $scr $expected)) {
-      Write-Diag ("Coordinate input verified exactly after {0:N2}s; the value is not logged." -f $sw.Elapsed.TotalSeconds)
+    $field = Find-FocusedEditableField $scr $resourceId $className
+    if ($field -and [string]$field.Text -ceq $expected) {
+      Write-Diag ("Pasted text verified in the focused field after {0:N2}s; contents are not logged." -f $sw.Elapsed.TotalSeconds)
       return $true
     }
-    Start-Sleep -Milliseconds 200
+    Start-Sleep -Milliseconds 150
   } while ($sw.Elapsed.TotalSeconds -lt $timeout)
-  Write-Diag ("Coordinate input was not verified after {0}s; the value is not logged." -f $timeout)
+  Write-Diag ("Pasted text could not be verified in the focused field after {0}s; contents are not logged." -f $timeout)
   return $false
+}
+
+function Paste-FocusedFieldText(
+  [string]$fieldLabel,
+  [string]$text,
+  [string]$resourceId = "",
+  [string]$className = ""
+) {
+  $scr = Read-Screen
+  $field = Find-FocusedEditableField $scr $resourceId $className
+  if (-not $field) {
+    Fail ("Could not identify the focused text field for '{0}'; no text was pasted." -f $fieldLabel)
+  }
+  $resourceId = [string]$field.ResourceId
+  $className = [string]$field.ClassName
+  $existingText = [string]$field.Text
+  if (-not [string]::IsNullOrEmpty($existingText)) {
+    Write-Diag ("Selecting existing text in field '{0}' ({1} characters) before pasting; contents are not logged." -f $fieldLabel, $existingText.Length)
+  } else {
+    Write-Diag ("Field '{0}' is empty; pasting the order value. Text is not logged." -f $fieldLabel)
+  }
+
+  $pasteVerified = $false
+  try {
+    Focus-PorterPhoneWindow
+    Set-Clipboard -Value $text -ErrorAction Stop
+    Start-Sleep -Milliseconds 100
+    if (-not [string]::IsNullOrEmpty($existingText)) {
+      [System.Windows.Forms.SendKeys]::SendWait("^a")
+      Start-Sleep -Milliseconds 75
+    }
+    [System.Windows.Forms.SendKeys]::SendWait("^v")
+    $pasteVerified = Wait-For-FocusedFieldText $text $resourceId $className 4
+  } catch {
+    Clear-PorterHostClipboard
+    Fail ("Could not paste into '{0}' using the Windows clipboard." -f $fieldLabel)
+  }
+  Clear-PorterHostClipboard
+  if (-not $pasteVerified) {
+    Fail ("Pasted text could not be verified in '{0}'." -f $fieldLabel)
+  }
 }
 
 function Find-FirstDropSuggestion($scr, [string]$targetLat, [string]$targetLng) {
@@ -559,38 +635,7 @@ function Type-Field($x, $y, [string]$fieldLabel, [string]$txt) {
     Fail ("Could not re-identify the focused field for '{0}'; no text was entered." -f $fieldLabel)
   }
 
-  $existingText = [string]$field.Text
-  if (-not [string]::IsNullOrEmpty($existingText)) {
-    Write-Diag ("Replacing existing text in field '{0}' ({1} characters); contents are not logged." -f $fieldLabel, $existingText.Length)
-    for ($attempt = 0; $attempt -lt 2 -and -not [string]::IsNullOrEmpty($existingText); $attempt++) {
-      & $adb shell "input keyevent 123" | Out-Null # Move cursor to the end.
-      $deleteCount = $existingText.Length + 4
-      while ($deleteCount -gt 0) {
-        $batchSize = [Math]::Min(40, $deleteCount)
-        $deleteKeys = (@(67) * $batchSize) -join " " # KEYCODE_DEL
-        & $adb shell "input keyevent $deleteKeys" | Out-Null
-        $deleteCount -= $batchSize
-      }
-      Start-Sleep -Milliseconds 150
-      $scr = Read-Screen
-      $field = Find-FocusedEditableField $scr $fieldResourceId $fieldClassName
-      if (-not $field) {
-        Hide-Kb
-        Fail ("Could not verify that '{0}' was cleared; no replacement text was entered." -f $fieldLabel)
-      }
-      $existingText = [string]$field.Text
-    }
-    if (-not [string]::IsNullOrEmpty($existingText)) {
-      Hide-Kb
-      Fail ("Could not clear the existing value in '{0}'; no replacement text was entered." -f $fieldLabel)
-    }
-    Write-Diag ("Existing text cleared from field '{0}'." -f $fieldLabel)
-  } else {
-    Write-Diag ("Field '{0}' is empty; entering the order value. Text is not logged." -f $fieldLabel)
-  }
-
-  $t = $txt.Replace(" ", "%s")
-  & $adb shell "input text '$t'" | Out-Null
+  Paste-FocusedFieldText $fieldLabel $txt $fieldResourceId $fieldClassName
   Hide-Kb
 }
 
@@ -684,19 +729,8 @@ function Fill-MergedStop([int]$index, $stop) {
   if (-not (Wait-For-Keyboard 4)) { Fail ("The keyboard did not open for stop {0}." -f $index) }
 
   $dropText = "$targetLat,$targetLng"
-  $coordinateVerified = $false
-  for ($attempt = 1; $attempt -le 2; $attempt++) {
-    if ($attempt -gt 1) { Clear-CurrentTextField }
-    Write-Diag ("Typing coordinates for stop {0} one character at a time with {1}ms spacing, attempt {2}/2." -f $index, $CoordinateCharacterDelayMs, $attempt)
-    foreach ($character in $dropText.ToCharArray()) {
-      $coordinateCharacter = [string]$character
-      & $adb shell "input text '$coordinateCharacter'" | Out-Null
-      Start-Sleep -Milliseconds $CoordinateCharacterDelayMs
-    }
-    $coordinateVerified = Wait-For-ExactText $dropText 4
-    if ($coordinateVerified) { break }
-  }
-  if (-not $coordinateVerified) { Fail ("The full coordinates for stop {0} could not be verified." -f $index) }
+  Write-Diag ("Pasting the coordinates for stop {0}; the field value is not logged." -f $index)
+  Paste-FocusedFieldText $fieldLabel $dropText
 
   $suggestion = Wait-For-FirstDropSuggestion 10 $targetLat $targetLng
   if (-not $suggestion) { Fail ("No selectable address suggestion appeared for stop {0}." -f $index) }
@@ -802,21 +836,8 @@ if ($drop) { Tap-Node $drop } else { Tap-XY $DropX $DropY }
 if (-not (Wait-For-Keyboard 4)) { Fail "The drop search field did not open its keyboard; no booking details were entered" }
 
 $dropText = "$Lat,$Lng"
-$coordinateVerified = $false
-for ($attempt = 1; $attempt -le 2; $attempt++) {
-  if ($attempt -gt 1) { Clear-CurrentTextField }
-  Write-Diag ("Typing coordinates one character at a time with {0}ms spacing, attempt {1}/2; values are not logged." -f $CoordinateCharacterDelayMs, $attempt)
-  foreach ($character in $dropText.ToCharArray()) {
-    $coordinateCharacter = [string]$character
-    & $adb shell "input text '$coordinateCharacter'" | Out-Null
-    Start-Sleep -Milliseconds $CoordinateCharacterDelayMs
-  }
-  $coordinateVerified = Wait-For-ExactText $dropText 4
-  if ($coordinateVerified) { break }
-}
-if (-not $coordinateVerified) {
-  Fail "The full drop coordinates could not be verified in the search field; no suggestion was selected"
-}
+Write-Diag "Pasting the drop coordinates; the value is not logged."
+Paste-FocusedFieldText "Where is your Drop" $dropText
 
 $suggestion = Wait-For-FirstDropSuggestion 10 $Lat $Lng
 if (-not $suggestion) {

@@ -9,7 +9,7 @@ import {
   getPorterCollections,
   getDeliveryProvider,
   porterDispatchSummary,
-  requestPorterWorkerStop,
+  resetPorterJobForPendingOrder,
   syncPorterJobToOrder,
 } from "../services/porter-jobs.js";
 import {
@@ -980,40 +980,33 @@ adminRouter.post("/:id/cancel", async (req: ScopedRequest, res) => {
         });
         return;
       }
-      await requestPorterWorkerStop({ forceTerminate: true });
     }
 
-    const now = new Date();
-    const cancelled = await jobs.updateOne(
-      { _id: id, status: existing.status },
-      {
-        $set: {
-          status: "cancelled",
-          payload: null,
-          errorMessage: stoppingRunningWorker
-            ? "Stopped by a Master Admin while running. Return the phone to Home and verify no booking was submitted before retrying."
-            : "Removed from the Porter queue by an administrator.",
-          finishedAt: now,
-          updatedAt: now,
-        },
-      },
+    const primaryOrderObjectId = String(
+      existing.orderObjectId ??
+      (Array.isArray(existing.orderObjectIds) ? existing.orderObjectIds[0] : "") ??
+      "",
     );
-    if (cancelled.matchedCount === 0) {
-      const latest = await jobs.findOne({ _id: id });
-      res.status(409).json({
-        error: "InvalidJobState",
-        message: latest?.status === "running"
-          ? "The job started running while it was being removed. Refresh and press Stop again."
-          : "The Porter job changed state. Refresh the order and try again.",
-      });
+    if (!mongoose.isValidObjectId(primaryOrderObjectId)) {
+      res.status(409).json({ error: "InvalidJobState", message: "The Porter job has no valid order to return to Pending." });
       return;
     }
+
+    const reset = await resetPorterJobForPendingOrder(primaryOrderObjectId, {
+      forceRunning: stoppingRunningWorker,
+      expectedJobId: String(id),
+    });
+    if (!reset.ok) {
+      res.status(409).json({ error: "InvalidJobState", message: reset.message });
+      return;
+    }
+
     const job = await jobs.findOne({ _id: id });
-    if (job) await syncPorterJobToOrder(job);
     res.json({
       job: job ? publicJob(job) : null,
-      order: job ? { porterDispatch: porterDispatchSummary(job) } : null,
-      workerStopRequested: stoppingRunningWorker,
+      order: { status: "pending", porterDispatch: null },
+      affectedOrderCount: reset.affectedOrderObjectIds?.length ?? 1,
+      workerStopRequested: reset.workerStopRequested === true,
     });
   } catch (error) {
     porterRequestLogger(req).error({ err: error }, "Failed to cancel Porter booking job");

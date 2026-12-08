@@ -178,6 +178,7 @@ function scriptArguments(payload, stopsFile = "") {
   const firstStop = Array.isArray(payload?.Stops) ? payload.Stops[0] : payload;
   const args = [
     "-NoProfile",
+    "-STA",
     "-ExecutionPolicy", "Bypass",
     "-File", path.join(SCRIPT_DIR, "porter.ps1"),
     "-Lat", String(firstStop.Lat),

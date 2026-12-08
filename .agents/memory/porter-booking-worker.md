@@ -37,11 +37,11 @@ Every Pending order must remain selectable for a Porter merge regardless of its 
 
 **Why:** The user asked for order details to be prefilled in the Porter app without using Porter's API, while keeping human confirmation before the booking is submitted, manually returning the phone to Home between orders, and recovering a stuck run through a Master Admin force-to-Pending action. Resetting an uncertain phone flow can lead to duplicate bookings, and the `-File` argument conversion was confirmed by the user's Windows error.
 
-**How to apply:** Preserve the human review stop and never automate the final booking tap. Normal status changes must continue blocking running or booked Porter jobs; only an explicit, confirmed Master Admin force-to-Pending action may cancel a running job, request worker shutdown, and reset its merged order group. A Stop action removes queued jobs; for running jobs, only a Master Admin may cancel the job and force-terminate the Windows worker tree through the launcher. Keep booked jobs blocked, return the phone to Home, and verify no booking was submitted before retrying.
+**How to apply:** Preserve the human review stop and never automate the final booking tap. Normal status changes must continue blocking running or booked Porter jobs; only an explicit, confirmed Master Admin force-to-Pending action may cancel a running job, request worker shutdown, and reset its merged order group. A Stop action removes queued jobs; for running jobs, only a Master Admin may cancel the job and force-terminate the Windows worker tree through the launcher. Both Stop paths return every order in the job to Pending and clear its dispatch so the group can be merged again. Keep booked jobs blocked, return the phone to Home, and verify no booking was submitted before retrying.
 
 **Why:** Porter can prefill saved address, recipient-name, or mobile values after a location is selected; each field must contain the current order's value rather than an appended old value.
 
-**How to apply:** Identify each editable field before tapping, then re-find the focused field or its stable resource ID after the keyboard changes the layout. Clear existing text, verify it is empty, and enter the current order's value. Never log field contents.
+**How to apply:** Identify each editable field before tapping, then re-find the focused field or its stable resource ID after the keyboard changes the layout. If it contains text, select all and paste the current order's value; paste directly when empty. Verify the exact value, clear the Windows clipboard afterward, and never log field contents.
 
 **Why:** During active Porter troubleshooting, continuous non-Porter output and raw order snapshots obscure failure details and expose customer data.
 

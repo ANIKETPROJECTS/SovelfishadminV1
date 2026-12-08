@@ -3636,26 +3636,30 @@ export default function Orders() {
       return;
     }
     const confirmed = window.confirm(stoppingRunningWorker
-      ? "Force-stop this running Porter job now? This immediately terminates the Windows worker and its phone automation. The phone may be left on a partial screen. Return it to Porter Home and verify no booking was submitted before retrying. Other queued Porter jobs will wait until the worker is reconnected."
-      : "Remove this Porter job from the queue? It will not be sent to the phone.");
+      ? "Force-stop this running Porter job now? This immediately terminates the Windows worker and its phone automation. The phone may be left on a partial screen. All orders in this merged job will return to Pending. Return the phone to Porter Home and verify no booking was submitted before retrying. Other queued Porter jobs will wait until the worker is reconnected."
+      : "Remove this Porter job from the queue? It will not be sent to the phone, and all selected orders will return to Pending.");
     if (!confirmed) return;
 
     console.info("[Porter][Browser] Stop requested", { jobId, jobStatus });
     setPorterActionJobId(jobId);
     try {
       const result = await apiFetch(`/api/porter-jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
-      updateLocalPorterOrder(String(order._id), result);
       const workerStopRequested = result?.workerStopRequested === true;
+      const affectedOrderCount = Math.max(1, Number(result?.affectedOrderCount) || 1);
+      const affectedOrdersLabel = `${affectedOrderCount} ${affectedOrderCount === 1 ? "order" : "orders"}`;
       console.info("[Porter][Browser] Stop response", {
         jobId,
         status: String(result?.job?.status ?? result?.order?.porterDispatch?.status ?? "unknown"),
+        affectedOrderCount,
         workerStopRequested,
       });
       toast({
-        title: workerStopRequested ? "Porter worker stop requested" : "Queued Porter job removed",
+        title: workerStopRequested
+          ? "Worker stop requested; orders returned to Pending"
+          : "Job removed; orders returned to Pending",
         description: workerStopRequested
-          ? "The Windows launcher will force-terminate the worker process. Return the phone to Home before retrying."
-          : "The job was removed before it was sent to the phone.",
+          ? `${affectedOrdersLabel} returned to Pending. The Windows launcher will force-terminate the worker; return the phone to Home and verify no booking before retrying.`
+          : `${affectedOrdersLabel} returned to Pending and can be selected for a new merge.`,
       });
       await load(true);
     } catch (error: any) {
