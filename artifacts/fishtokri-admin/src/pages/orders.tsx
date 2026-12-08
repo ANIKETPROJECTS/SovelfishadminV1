@@ -111,7 +111,12 @@ function getOrderItemWeightLabel(item: any): string {
   const fishWeightKg = Number(item?.fishWeightKg);
   if (Number.isFinite(fishWeightKg) && fishWeightKg > 0) return formatCartBulkWeight(fishWeightKg);
 
-  return String(item?.productWeightLabel ?? item?.netWeight ?? item?.weightLabel ?? "").trim();
+  const savedWeightLabel = String(item?.productWeightLabel ?? item?.netWeight ?? item?.weightLabel ?? "").trim();
+  if (savedWeightLabel) return savedWeightLabel;
+
+  const unitWeight = String(item?.unit ?? "").match(/\d+(?:[.,]\d+)?\s*(?:kg|kgs|g|grams?|gm)\b/i)?.[0];
+  if (!unitWeight) return "";
+  return unitWeight.replace(/(\d)(kg|kgs|g|grams?|gm)\b/i, "$1 $2").replace(",", ".");
 }
 
 function weightInGrams(value: string): number | null {
