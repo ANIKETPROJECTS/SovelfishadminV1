@@ -9,6 +9,7 @@ import {
   getPorterCollections,
   getDeliveryProvider,
   porterDispatchSummary,
+  requestPorterWorkerStop,
   syncPorterJobToOrder,
 } from "../services/porter-jobs.js";
 import {
@@ -437,6 +438,7 @@ adminRouter.post("/setup/connect", requireMasterAdmin as any, async (req: Scoped
           folderPath,
           folderPathCleared: false,
           desiredWorkerRunning: true,
+          forceTerminateWorker: false,
           updatedAt: now,
           updatedBy: req.admin?.email ?? "",
         },
@@ -950,24 +952,69 @@ adminRouter.post("/:id/cancel", async (req: ScopedRequest, res) => {
       res.status(400).json({ error: "ValidationError", message: "Invalid Porter job ID." });
       return;
     }
-    const { jobs } = await getPorterCollections();
+    const { jobs, setupSettings } = await getPorterCollections();
     const existing = await jobs.findOne({ _id: id });
     if (!existing || !canAccessSubHub(req, String(existing.subHubId ?? ""))) {
       res.status(404).json({ error: "NotFound", message: "Porter job not found." });
       return;
     }
-    if (existing.status !== "queued") {
-      res.status(409).json({ error: "InvalidJobState", message: "Only queued Porter jobs can be cancelled." });
+    if (!["queued", "running"].includes(String(existing.status))) {
+      res.status(409).json({ error: "InvalidJobState", message: "Only queued or running Porter jobs can be stopped." });
       return;
     }
+
+    const stoppingRunningWorker = existing.status === "running";
+    if (stoppingRunningWorker) {
+      if (!req.scope?.isMaster) {
+        res.status(403).json({ error: "Forbidden", message: "Only a Master Admin can force-stop the Windows Porter worker." });
+        return;
+      }
+      const settings = await setupSettings.findOne({ _id: PORTER_SETUP_ID as any });
+      const launcherLastSeen = settings?.launcherLastSeen;
+      const launcherOnline = launcherLastSeen instanceof Date &&
+        Date.now() - launcherLastSeen.getTime() < 15_000;
+      if (!launcherOnline) {
+        res.status(409).json({
+          error: "LauncherOffline",
+          message: "The Windows launcher is offline, so the running worker cannot be force-terminated.",
+        });
+        return;
+      }
+      await requestPorterWorkerStop({ forceTerminate: true });
+    }
+
     const now = new Date();
-    await jobs.updateOne(
-      { _id: id, status: "queued" },
-      { $set: { status: "cancelled", finishedAt: now, updatedAt: now } },
+    const cancelled = await jobs.updateOne(
+      { _id: id, status: existing.status },
+      {
+        $set: {
+          status: "cancelled",
+          payload: null,
+          errorMessage: stoppingRunningWorker
+            ? "Stopped by a Master Admin while running. Return the phone to Home and verify no booking was submitted before retrying."
+            : "Removed from the Porter queue by an administrator.",
+          finishedAt: now,
+          updatedAt: now,
+        },
+      },
     );
+    if (cancelled.matchedCount === 0) {
+      const latest = await jobs.findOne({ _id: id });
+      res.status(409).json({
+        error: "InvalidJobState",
+        message: latest?.status === "running"
+          ? "The job started running while it was being removed. Refresh and press Stop again."
+          : "The Porter job changed state. Refresh the order and try again.",
+      });
+      return;
+    }
     const job = await jobs.findOne({ _id: id });
     if (job) await syncPorterJobToOrder(job);
-    res.json({ job: job ? publicJob(job) : null, order: job ? { porterDispatch: porterDispatchSummary(job) } : null });
+    res.json({
+      job: job ? publicJob(job) : null,
+      order: job ? { porterDispatch: porterDispatchSummary(job) } : null,
+      workerStopRequested: stoppingRunningWorker,
+    });
   } catch (error) {
     porterRequestLogger(req).error({ err: error }, "Failed to cancel Porter booking job");
     res.status(500).json({ error: "InternalError", message: "Failed to cancel the Porter booking job." });
@@ -1046,6 +1093,14 @@ workerRouter.post("/porter-launcher/heartbeat", async (req: any, res) => {
       );
     }
     const settings = await setupSettings.findOne({ _id: PORTER_SETUP_ID as any });
+    let forceTerminateWorker = settings?.forceTerminateWorker === true;
+    if (forceTerminateWorker && workerRunningReported && !workerRunning) {
+      await setupSettings.updateOne(
+        { _id: PORTER_SETUP_ID as any, forceTerminateWorker: true },
+        { $set: { forceTerminateWorker: false } },
+      );
+      forceTerminateWorker = false;
+    }
     if (settings?.desiredWorkerRunning !== true) {
       const stopCommand = await setupCommands.findOne({
         type: "disconnect_mobile",
@@ -1084,6 +1139,7 @@ workerRouter.post("/porter-launcher/heartbeat", async (req: any, res) => {
       toolsFolder: String(settings?.workerFolderPath ?? ""),
       toolsFolderCleared: settings?.workerFolderCleared === true,
       shouldRunWorker: settings?.desiredWorkerRunning === true,
+      forceTerminateWorker,
     });
   } catch (error) {
     porterRequestLogger(req).error({ err: error }, "Porter launcher heartbeat failed");

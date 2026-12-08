@@ -119,7 +119,7 @@ async function main() {
     logLauncher("Started worker.mjs in the background.");
   }
 
-  async function stopWorkerIfNeeded(shouldRunWorker) {
+  async function stopWorkerIfNeeded(shouldRunWorker, forceTerminate = false) {
     if (shouldRunWorker) {
       stopRequestedAt = 0;
       return;
@@ -130,7 +130,7 @@ async function main() {
       return;
     }
     if (!stopRequestedAt) stopRequestedAt = Date.now();
-    if (Date.now() - stopRequestedAt < WORKER_STOP_GRACE_MS) return;
+    if (!forceTerminate && Date.now() - stopRequestedAt < WORKER_STOP_GRACE_MS) return;
 
     const child = workerProcess;
     if (!child?.pid) throw new Error("Cannot stop the worker because its process ID is unavailable.");
@@ -146,7 +146,9 @@ async function main() {
     if (exitCode !== 0 && child.exitCode === null) {
       throw new Error("Windows could not terminate the worker process tree.");
     }
-    logLauncher("Force-stopped the worker process tree after the stop wait expired.");
+    logLauncher(forceTerminate
+      ? "Force-stopped the worker process tree immediately at Admin request."
+      : "Force-stopped the worker process tree after the stop wait expired.");
   }
 
   logLauncher("Running. Waiting for Admin connection requests.");
@@ -172,7 +174,7 @@ async function main() {
           }
         }
       } else {
-        await stopWorkerIfNeeded(false);
+        await stopWorkerIfNeeded(false, state.forceTerminateWorker === true);
       }
     } catch (error) {
       launcherMessage = `Could not check the worker request: ${error.message}`;

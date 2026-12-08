@@ -133,7 +133,9 @@ export async function syncPorterJobToOrder(job: any) {
   return summary;
 }
 
-async function requestPorterWorkerStop() {
+export async function requestPorterWorkerStop(
+  options: { forceTerminate?: boolean } = {},
+) {
   const { setupCommands, setupSettings } = await getPorterCollections();
   const now = new Date();
   await setupCommands.updateMany(
@@ -145,7 +147,7 @@ async function requestPorterWorkerStop() {
       $set: {
         status: "cancelled",
         cancelRequested: true,
-        message: "Porter worker stop requested while returning an order to Pending.",
+        message: "Porter worker force-stop requested by an administrator.",
         updatedAt: now,
         finishedAt: now,
       },
@@ -158,6 +160,7 @@ async function requestPorterWorkerStop() {
         desiredWorkerRunning: false,
         scrcpyActive: false,
         phoneConnected: false,
+        forceTerminateWorker: options.forceTerminate === true,
         updatedAt: now,
       },
     },
@@ -224,7 +227,7 @@ export async function resetPorterJobForPendingOrder(
 
   const now = new Date();
   if (workerStopRequested) {
-    await requestPorterWorkerStop();
+    await requestPorterWorkerStop({ forceTerminate: true });
   }
   const reset = await jobs.updateOne(
     { _id: existing._id, status: existing.status },

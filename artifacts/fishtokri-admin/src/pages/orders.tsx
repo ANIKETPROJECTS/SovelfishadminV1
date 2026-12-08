@@ -3628,26 +3628,43 @@ export default function Orders() {
   const cancelPorterJob = async (order: any) => {
     const jobId = String(order?.porterDispatch?.jobId ?? "");
     if (!jobId) return;
-    const orderId = String(order.orderId ?? order._id ?? "");
-    console.info("[Porter][Browser] Cancel requested", { orderId, jobId });
+    const jobStatus = String(order?.porterDispatch?.status ?? "");
+    const stoppingRunningWorker = jobStatus === "running";
+    if (!["queued", "running"].includes(jobStatus)) return;
+    if (stoppingRunningWorker && adminScope.role !== "master_admin") {
+      toast({ title: "Master Admin required", description: "Only a Master Admin can force-stop the Windows Porter worker.", variant: "destructive" });
+      return;
+    }
+    const confirmed = window.confirm(stoppingRunningWorker
+      ? "Force-stop this running Porter job now? This immediately terminates the Windows worker and its phone automation. The phone may be left on a partial screen. Return it to Porter Home and verify no booking was submitted before retrying. Other queued Porter jobs will wait until the worker is reconnected."
+      : "Remove this Porter job from the queue? It will not be sent to the phone.");
+    if (!confirmed) return;
+
+    console.info("[Porter][Browser] Stop requested", { jobId, jobStatus });
     setPorterActionJobId(jobId);
     try {
       const result = await apiFetch(`/api/porter-jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
       updateLocalPorterOrder(String(order._id), result);
-      console.info("[Porter][Browser] Cancel response", {
-        orderId,
+      const workerStopRequested = result?.workerStopRequested === true;
+      console.info("[Porter][Browser] Stop response", {
         jobId,
         status: String(result?.job?.status ?? result?.order?.porterDispatch?.status ?? "unknown"),
+        workerStopRequested,
       });
-      toast({ title: "Queued Porter job cancelled" });
+      toast({
+        title: workerStopRequested ? "Porter worker stop requested" : "Queued Porter job removed",
+        description: workerStopRequested
+          ? "The Windows launcher will force-terminate the worker process. Return the phone to Home before retrying."
+          : "The job was removed before it was sent to the phone.",
+      });
       await load(true);
     } catch (error: any) {
-      console.error("[Porter][Browser] Cancel request failed", {
-        orderId,
+      console.error("[Porter][Browser] Stop request failed", {
         jobId,
         errorName: String(error?.name ?? "Error"),
       });
-      toast({ title: "Could not cancel Porter job", description: error.message, variant: "destructive" });
+      toast({ title: "Could not stop Porter job", description: error.message, variant: "destructive" });
+      await load(true);
     } finally {
       setPorterActionJobId("");
     }
@@ -5087,6 +5104,26 @@ export default function Orders() {
                                 {porterActionJobId === String(o.porterDispatch.jobId) ? "Retrying…" : "Retry"}
                               </button>
                             )}
+                            {o.porterDispatch.jobId &&
+                              ["queued", "running"].includes(String(o.porterDispatch.status)) &&
+                              (o.porterDispatch.status === "queued"
+                                ? adminScope.role !== "delivery_person"
+                                : adminScope.role === "master_admin") && (
+                                <button
+                                  type="button"
+                                  title={o.porterDispatch.status === "running"
+                                    ? "Force-stop the Windows Porter worker"
+                                    : "Remove this job from the Porter queue"}
+                                  disabled={porterActionJobId === String(o.porterDispatch.jobId)}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    void cancelPorterJob(o);
+                                  }}
+                                  className="mt-1 rounded border border-red-200 bg-white px-2 py-1 text-[10px] font-bold text-red-700 disabled:opacity-50"
+                                >
+                                  {porterActionJobId === String(o.porterDispatch.jobId) ? "Stopping…" : "Stop"}
+                                </button>
+                              )}
                           </div>
                         )}
                       </td>
@@ -7667,7 +7704,7 @@ export default function Orders() {
                       {selectedOrder.porterDispatch.status === "queued" && (
                         <div className="mt-3 flex items-center justify-between gap-3">
                           <p className="text-sm font-medium text-blue-900">Waiting for your PC worker to pick it up.</p>
-                          {selectedOrder.porterDispatch.jobId && (
+                          {selectedOrder.porterDispatch.jobId && adminScope.role !== "delivery_person" && (
                             <Button
                               type="button"
                               variant="outline"
@@ -7675,14 +7712,32 @@ export default function Orders() {
                               disabled={porterActionJobId === String(selectedOrder.porterDispatch.jobId)}
                               className="shrink-0"
                             >
-                              Cancel job
+                              Stop
                             </Button>
                           )}
                         </div>
                       )}
                       {selectedOrder.porterDispatch.status === "running" && (
-                        <p className="mt-1 text-sm font-medium text-blue-900">
-                          The PC worker is filling the booking on the phone. You will still press Book yourself.
+                        <div className="mt-2 space-y-2">
+                          <p className="text-sm font-medium text-blue-900">
+                            The PC worker is filling the booking on the phone. It will not press Book.
+                          </p>
+                          {adminScope.role === "master_admin" && selectedOrder.porterDispatch.jobId && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              onClick={() => void cancelPorterJob(selectedOrder)}
+                              disabled={porterActionJobId === String(selectedOrder.porterDispatch.jobId)}
+                              className="w-full border-red-300 text-red-800 hover:bg-red-50"
+                            >
+                              {porterActionJobId === String(selectedOrder.porterDispatch.jobId) ? "Stopping…" : "Stop worker"}
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                      {selectedOrder.porterDispatch.status === "cancelled" && (
+                        <p className="mt-2 text-sm font-medium text-amber-800">
+                          {selectedOrder.porterDispatch.errorMessage || "Porter job stopped. Return the phone to Home before retrying."}
                         </p>
                       )}
                       {selectedOrder.porterDispatch.status === "booked" && selectedOrder.porterDispatch.trackingReference && (
