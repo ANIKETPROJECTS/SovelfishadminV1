@@ -7,9 +7,8 @@ import { fileURLToPath } from "node:url";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ENV_FILE = path.join(SCRIPT_DIR, ".env");
-const POLL_MS = 500;
+const POLL_MS = 1_000;
 const SCRIPT_TIMEOUT_MS = 180_000;
-const CANCEL_POLL_MS = 250;
 const SAFE_TEXT = /^[A-Za-z0-9 ,./-]+$/;
 const PORTER_WORKER_PROTOCOL_VERSION = "porter-multistop-v1";
 const PORTER_WORKER_INSTANCE_ID = randomUUID();
@@ -171,7 +170,7 @@ function runCommand(executable, args, options = {}) {
         } finally {
           cancellationPollInFlight = false;
         }
-      }, options.cancelPollIntervalMs ?? CANCEL_POLL_MS);
+      }, options.cancelPollIntervalMs ?? 1_000);
     }
     child.on("error", (error) => {
       options.onStderrLine?.(error.message);
@@ -413,12 +412,12 @@ async function main() {
       child.once("spawn", resolve);
       child.once("error", () => reject(new Error("Could not start scrcpy in the background.")));
     });
-    for (let attempt = 0; attempt < 20; attempt++) {
+    for (let attempt = 0; attempt < 5; attempt++) {
       if (await isConnectionCancellationRequested(commandId)) {
         await stopScrcpyInBackground();
         throw makeConnectionCancelledError();
       }
-      await delay(250);
+      await delay(1_000);
       if (!scrcpyIsActive || child.exitCode !== null) {
         throw new Error("scrcpy exited during startup. Check Wireless debugging on the phone.");
       }

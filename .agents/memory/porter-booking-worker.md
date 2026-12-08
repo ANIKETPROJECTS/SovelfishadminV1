@@ -39,9 +39,9 @@ Every Pending order must remain selectable for a Porter merge regardless of its 
 
 **How to apply:** Preserve the human review stop and never automate the final booking tap. Normal status changes must continue blocking running or booked Porter jobs; only an explicit, confirmed Master Admin force-to-Pending action may cancel a running job, request worker shutdown, and reset its merged order group. A Stop action removes queued jobs; for running jobs, a Master Admin cancels the job and kills only its PowerShell automation process, leaving the worker and scrcpy connection active. Both Stop paths return every order in the job to Pending and clear its dispatch so the group can be merged again. After a running Stop, automatically resume queued work only after the worker acknowledges that the PowerShell process exited. The phone may still show a partial screen, so warn about this before Stop; keep manual Resume available if the worker acknowledgement fails. Keep booked jobs blocked and verify no booking was submitted before retrying.
 
-**Why:** Porter can prefill saved address, recipient-name, or mobile values after a location is selected; each field must contain the current order's value rather than an appended old value. The user prefers direct typing over clipboard paste.
+**Why:** Porter can prefill saved address, recipient-name, or mobile values after a location is selected; each field must contain the current order's value rather than an appended old value. On this scrcpy setup, `.NET SendKeys("^v")` produced a literal `v`, while physical Ctrl+V worked.
 
-**How to apply:** Identify each editable field before tapping, then re-find the focused field or its stable resource ID after the keyboard changes the layout. If it contains text, select all before typing the current order's value; type directly when empty. Verify the exact value and never log field contents.
+**How to apply:** Identify each editable field before tapping, then re-find the focused field or its stable resource ID after the keyboard changes the layout. If it contains text, use native Ctrl+A events and paste the current order's value with native Ctrl+V events; paste directly when empty. Avoid SendKeys for scrcpy shortcuts. Verify the exact value, clear the Windows clipboard afterward, and never log field contents.
 
 **Why:** During active Porter troubleshooting, continuous non-Porter output and raw order snapshots obscure failure details and expose customer data.
 
@@ -49,4 +49,4 @@ Every Pending order must remain selectable for a Porter merge regardless of its 
 
 **Why:** The user wants the phone workflow faster, but selecting a wrong location or proceeding on a partially loaded screen risks a wrong booking.
 
-**How to apply:** Do not add fixed sleeps to the phone flow. Poll for actual keyboard, location, and screen states, returning immediately when each is ready; keep bounded failure timeouts, complete-value checks, location-result verification, and the human review stop.
+**How to apply:** Reduce fixed waits and redundant screen reads first. Keep complete-value checks, location-result verification, screen-transition checks, and the human review stop; do not shorten network-dependent timeouts merely to make the script appear faster.

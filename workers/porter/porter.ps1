@@ -13,6 +13,7 @@ param(
 )
 
 # ===================== SETTINGS =====================
+$WaitSuggest = 1.5        # seconds for the suggestion list to load
 $Timeout = 12             # max seconds to wait for each screen
 # Fixed positions on a 1080x2400 screen (used where the screen cannot be read)
 $DropX = 528;    $DropY = 545
@@ -49,8 +50,11 @@ public static class PorterScrcpyWindow {
     const uint KEYEVENTF_KEYUP = 0x0002;
     keybd_event(VK_CONTROL, 0, 0, UIntPtr.Zero);
     try {
+      System.Threading.Thread.Sleep(50);
       keybd_event(key, 0, 0, UIntPtr.Zero);
+      System.Threading.Thread.Sleep(50);
       keybd_event(key, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+      System.Threading.Thread.Sleep(50);
     } finally {
       keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
     }
@@ -237,6 +241,7 @@ function Read-Screen {
         Write-Diag ("Could not parse the UI hierarchy (attempt {0}/3, error {1})." -f ($t + 1), $_.Exception.GetType().Name)
       }
     }
+    Start-Sleep -Milliseconds 150
   }
   Write-Diag "UI hierarchy was empty or unreadable after 3 attempts."
   return ,@()
@@ -314,6 +319,7 @@ function Wait-For-Keyboard([double]$timeout) {
       Write-Diag ("Keyboard became visible after {0:N2}s." -f $sw.Elapsed.TotalSeconds)
       return $true
     }
+    Start-Sleep -Milliseconds 100
   } while ($sw.Elapsed.TotalSeconds -lt $timeout)
   Write-Diag ("Keyboard did not become visible within {0}s." -f $timeout)
   return $false
@@ -330,22 +336,33 @@ function Screen-HasExactText($scr, [string]$expected) {
   return $false
 }
 
+function Clear-PorterHostClipboard {
+  try {
+    Set-Clipboard -Value "" -ErrorAction Stop
+  } catch {
+    Write-Diag "Could not clear the Windows clipboard after Porter text entry."
+  }
+}
+
 function Focus-PorterPhoneWindow {
   $process = Get-Process -Name "scrcpy" -ErrorAction SilentlyContinue |
     Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } |
     Select-Object -First 1
-  if (-not $process) { Fail "The visible scrcpy phone window could not be found; no text was typed." }
+  if (-not $process) { Fail "The visible scrcpy phone window could not be found; no text was pasted." }
   $process.Refresh()
   $windowHandle = [IntPtr]$process.MainWindowHandle
   [PorterScrcpyWindow]::ShowWindowAsync($windowHandle, 9) | Out-Null
   [PorterScrcpyWindow]::SetForegroundWindow($windowHandle) | Out-Null
+  Start-Sleep -Milliseconds 75
   if ([PorterScrcpyWindow]::GetForegroundWindow() -ne $windowHandle) {
-    Fail "Could not focus the scrcpy phone window; no text was typed."
+    Fail "Could not focus the scrcpy phone window; no text was pasted."
   }
 }
 
-function Select-All-ScrcpyText {
-  [PorterScrcpyWindow]::SendCtrlShortcut([byte]0x41)
+function Send-ScrcpyCtrlShortcut([ValidateSet("A", "V")][string]$key) {
+  $virtualKey = if ($key -eq "A") { 0x41 } else { 0x56 }
+  [PorterScrcpyWindow]::SendCtrlShortcut([byte]$virtualKey)
+  Start-Sleep -Milliseconds 50
 }
 
 function Wait-For-FocusedFieldText(
@@ -359,15 +376,16 @@ function Wait-For-FocusedFieldText(
     $scr = Read-Screen
     $field = Find-FocusedEditableField $scr $resourceId $className
     if ($field -and [string]$field.Text -ceq $expected) {
-      Write-Diag ("Typed text verified in the focused field after {0:N2}s; contents are not logged." -f $sw.Elapsed.TotalSeconds)
+      Write-Diag ("Pasted text verified in the focused field after {0:N2}s; contents are not logged." -f $sw.Elapsed.TotalSeconds)
       return $true
     }
+    Start-Sleep -Milliseconds 75
   } while ($sw.Elapsed.TotalSeconds -lt $timeout)
-  Write-Diag ("Typed text could not be verified in the focused field after {0}s; contents are not logged." -f $timeout)
+  Write-Diag ("Pasted text could not be verified in the focused field after {0}s; contents are not logged." -f $timeout)
   return $false
 }
 
-function Type-FocusedFieldText(
+function Paste-FocusedFieldText(
   [string]$fieldLabel,
   [string]$text,
   [string]$resourceId = "",
@@ -376,30 +394,34 @@ function Type-FocusedFieldText(
   $scr = Read-Screen
   $field = Find-FocusedEditableField $scr $resourceId $className
   if (-not $field) {
-    Fail ("Could not identify the focused text field for '{0}'; no text was typed." -f $fieldLabel)
+    Fail ("Could not identify the focused text field for '{0}'; no text was pasted." -f $fieldLabel)
   }
   $resourceId = [string]$field.ResourceId
   $className = [string]$field.ClassName
   $existingText = [string]$field.Text
   if (-not [string]::IsNullOrEmpty($existingText)) {
-    Write-Diag ("Selecting existing text in field '{0}' ({1} characters) before typing; contents are not logged." -f $fieldLabel, $existingText.Length)
+    Write-Diag ("Selecting existing text in field '{0}' ({1} characters) before pasting; contents are not logged." -f $fieldLabel, $existingText.Length)
   } else {
-    Write-Diag ("Field '{0}' is empty; typing the order value. Text is not logged." -f $fieldLabel)
+    Write-Diag ("Field '{0}' is empty; pasting the order value. Text is not logged." -f $fieldLabel)
   }
 
-  $typedVerified = $false
+  $pasteVerified = $false
   try {
+    Set-Clipboard -Value $text -ErrorAction Stop
+    Start-Sleep -Milliseconds 75
     Focus-PorterPhoneWindow
     if (-not [string]::IsNullOrEmpty($existingText)) {
-      Select-All-ScrcpyText
+      Send-ScrcpyCtrlShortcut "A"
     }
-    [System.Windows.Forms.SendKeys]::SendWait($text)
-    $typedVerified = Wait-For-FocusedFieldText $text $resourceId $className 2
+    Send-ScrcpyCtrlShortcut "V"
+    $pasteVerified = Wait-For-FocusedFieldText $text $resourceId $className 4
   } catch {
-    Fail ("Could not type into '{0}'." -f $fieldLabel)
+    Clear-PorterHostClipboard
+    Fail ("Could not paste into '{0}' using the Windows clipboard." -f $fieldLabel)
   }
-  if (-not $typedVerified) {
-    Fail ("Typed text could not be verified in '{0}'." -f $fieldLabel)
+  Clear-PorterHostClipboard
+  if (-not $pasteVerified) {
+    Fail ("Pasted text could not be verified in '{0}'." -f $fieldLabel)
   }
 }
 
@@ -515,6 +537,7 @@ function Wait-For-FirstDropSuggestion([double]$timeout, [string]$targetLat, [str
         $sawVisibleUnclickableResult = $true
       }
     }
+    Start-Sleep -Milliseconds 100
   } while ($sw.Elapsed.TotalSeconds -lt $timeout)
   if ($sawVisibleUnclickableResult) {
     Write-Diag "A suggestion-like component was visible, but the UI hierarchy exposed no clickable row; no tap was sent."
@@ -536,6 +559,7 @@ function Wait-For-DropDetails([double]$timeout, [string]$targetLat, [string]$tar
       }
       if (Screen-HasExactText $scr "$targetLat,$targetLng") { $searchVisible = $true }
     }
+    Start-Sleep -Milliseconds 75
   } while ($sw.Elapsed.TotalSeconds -lt $timeout)
   if ($searchVisible) { return "search" }
   return "unknown"
@@ -561,6 +585,7 @@ function Wait-For-GoodsOrReview([double]$timeout) {
         return [pscustomobject]@{ State = "goods-list"; Node = $goodsItem; Screen = $scr }
       }
     }
+    Start-Sleep -Milliseconds 50
   } while ($sw.Elapsed.TotalSeconds -lt $timeout)
   return $null
 }
@@ -573,6 +598,7 @@ function Hide-Kb {
   do {
     $c = (& $adb shell "dumpsys input_method | grep -c mInputShown=true") -join ""
     if ($c -notmatch '[1-9]') { return }
+    Start-Sleep -Milliseconds 50
   } while ($sw.Elapsed.TotalSeconds -lt 1.5)
 }
 
@@ -624,8 +650,8 @@ function Type-Field($x, $y, [string]$fieldLabel, [string]$txt) {
   $fieldClassName = [string]$field.ClassName
   Tap-XY $x $y
   if (-not (Wait-For-Keyboard 3)) { Fail ("The keyboard did not open for '{0}'; no text was entered." -f $fieldLabel) }
-  # Type-FocusedFieldText re-reads and validates the actual focused field.
-  Type-FocusedFieldText $fieldLabel $txt $fieldResourceId $fieldClassName
+  # Paste-FocusedFieldText re-reads and validates the actual focused field.
+  Paste-FocusedFieldText $fieldLabel $txt $fieldResourceId $fieldClassName
   Hide-Kb
 }
 
@@ -684,6 +710,7 @@ function Wait-For-AddStopsScreen([double]$timeout) {
     )) {
       return $scr
     }
+    Start-Sleep -Milliseconds 100
   } while ($sw.Elapsed.TotalSeconds -lt $timeout)
   return @()
 }
@@ -700,6 +727,7 @@ function Wait-VisibleAddStopsNode([string]$label, [string]$mode, [double]$timeou
       if ($sw.Elapsed.TotalSeconds -lt ($timeout - 0.4)) {
         $scrollX = [int]($W * 0.88)
         & $adb shell input swipe $scrollX ([int]($H * 0.42)) $scrollX ([int]($H * 0.22)) 250 | Out-Null
+        Start-Sleep -Milliseconds 150
       }
     }
   } while ($sw.Elapsed.TotalSeconds -lt $timeout)
@@ -717,8 +745,8 @@ function Fill-MergedStop([int]$index, $stop) {
   if (-not (Wait-For-Keyboard 4)) { Fail ("The keyboard did not open for stop {0}." -f $index) }
 
   $dropText = "$targetLat,$targetLng"
-  Write-Diag ("Typing the coordinates for stop {0}; the field value is not logged." -f $index)
-  Type-FocusedFieldText $fieldLabel $dropText
+  Write-Diag ("Pasting the coordinates for stop {0}; the field value is not logged." -f $index)
+  Paste-FocusedFieldText $fieldLabel $dropText
 
   $suggestion = Wait-For-FirstDropSuggestion 10 $targetLat $targetLng
   if (-not $suggestion) { Fail ("No selectable address suggestion appeared for stop {0}." -f $index) }
@@ -827,8 +855,8 @@ if ($drop) { Tap-Node $drop } else { Tap-XY $DropX $DropY }
 if (-not (Wait-For-Keyboard 4)) { Fail "The drop search field did not open its keyboard; no booking details were entered" }
 
 $dropText = "$Lat,$Lng"
-Write-Diag "Typing the drop coordinates; the value is not logged."
-Type-FocusedFieldText "Where is your Drop" $dropText
+Write-Diag "Pasting the drop coordinates; the value is not logged."
+Paste-FocusedFieldText "Where is your Drop" $dropText
 
 $suggestion = Wait-For-FirstDropSuggestion 10 $Lat $Lng
 if (-not $suggestion) {

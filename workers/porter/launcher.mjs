@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ENV_FILE = path.join(SCRIPT_DIR, ".env");
-const POLL_MS = 1_000;
+const POLL_MS = 3_000;
 const WORKER_STOP_GRACE_MS = 20_000;
 
 function loadEnvFile(filePath) {
