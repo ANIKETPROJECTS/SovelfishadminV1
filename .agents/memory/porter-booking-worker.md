@@ -27,6 +27,10 @@ Every Pending order must remain selectable for a Porter merge regardless of its 
 
 **How to apply:** Publish the multi-stop API before the Windows worker uses the published URL. Do not direct this worker to a private Preview URL unless Replit external-access authorization is configured and supported by the worker.
 
+**Why:** On the connected phone, the unlabeled plus button shares its row with the drop field; a stale absolute Y coordinate focused the field and opened the keyboard instead of opening Add Stops.
+
+**How to apply:** Anchor the plus-button tap's vertical coordinate to the detected drop-field row, then verify Porter opened Add Stops before entering any stop details.
+
 **Why:** The user asked for order details to be prefilled in the Porter app without using Porter's API, while keeping human confirmation before the booking is submitted, manually returning the phone to Home between orders, and restarting an unbooked run by moving the order to Pending and accepting it again. Retrying after an unverified confirmation can repeat a partially completed phone flow, and the `-File` argument conversion was confirmed by the user's Windows error.
 
 **How to apply:** When changing the local worker, phone automation, order-status transitions, or delivery-provider selection, preserve the human review stop even when goods selection is skipped, reset only an unbooked terminal dispatch when status returns to Pending, never automate a final or unverified bottom-button tap, require an explicit phone check before retrying an ambiguous post-confirmation failure, and don't pass a Boolean value through `-File`.

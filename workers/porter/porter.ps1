@@ -18,7 +18,7 @@ $Timeout = 12             # max seconds to wait for each screen
 $CoordinateCharacterDelayMs = 100 # spacing between coordinate characters only
 # Fixed positions on a 1080x2400 screen (used where the screen cannot be read)
 $DropX = 528;    $DropY = 545
-$AddStopPlusX = 950; $AddStopPlusY = 660
+$AddStopPlusX = 950
 $FirstX = 540;   $FirstY = 790
 $HouseX = 540;   $HouseY = 1264
 $NameX = 400;    $NameY = 1458
@@ -545,8 +545,8 @@ function Run-MergedStops {
   if ($addButton) {
     Tap-Node $addButton
   } else {
-    Write-Diag "The initial plus button has no accessibility label; using its verified route-screen position."
-    Tap-XY $AddStopPlusX $AddStopPlusY
+    Write-Diag "The initial plus button has no accessibility label; using the detected drop-field row for its vertical position."
+    Tap-XY $AddStopPlusX $dropField.CY
   }
 
   $stopScreen = Wait-For-AddStopsScreen 8
