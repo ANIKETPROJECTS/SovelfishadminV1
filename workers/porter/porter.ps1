@@ -520,19 +520,23 @@ function Find-EditableFieldAt($scr, [int]$screenX, [int]$screenY) {
 }
 
 function Find-FocusedEditableField($scr, [string]$resourceId, [string]$className) {
-  $matches = @($scr | Where-Object { $_.Editable -and $_.Focused })
+  $focusedMatches = @($scr | Where-Object { $_.Editable -and $_.Focused })
+  $candidateFields = @()
   if (-not [string]::IsNullOrWhiteSpace($resourceId)) {
-    $sameResource = @($matches | Where-Object { $_.ResourceId -eq $resourceId })
-    if ($sameResource.Count -gt 0) { $matches = $sameResource }
+    $candidateFields = @($focusedMatches | Where-Object { $_.ResourceId -eq $resourceId })
   }
-  if ($matches.Count -eq 0 -and -not [string]::IsNullOrWhiteSpace($resourceId)) {
-    $matches = @($scr | Where-Object {
+  if ($candidateFields.Count -eq 0 -and -not [string]::IsNullOrWhiteSpace($className)) {
+    $candidateFields = @($focusedMatches | Where-Object { $_.ClassName -eq $className })
+  }
+  if ($candidateFields.Count -eq 0 -and $focusedMatches.Count -eq 1) { $candidateFields = $focusedMatches }
+  if ($candidateFields.Count -eq 0 -and -not [string]::IsNullOrWhiteSpace($resourceId)) {
+    $candidateFields = @($scr | Where-Object {
       $_.Editable -and $_.ResourceId -eq $resourceId -and
       ([string]::IsNullOrWhiteSpace($className) -or $_.ClassName -eq $className)
     })
   }
-  if ($matches.Count -eq 0) { return $null }
-  return ($matches | Sort-Object { [int64]($_.X2 - $_.X1) * [int64]($_.Y2 - $_.Y1) } | Select-Object -First 1)
+  if ($candidateFields.Count -eq 0) { return $null }
+  return ($candidateFields | Sort-Object { [int64]($_.X2 - $_.X1) * [int64]($_.Y2 - $_.Y1) } | Select-Object -First 1)
 }
 
 function Type-Field($x, $y, [string]$fieldLabel, [string]$txt) {

@@ -41,7 +41,7 @@ Every Pending order must remain selectable for a Porter merge regardless of its 
 
 **Why:** Porter can prefill saved address, recipient-name, or mobile values after a location is selected; each field must contain the current order's value rather than an appended old value.
 
-**How to apply:** Identify and focus each editable field, clear any existing text, verify it is empty, and then enter the current order's value. Never log field contents.
+**How to apply:** Identify each editable field before tapping, then re-find the focused field or its stable resource ID after the keyboard changes the layout. Clear existing text, verify it is empty, and enter the current order's value. Never log field contents.
 
 **Why:** During active Porter troubleshooting, continuous non-Porter output and raw order snapshots obscure failure details and expose customer data.
 
