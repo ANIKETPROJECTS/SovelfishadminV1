@@ -193,6 +193,7 @@ function Read-Screen {
                 $className -match '(?i)EditText|AutoCompleteTextView|TextInput' -or
                 $n.GetAttribute("editable") -eq "true"
               )
+              Focused = $n.GetAttribute("focused") -eq "true"
               Clickable = $n.GetAttribute("clickable") -eq "true"
               ClassName = $className
               ResourceId = $n.GetAttribute("resource-id")
@@ -518,6 +519,22 @@ function Find-EditableFieldAt($scr, [int]$screenX, [int]$screenY) {
   return $best
 }
 
+function Find-FocusedEditableField($scr, [string]$resourceId, [string]$className) {
+  $matches = @($scr | Where-Object { $_.Editable -and $_.Focused })
+  if (-not [string]::IsNullOrWhiteSpace($resourceId)) {
+    $sameResource = @($matches | Where-Object { $_.ResourceId -eq $resourceId })
+    if ($sameResource.Count -gt 0) { $matches = $sameResource }
+  }
+  if ($matches.Count -eq 0 -and -not [string]::IsNullOrWhiteSpace($resourceId)) {
+    $matches = @($scr | Where-Object {
+      $_.Editable -and $_.ResourceId -eq $resourceId -and
+      ([string]::IsNullOrWhiteSpace($className) -or $_.ClassName -eq $className)
+    })
+  }
+  if ($matches.Count -eq 0) { return $null }
+  return ($matches | Sort-Object { [int64]($_.X2 - $_.X1) * [int64]($_.Y2 - $_.Y1) } | Select-Object -First 1)
+}
+
 function Type-Field($x, $y, [string]$fieldLabel, [string]$txt) {
   $screenX = [int]($x * $sx)
   $screenY = [int]($y * $sy)
@@ -526,11 +543,13 @@ function Type-Field($x, $y, [string]$fieldLabel, [string]$txt) {
   if (-not $field) {
     Fail ("Could not identify the editable component for '{0}'; no text was entered." -f $fieldLabel)
   }
+  $fieldResourceId = [string]$field.ResourceId
+  $fieldClassName = [string]$field.ClassName
   Tap-XY $x $y
   if (-not (Wait-For-Keyboard 3)) { Fail ("The keyboard did not open for '{0}'; no text was entered." -f $fieldLabel) }
 
   $scr = Read-Screen
-  $field = Find-EditableFieldAt $scr $screenX $screenY
+  $field = Find-FocusedEditableField $scr $fieldResourceId $fieldClassName
   if (-not $field) {
     Hide-Kb
     Fail ("Could not re-identify the focused field for '{0}'; no text was entered." -f $fieldLabel)
@@ -550,7 +569,7 @@ function Type-Field($x, $y, [string]$fieldLabel, [string]$txt) {
       }
       Start-Sleep -Milliseconds 150
       $scr = Read-Screen
-      $field = Find-EditableFieldAt $scr $screenX $screenY
+      $field = Find-FocusedEditableField $scr $fieldResourceId $fieldClassName
       if (-not $field) {
         Hide-Kb
         Fail ("Could not verify that '{0}' was cleared; no replacement text was entered." -f $fieldLabel)
