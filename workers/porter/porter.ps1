@@ -50,11 +50,11 @@ public static class PorterScrcpyWindow {
     const uint KEYEVENTF_KEYUP = 0x0002;
     keybd_event(VK_CONTROL, 0, 0, UIntPtr.Zero);
     try {
-      System.Threading.Thread.Sleep(100);
+      System.Threading.Thread.Sleep(50);
       keybd_event(key, 0, 0, UIntPtr.Zero);
-      System.Threading.Thread.Sleep(100);
+      System.Threading.Thread.Sleep(50);
       keybd_event(key, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
-      System.Threading.Thread.Sleep(100);
+      System.Threading.Thread.Sleep(50);
     } finally {
       keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
     }
@@ -241,7 +241,7 @@ function Read-Screen {
         Write-Diag ("Could not parse the UI hierarchy (attempt {0}/3, error {1})." -f ($t + 1), $_.Exception.GetType().Name)
       }
     }
-    Start-Sleep -Milliseconds 300
+    Start-Sleep -Milliseconds 150
   }
   Write-Diag "UI hierarchy was empty or unreadable after 3 attempts."
   return ,@()
@@ -319,7 +319,7 @@ function Wait-For-Keyboard([double]$timeout) {
       Write-Diag ("Keyboard became visible after {0:N2}s." -f $sw.Elapsed.TotalSeconds)
       return $true
     }
-    Start-Sleep -Milliseconds 200
+    Start-Sleep -Milliseconds 100
   } while ($sw.Elapsed.TotalSeconds -lt $timeout)
   Write-Diag ("Keyboard did not become visible within {0}s." -f $timeout)
   return $false
@@ -353,7 +353,7 @@ function Focus-PorterPhoneWindow {
   $windowHandle = [IntPtr]$process.MainWindowHandle
   [PorterScrcpyWindow]::ShowWindowAsync($windowHandle, 9) | Out-Null
   [PorterScrcpyWindow]::SetForegroundWindow($windowHandle) | Out-Null
-  Start-Sleep -Milliseconds 150
+  Start-Sleep -Milliseconds 75
   if ([PorterScrcpyWindow]::GetForegroundWindow() -ne $windowHandle) {
     Fail "Could not focus the scrcpy phone window; no text was pasted."
   }
@@ -362,7 +362,7 @@ function Focus-PorterPhoneWindow {
 function Send-ScrcpyCtrlShortcut([ValidateSet("A", "V")][string]$key) {
   $virtualKey = if ($key -eq "A") { 0x41 } else { 0x56 }
   [PorterScrcpyWindow]::SendCtrlShortcut([byte]$virtualKey)
-  Start-Sleep -Milliseconds 150
+  Start-Sleep -Milliseconds 50
 }
 
 function Wait-For-FocusedFieldText(
@@ -379,7 +379,7 @@ function Wait-For-FocusedFieldText(
       Write-Diag ("Pasted text verified in the focused field after {0:N2}s; contents are not logged." -f $sw.Elapsed.TotalSeconds)
       return $true
     }
-    Start-Sleep -Milliseconds 150
+    Start-Sleep -Milliseconds 75
   } while ($sw.Elapsed.TotalSeconds -lt $timeout)
   Write-Diag ("Pasted text could not be verified in the focused field after {0}s; contents are not logged." -f $timeout)
   return $false
@@ -408,7 +408,7 @@ function Paste-FocusedFieldText(
   $pasteVerified = $false
   try {
     Set-Clipboard -Value $text -ErrorAction Stop
-    Start-Sleep -Milliseconds 150
+    Start-Sleep -Milliseconds 75
     Focus-PorterPhoneWindow
     if (-not [string]::IsNullOrEmpty($existingText)) {
       Send-ScrcpyCtrlShortcut "A"
@@ -537,7 +537,7 @@ function Wait-For-FirstDropSuggestion([double]$timeout, [string]$targetLat, [str
         $sawVisibleUnclickableResult = $true
       }
     }
-    Start-Sleep -Milliseconds 250
+    Start-Sleep -Milliseconds 100
   } while ($sw.Elapsed.TotalSeconds -lt $timeout)
   if ($sawVisibleUnclickableResult) {
     Write-Diag "A suggestion-like component was visible, but the UI hierarchy exposed no clickable row; no tap was sent."
@@ -559,7 +559,7 @@ function Wait-For-DropDetails([double]$timeout, [string]$targetLat, [string]$tar
       }
       if (Screen-HasExactText $scr "$targetLat,$targetLng") { $searchVisible = $true }
     }
-    Start-Sleep -Milliseconds 150
+    Start-Sleep -Milliseconds 75
   } while ($sw.Elapsed.TotalSeconds -lt $timeout)
   if ($searchVisible) { return "search" }
   return "unknown"
@@ -585,7 +585,7 @@ function Wait-For-GoodsOrReview([double]$timeout) {
         return [pscustomobject]@{ State = "goods-list"; Node = $goodsItem; Screen = $scr }
       }
     }
-    Start-Sleep -Milliseconds 100
+    Start-Sleep -Milliseconds 50
   } while ($sw.Elapsed.TotalSeconds -lt $timeout)
   return $null
 }
@@ -598,7 +598,7 @@ function Hide-Kb {
   do {
     $c = (& $adb shell "dumpsys input_method | grep -c mInputShown=true") -join ""
     if ($c -notmatch '[1-9]') { return }
-    Start-Sleep -Milliseconds 75
+    Start-Sleep -Milliseconds 50
   } while ($sw.Elapsed.TotalSeconds -lt 1.5)
 }
 
@@ -650,14 +650,7 @@ function Type-Field($x, $y, [string]$fieldLabel, [string]$txt) {
   $fieldClassName = [string]$field.ClassName
   Tap-XY $x $y
   if (-not (Wait-For-Keyboard 3)) { Fail ("The keyboard did not open for '{0}'; no text was entered." -f $fieldLabel) }
-
-  $scr = Read-Screen
-  $field = Find-FocusedEditableField $scr $fieldResourceId $fieldClassName
-  if (-not $field) {
-    Hide-Kb
-    Fail ("Could not re-identify the focused field for '{0}'; no text was entered." -f $fieldLabel)
-  }
-
+  # Paste-FocusedFieldText re-reads and validates the actual focused field.
   Paste-FocusedFieldText $fieldLabel $txt $fieldResourceId $fieldClassName
   Hide-Kb
 }
@@ -717,7 +710,7 @@ function Wait-For-AddStopsScreen([double]$timeout) {
     )) {
       return $scr
     }
-    Start-Sleep -Milliseconds 200
+    Start-Sleep -Milliseconds 100
   } while ($sw.Elapsed.TotalSeconds -lt $timeout)
   return @()
 }
@@ -734,7 +727,7 @@ function Wait-VisibleAddStopsNode([string]$label, [string]$mode, [double]$timeou
       if ($sw.Elapsed.TotalSeconds -lt ($timeout - 0.4)) {
         $scrollX = [int]($W * 0.88)
         & $adb shell input swipe $scrollX ([int]($H * 0.42)) $scrollX ([int]($H * 0.22)) 250 | Out-Null
-        Start-Sleep -Milliseconds 250
+        Start-Sleep -Milliseconds 150
       }
     }
   } while ($sw.Elapsed.TotalSeconds -lt $timeout)
@@ -783,13 +776,17 @@ function Fill-MergedStop([int]$index, $stop) {
     Fail ("Porter did not return to Add Stops after saving stop {0}." -f $index)
   }
   Write-Diag ("Stop {0} details were saved and the Add Stops screen returned." -f $index)
+  return ,$returnScreen
 }
 
 function Run-MergedStops {
   Write-Host ("[2] Adding {0} Porter delivery stops..." -f $script:MultiStops.Count)
-  $dropField = Wait-Find "Where is your Drop" "contains" 5
+  $initialScreen = Read-Screen
+  $dropField = Find-Node $initialScreen "Where is your Drop" "contains"
+  if (-not $dropField) { $dropField = Wait-Find "Where is your Drop" "contains" 5 }
   if (-not $dropField) { Fail "Could not find the initial drop field before adding multiple stops." }
-  $addButton = Wait-Find "Add Stop" "contains" 1
+  $addButton = Find-Node $initialScreen "Add Stop" "contains"
+  if (-not $addButton) { $addButton = Wait-Find "Add Stop" "contains" 1 }
   if (-not $addButton) {
     $initialScreen = Read-Screen
     $addButton = Find-Node $initialScreen "+" "exact"
@@ -817,8 +814,7 @@ function Run-MergedStops {
         Fail ("Porter did not add the requested stop {0}." -f $index)
       }
     }
-    Fill-MergedStop $index $script:MultiStops[$index - 1]
-    $stopScreen = Read-Screen
+    $stopScreen = Fill-MergedStop $index $script:MultiStops[$index - 1]
     if ($stopScreen.Count -eq 0) { Fail "Could not verify the Porter stops after saving a recipient." }
   }
 

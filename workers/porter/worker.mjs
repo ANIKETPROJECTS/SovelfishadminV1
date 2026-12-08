@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ENV_FILE = path.join(SCRIPT_DIR, ".env");
-const POLL_MS = 3_000;
+const POLL_MS = 1_000;
 const SCRIPT_TIMEOUT_MS = 180_000;
 const SAFE_TEXT = /^[A-Za-z0-9 ,./-]+$/;
 const PORTER_WORKER_PROTOCOL_VERSION = "porter-multistop-v1";

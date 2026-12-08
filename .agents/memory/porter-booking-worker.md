@@ -46,3 +46,7 @@ Every Pending order must remain selectable for a Porter merge regardless of its 
 **Why:** During active Porter troubleshooting, continuous non-Porter output and raw order snapshots obscure failure details and expose customer data.
 
 **How to apply:** Keep the general API logger silent while this troubleshooting scope is active. Emit only dedicated Porter lifecycle diagnostics keyed by trace/job ID, using order references and coordinate-presence flags rather than addresses, phone numbers, or coordinate values.
+
+**Why:** The user wants the phone workflow faster, but selecting a wrong location or proceeding on a partially loaded screen risks a wrong booking.
+
+**How to apply:** Reduce fixed waits and redundant screen reads first. Keep complete-value checks, location-result verification, screen-transition checks, and the human review stop; do not shorten network-dependent timeouts merely to make the script appear faster.
