@@ -749,8 +749,11 @@ adminRouter.post("/:id/retry", async (req: ScopedRequest, res) => {
       return;
     }
     const orderIds = Array.isArray(existing.orderObjectIds) && existing.orderObjectIds.length > 1
-      ? existing.orderObjectIds.map((value: unknown) => jobIdFromParam(value)).filter(Boolean)
-      : [jobIdFromParam(existing.orderObjectId)].filter(Boolean);
+      ? existing.orderObjectIds
+          .map((value: unknown) => jobIdFromParam(value))
+          .filter((value: mongoose.Types.ObjectId | null): value is mongoose.Types.ObjectId => value !== null)
+      : [jobIdFromParam(existing.orderObjectId)]
+          .filter((value: mongoose.Types.ObjectId | null): value is mongoose.Types.ObjectId => value !== null);
     const foundOrdersForRetry = await orders.find({
       _id: { $in: orderIds },
       isDeleted: { $ne: true },

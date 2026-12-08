@@ -123,8 +123,9 @@ export async function syncPorterJobToOrder(job: any) {
   const orderObjectIds = Array.isArray(job.orderObjectIds) && job.orderObjectIds.length > 0
     ? job.orderObjectIds
     : [job.orderObjectId];
-  const objectIds = [...new Set(orderObjectIds.map((id: unknown) => String(id ?? "")).filter(Boolean))]
-    .map((id: string) => mongoose.isValidObjectId(id) ? new mongoose.Types.ObjectId(id) : id);
+  const objectIds: mongoose.Types.ObjectId[] = [...new Set(orderObjectIds.map((id: unknown) => String(id ?? "")).filter(Boolean))]
+    .filter((id: string) => mongoose.isValidObjectId(id))
+    .map((id: string) => new mongoose.Types.ObjectId(id));
   await orders.updateMany(
     { _id: { $in: objectIds } },
     { $set: { porterDispatch: summary, updatedAt: new Date() } },
@@ -186,9 +187,9 @@ export async function resetPorterJobForPendingOrder(orderObjectId: string) {
     },
   );
   if (reset.matchedCount > 0) {
-    const objectIds = affectedOrderObjectIds.map((id) =>
-      mongoose.isValidObjectId(id) ? new mongoose.Types.ObjectId(id) : id,
-    );
+    const objectIds: mongoose.Types.ObjectId[] = affectedOrderObjectIds
+      .filter((id) => mongoose.isValidObjectId(id))
+      .map((id) => new mongoose.Types.ObjectId(id));
     await orders.updateMany(
       { _id: { $in: objectIds }, status: { $in: ["pending", "confirmed"] }, isDeleted: { $ne: true } },
       {
