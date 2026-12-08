@@ -244,6 +244,12 @@ function Tap-Node($n) {
   Write-Diag ("Tap UI target at screen ({0},{1})." -f $x, $y)
   & $adb shell input tap $x $y | Out-Null
 }
+function Tap-DropSuggestion($n) {
+  $x = [int]$n.CX
+  $y = [int]$n.CY
+  Write-Diag ("Tap the detected drop-suggestion text at screen ({0},{1})." -f $x, $y)
+  & $adb shell input tap $x $y | Out-Null
+}
 function Tap-XY($x, $y) {
   $screenX = [int]($x * $sx)
   $screenY = [int]($y * $sy)
@@ -508,13 +514,16 @@ function Fill-MergedStop([int]$index, $stop) {
 
   $suggestion = Wait-For-FirstDropSuggestion 10 $targetLat $targetLng
   if (-not $suggestion) { Fail ("No selectable address suggestion appeared for stop {0}." -f $index) }
-  Tap-Node $suggestion
+  Tap-DropSuggestion $suggestion
 
-  $selectionState = Wait-For-DropDetails 2 $targetLat $targetLng
+  $selectionState = Wait-For-DropDetails 6 $targetLat $targetLng
   if ($selectionState -eq "search") {
-    Write-Diag ("The search stayed open for stop {0}; tapping the first result once." -f $index)
-    Tap-XY $FirstX $FirstY
-    $selectionState = Wait-For-DropDetails 5 $targetLat $targetLng
+    $retrySuggestion = Wait-For-FirstDropSuggestion 4 $targetLat $targetLng
+    if ($retrySuggestion) {
+      Write-Diag ("The search stayed open for stop {0}; re-reading and tapping the first result text once." -f $index)
+      Tap-DropSuggestion $retrySuggestion
+      $selectionState = Wait-For-DropDetails 6 $targetLat $targetLng
+    }
   }
   if ($selectionState -ne "details") {
     Fail ("Could not verify the recipient details page for stop {0}." -f $index)

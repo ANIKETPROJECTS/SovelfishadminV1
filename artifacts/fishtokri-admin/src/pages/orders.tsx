@@ -469,8 +469,11 @@ function porterStatusLabel(status: unknown): string {
 
 function porterDispatchErrorMessage(dispatch: any): string {
   const message = String(dispatch?.errorMessage ?? "").trim();
-  if (Number(dispatch?.orderCount) > 1 && message === "Missing delivery coordinates") {
-    return "The phone worker reached an API version that does not support merged stops. Publish the latest app/API before retrying with the production worker.";
+  if (
+    Number(dispatch?.orderCount) > 1 &&
+    /^(?:Missing delivery coordinates|Missing or invalid delivery coordinates\.?)$/i.test(message)
+  ) {
+    return "The merged job was read as a single-stop payload. Update the API and Windows worker together before retrying.";
   }
   return message;
 }
