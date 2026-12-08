@@ -19,6 +19,7 @@ import {
 import { isFutureNextDayOrder, isFuturePreorderOrder } from "../lib/next-day-order.mjs";
 import { isFtwPaymentOnHold } from "../services/ftw-order-lifecycle.js";
 import { sendOrderConfirmed } from "../services/whatsapp.js";
+import { porterLogger } from "../lib/logger.js";
 
 const adminRouter = Router();
 const workerRouter = Router();
@@ -29,6 +30,10 @@ const PORTER_SETUP_ID = "scrcpy";
 
 adminRouter.use(requireAuth as any);
 adminRouter.use(loadScope as any);
+
+function porterRequestLogger(req: any) {
+  return porterLogger.child({ serverRequestId: req.id });
+}
 
 function canManageJobs(req: ScopedRequest): boolean {
   return req.scope?.role !== "delivery_person";
@@ -183,7 +188,7 @@ adminRouter.get("/setup", requireMasterAdmin as any, async (req: ScopedRequest, 
       } : null,
     });
   } catch (error) {
-    req.log.error({ err: error }, "Failed to read Porter setup");
+    porterRequestLogger(req).error({ err: error }, "Failed to read Porter setup");
     res.status(500).json({ error: "InternalError", message: "Failed to read Porter setup." });
   }
 });
@@ -211,7 +216,7 @@ adminRouter.post("/setup/auto-booking", requireMasterAdmin as any, async (req: S
     );
     res.json({ autoBookingEnabled: req.body.enabled });
   } catch (error) {
-    req.log.error({ err: error }, "Failed to update automatic Porter booking setting");
+    porterRequestLogger(req).error({ err: error }, "Failed to update automatic Porter booking setting");
     res.status(500).json({ error: "InternalError", message: "Could not update the automatic Porter booking setting." });
   }
 });
@@ -252,7 +257,7 @@ adminRouter.post("/setup/folder", requireMasterAdmin as any, async (req: ScopedR
     );
     res.json({ folderPath });
   } catch (error) {
-    req.log.error({ err: error }, "Failed to save Porter scrcpy folder");
+    porterRequestLogger(req).error({ err: error }, "Failed to save Porter scrcpy folder");
     res.status(500).json({ error: "InternalError", message: "Failed to save the scrcpy folder location." });
   }
 });
@@ -285,7 +290,7 @@ adminRouter.delete("/setup/folder", requireMasterAdmin as any, async (req: Scope
     );
     res.json({ folderPath: "" });
   } catch (error) {
-    req.log.error({ err: error }, "Failed to clear Porter scrcpy folder");
+    porterRequestLogger(req).error({ err: error }, "Failed to clear Porter scrcpy folder");
     res.status(500).json({ error: "InternalError", message: "Failed to clear the saved folder location." });
   }
 });
@@ -326,7 +331,7 @@ adminRouter.post("/setup/worker-folder", requireMasterAdmin as any, async (req: 
     );
     res.json({ workerFolderPath });
   } catch (error) {
-    req.log.error({ err: error }, "Failed to save Porter worker Tools folder");
+    porterRequestLogger(req).error({ err: error }, "Failed to save Porter worker Tools folder");
     res.status(500).json({ error: "InternalError", message: "Failed to save the Tools folder location." });
   }
 });
@@ -359,7 +364,7 @@ adminRouter.delete("/setup/worker-folder", requireMasterAdmin as any, async (req
     );
     res.json({ workerFolderPath: "" });
   } catch (error) {
-    req.log.error({ err: error }, "Failed to clear Porter worker Tools folder");
+    porterRequestLogger(req).error({ err: error }, "Failed to clear Porter worker Tools folder");
     res.status(500).json({ error: "InternalError", message: "Failed to clear the Tools folder location." });
   }
 });
@@ -443,7 +448,7 @@ adminRouter.post("/setup/connect", requireMasterAdmin as any, async (req: Scoped
       folderPath,
     });
   } catch (error) {
-    req.log.error({ err: error }, "Failed to queue Porter mobile connection");
+    porterRequestLogger(req).error({ err: error }, "Failed to queue Porter mobile connection");
     res.status(500).json({ error: "InternalError", message: "Failed to queue the mobile connection request." });
   }
 });
@@ -513,7 +518,7 @@ adminRouter.post("/setup/cancel", requireMasterAdmin as any, async (req: ScopedR
       message: "Stop requested. The Windows worker is cancelling the connection attempt.",
     });
   } catch (error) {
-    req.log.error({ err: error }, "Failed to cancel Porter connection attempt");
+    porterRequestLogger(req).error({ err: error }, "Failed to cancel Porter connection attempt");
     res.status(500).json({ error: "InternalError", message: "Failed to stop the connection attempt." });
   }
 });
@@ -571,7 +576,7 @@ adminRouter.post("/setup/disconnect", requireMasterAdmin as any, async (req: Sco
       command: { id: String(inserted.insertedId), status: command.status, message: command.message },
     });
   } catch (error) {
-    req.log.error({ err: error }, "Failed to queue Porter mobile disconnection");
+    porterRequestLogger(req).error({ err: error }, "Failed to queue Porter mobile disconnection");
     res.status(500).json({ error: "InternalError", message: "Failed to queue the stop request." });
   }
 });
@@ -611,7 +616,7 @@ adminRouter.get("/", async (req: ScopedRequest, res) => {
     }).sort({ createdAt: -1 }).limit(limit).toArray();
     res.json({ provider: getDeliveryProvider(), jobs: rows.map(publicJob) });
   } catch (error) {
-    req.log.error({ err: error }, "Failed to list Porter booking jobs");
+    porterRequestLogger(req).error({ err: error }, "Failed to list Porter booking jobs");
     res.status(500).json({ error: "InternalError", message: "Failed to fetch Porter booking jobs." });
   }
 });
@@ -648,7 +653,7 @@ adminRouter.post("/", async (req: ScopedRequest, res) => {
     const job = await enqueuePorterJobForOrder(order);
     res.status(201).json({ job: publicJob(job), order: { _id: String(order._id), porterDispatch: porterDispatchSummary(job) } });
   } catch (error) {
-    req.log.error({ err: error }, "Failed to queue Porter booking job");
+    porterRequestLogger(req).error({ err: error }, "Failed to queue Porter booking job");
     res.status(500).json({ error: "InternalError", message: "Failed to queue the Porter booking job." });
   }
 });
@@ -741,7 +746,7 @@ adminRouter.post("/merge", async (req: ScopedRequest, res) => {
 
     const job = await enqueuePorterJobForOrders(selectedOrders);
     const payloadDiagnostics = porterPayloadDiagnostics(job.payload);
-    req.log.info({
+    porterRequestLogger(req).info({
       clientTraceId,
       serverRequestId: req.id,
       jobId: String(job._id ?? ""),
@@ -759,13 +764,13 @@ adminRouter.post("/merge", async (req: ScopedRequest, res) => {
       })),
     });
     for (const order of selectedOrders) {
-      void sendOrderConfirmed({ ...order, status: "confirmed" }, req.log).catch((error) => {
-        req.log.warn({ err: error, orderId: String(order.orderId ?? order._id) }, "Could not send merged Porter order confirmation");
+      void sendOrderConfirmed({ ...order, status: "confirmed" }, porterRequestLogger(req)).catch((error) => {
+        porterRequestLogger(req).warn({ err: error, orderId: String(order.orderId ?? order._id) }, "Could not send merged Porter order confirmation");
       });
     }
   } catch (error: any) {
     if (error?.code === "PORTER_BATCH_CONFLICT") {
-      req.log.warn({
+      porterRequestLogger(req).warn({
         clientTraceId,
         serverRequestId: req.id,
         selectedCount,
@@ -777,7 +782,7 @@ adminRouter.post("/merge", async (req: ScopedRequest, res) => {
       return;
     }
     if (error?.code === "PORTER_BATCH_INVALID") {
-      req.log.warn({
+      porterRequestLogger(req).warn({
         clientTraceId,
         serverRequestId: req.id,
         selectedCount,
@@ -788,7 +793,7 @@ adminRouter.post("/merge", async (req: ScopedRequest, res) => {
       res.status(400).json({ error: "ValidationError", message: error.message });
       return;
     }
-    req.log.error({
+    porterRequestLogger(req).error({
       err: error,
       clientTraceId,
       serverRequestId: req.id,
@@ -876,7 +881,7 @@ adminRouter.post("/:id/retry", async (req: ScopedRequest, res) => {
       order: job ? { _id: String(ordersForRetry[0]._id), porterDispatch: porterDispatchSummary(job) } : null,
     });
   } catch (error) {
-    req.log.error({ err: error }, "Failed to retry Porter booking job");
+    porterRequestLogger(req).error({ err: error }, "Failed to retry Porter booking job");
     res.status(500).json({ error: "InternalError", message: "Failed to retry the Porter booking job." });
   }
 });
@@ -911,7 +916,7 @@ adminRouter.post("/:id/cancel", async (req: ScopedRequest, res) => {
     if (job) await syncPorterJobToOrder(job);
     res.json({ job: job ? publicJob(job) : null, order: job ? { porterDispatch: porterDispatchSummary(job) } : null });
   } catch (error) {
-    req.log.error({ err: error }, "Failed to cancel Porter booking job");
+    porterRequestLogger(req).error({ err: error }, "Failed to cancel Porter booking job");
     res.status(500).json({ error: "InternalError", message: "Failed to cancel the Porter booking job." });
   }
 });
@@ -954,7 +959,7 @@ adminRouter.post("/:id/booked", async (req: ScopedRequest, res) => {
     if (job) await syncPorterJobToOrder(job);
     res.json({ job: job ? publicJob(job) : null, order: job ? { porterDispatch: porterDispatchSummary(job) } : null });
   } catch (error) {
-    req.log.error({ err: error }, "Failed to mark Porter booking as booked");
+    porterRequestLogger(req).error({ err: error }, "Failed to mark Porter booking as booked");
     res.status(500).json({ error: "InternalError", message: "Failed to update the Porter booking job." });
   }
 });
@@ -1028,7 +1033,7 @@ workerRouter.post("/porter-launcher/heartbeat", async (req: any, res) => {
       shouldRunWorker: settings?.desiredWorkerRunning === true,
     });
   } catch (error) {
-    req.log.error({ err: error }, "Porter launcher heartbeat failed");
+    porterRequestLogger(req).error({ err: error }, "Porter launcher heartbeat failed");
     res.status(500).json({ error: "InternalError", message: "Could not update launcher status." });
   }
 });
@@ -1039,7 +1044,7 @@ workerRouter.get("/porter-setup/worker-state", async (req: any, res) => {
     const settings = await setupSettings.findOne({ _id: PORTER_SETUP_ID as any });
     res.json({ shouldRunWorker: settings?.desiredWorkerRunning === true });
   } catch (error) {
-    req.log.error({ err: error }, "Porter worker could not read its requested state");
+    porterRequestLogger(req).error({ err: error }, "Porter worker could not read its requested state");
     res.status(500).json({ error: "InternalError", message: "Could not read the requested worker state." });
   }
 });
@@ -1080,7 +1085,7 @@ workerRouter.post("/porter-setup/heartbeat", async (req: any, res) => {
       folderPathCleared: settings?.folderPathCleared === true,
     });
   } catch (error) {
-    req.log.error({ err: error }, "Porter worker heartbeat failed");
+    porterRequestLogger(req).error({ err: error }, "Porter worker heartbeat failed");
     res.status(500).json({ error: "InternalError", message: "Could not update Porter worker status." });
   }
 });
@@ -1113,7 +1118,7 @@ workerRouter.get("/porter-setup/commands/next", async (req: any, res) => {
       },
     });
   } catch (error) {
-    req.log.error({ err: error }, "Porter worker could not claim a setup command");
+    porterRequestLogger(req).error({ err: error }, "Porter worker could not claim a setup command");
     res.status(500).json({ error: "InternalError", message: "Could not claim the Porter setup command." });
   }
 });
@@ -1140,7 +1145,7 @@ workerRouter.get("/porter-setup/commands/:id/cancel-status", async (req: any, re
       cancelRequested: command.cancelRequested === true || command.status === "cancelled",
     });
   } catch (error) {
-    req.log.error({ err: error }, "Porter worker could not check cancellation state");
+    porterRequestLogger(req).error({ err: error }, "Porter worker could not check cancellation state");
     res.status(500).json({ error: "InternalError", message: "Could not check the connection cancellation status." });
   }
 });
@@ -1200,7 +1205,7 @@ workerRouter.post("/porter-setup/commands/:id/result", async (req: any, res) => 
     }
     res.json({ accepted: true, status: finalStatus });
   } catch (error) {
-    req.log.error({ err: error }, "Porter worker could not report setup result");
+    porterRequestLogger(req).error({ err: error }, "Porter worker could not report setup result");
     res.status(500).json({ error: "InternalError", message: "Could not save the Porter setup result." });
   }
 });
@@ -1231,7 +1236,7 @@ workerRouter.get("/porter-jobs/next", async (req: any, res) => {
     const payloadCheck = validatePorterJobPayload(job.payload, expectedStopCount);
     if (!payloadCheck.valid) {
       const payloadDiagnostics = porterPayloadDiagnostics(job.payload);
-      req.log.error({
+      porterRequestLogger(req).error({
         serverRequestId: req.id,
         jobId: String(job._id),
         orderRefs: porterOrderRefs(job),
@@ -1260,7 +1265,7 @@ workerRouter.get("/porter-jobs/next", async (req: any, res) => {
       return;
     }
     const payloadDiagnostics = porterPayloadDiagnostics(payloadCheck.payload);
-    req.log.info({
+    porterRequestLogger(req).info({
       serverRequestId: req.id,
       jobId: String(job._id),
       orderRefs: porterOrderRefs(job),
@@ -1280,7 +1285,7 @@ workerRouter.get("/porter-jobs/next", async (req: any, res) => {
       },
     });
   } catch (error) {
-    req.log.error({ err: error }, "Porter worker could not claim a booking job");
+    porterRequestLogger(req).error({ err: error }, "Porter worker could not claim a booking job");
     res.status(500).json({ error: "InternalError", message: "Could not claim the next Porter job." });
   }
 });
@@ -1341,13 +1346,13 @@ workerRouter.post("/porter-jobs/:id/result", async (req: any, res) => {
       } : {}),
     };
     if (status === "failed") {
-      req.log.warn(resultLogFields, "Porter phone worker reported a failed booking");
+      porterRequestLogger(req).warn(resultLogFields, "Porter phone worker reported a failed booking");
     } else {
-      req.log.info(resultLogFields, "Porter phone worker reached review screen");
+      porterRequestLogger(req).info(resultLogFields, "Porter phone worker reached review screen");
     }
     res.json({ accepted: true, status: job?.status });
   } catch (error) {
-    req.log.error({ err: error }, "Porter worker could not report a booking result");
+    porterRequestLogger(req).error({ err: error }, "Porter worker could not report a booking result");
     res.status(500).json({ error: "InternalError", message: "Could not save the Porter job result." });
   }
 });

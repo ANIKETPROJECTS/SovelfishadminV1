@@ -28,40 +28,6 @@ app.use(
     },
   }),
 );
-app.use((req: any, res: any, next: any) => {
-  const startedAt = Date.now();
-  res.once("finish", () => {
-    const pathname = String(req.url ?? "").split("?")[0];
-    const routinePoll =
-      (req.method === "GET" && [
-        "/api/orders",
-        "/api/orders/stats",
-        "/api/worker/porter-jobs/next",
-        "/api/worker/porter-setup/worker-state",
-        "/api/worker/porter-setup/commands/next",
-      ].includes(pathname)) ||
-      (req.method === "POST" && [
-        "/api/worker/porter-setup/heartbeat",
-        "/api/worker/porter-launcher/heartbeat",
-      ].includes(pathname));
-    const fields = {
-      requestId: req.id,
-      method: req.method,
-      path: pathname,
-      statusCode: res.statusCode,
-      responseTimeMs: Date.now() - startedAt,
-    };
-
-    if (res.statusCode >= 500) {
-      req.log.error(fields, "request failed");
-    } else if (res.statusCode >= 400) {
-      req.log.warn(fields, "request rejected");
-    } else if (!routinePoll) {
-      req.log.info(fields, "request completed");
-    }
-  });
-  next();
-});
 app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));

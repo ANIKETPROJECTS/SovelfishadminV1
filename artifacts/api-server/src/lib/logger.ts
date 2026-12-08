@@ -1,9 +1,7 @@
 import pino from "pino";
 
 const isProduction = process.env.NODE_ENV === "production";
-
-export const logger = pino({
-  level: process.env.LOG_LEVEL ?? "info",
+const sharedOptions = {
   redact: [
     "req.headers.authorization",
     "req.headers.cookie",
@@ -17,4 +15,15 @@ export const logger = pino({
           options: { colorize: true },
         },
       }),
+};
+
+// Non-Porter application logs are intentionally muted while this project is
+// focused on diagnosing the phone-booking flow.
+export const logger = pino({ ...sharedOptions, level: "silent" });
+
+// Keep Porter diagnostics available independently of the general API logger.
+export const porterLogger = pino({
+  ...sharedOptions,
+  level: process.env.PORTER_LOG_LEVEL ?? "info",
+  base: { component: "Porter" },
 });
