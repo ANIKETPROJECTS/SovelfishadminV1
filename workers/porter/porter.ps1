@@ -24,9 +24,6 @@ $PhoneX = 400;   $PhoneY = 1651
 $MyNumX = 80;    $MyNumY = 1791
 $HomeX = 166;    $ShopX = 350;   $OtherX = 530;   $ChipY = 2015
 $ConfirmX = 538; $ConfirmY = 2221
-$ProceedX = 540; $ProceedY = 2221
-$GoodsBtnX = 540; $GoodsBtnY = 2221
-$GoodsConfirmX = 540; $GoodsConfirmY = 2235
 # ====================================================
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -87,6 +84,13 @@ function Fail([string]$msg) {
     Write-Diag "RETRY BLOCKED: Porter may be partway through the booking flow; return the app to Home before retrying."
   }
   exit 1
+}
+
+function Stop-AtReview {
+  Write-Host ""
+  Write-Host "Done. On the final Review Booking screen. 'Book 2 Wheeler' was NOT pressed."
+  Write-Host "Complete booking manually, then return Porter to Home before the next order."
+  exit 0
 }
 
 if ($Lat -notmatch '^-?\d{1,2}(?:\.\d+)?$' -or $Lng -notmatch '^-?\d{1,3}(?:\.\d+)?$') {
@@ -316,6 +320,31 @@ function Wait-For-DropDetails([double]$timeout) {
   return "unknown"
 }
 
+function Wait-For-GoodsOrReview([double]$timeout) {
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  do {
+    $scr = Read-Screen
+    if ($scr.Count -gt 0) {
+      $reviewButton = Find-Node $scr "Book 2 Wheeler" "contains"
+      if ($reviewButton) {
+        return [pscustomobject]@{ State = "review"; Node = $reviewButton; Screen = $scr }
+      }
+
+      $goodsButton = Find-Node $scr "Choose Goods Type" "contains"
+      if ($goodsButton) {
+        return [pscustomobject]@{ State = "goods-type"; Node = $goodsButton; Screen = $scr }
+      }
+
+      $goodsItem = Find-Node $scr "FMCG Products" "starts"
+      if ($goodsItem) {
+        return [pscustomobject]@{ State = "goods-list"; Node = $goodsItem; Screen = $scr }
+      }
+    }
+    Start-Sleep -Milliseconds 100
+  } while ($sw.Elapsed.TotalSeconds -lt $timeout)
+  return $null
+}
+
 function Hide-Kb {
   $c = (& $adb shell "dumpsys input_method | grep -c mInputShown=true") -join ""
   if ($c -notmatch '[1-9]') { return }
@@ -469,29 +498,34 @@ Tap-XY $ConfirmX $ConfirmY
 # ---------- 5. Vehicle ----------
 Write-Host "[5] Select Vehicle: Proceed with 2 Wheeler..."
 $btn = Wait-Find "Proceed with" "contains" 6
-if ($btn) {
-  if (-not (Is-Match $btn "Proceed with 2 Wheeler" "contains")) {
-    $scr = Read-Screen
-    $row = Find-Node $scr "2 Wheeler" "starts"
-    if (-not $row) { Fail "The button says something other than 2 Wheeler and the 2 Wheeler row was not found" }
-    Tap-Node $row
-    $btn = Wait-Find "Proceed with 2 Wheeler" "contains" 6
-    if (-not $btn) { Fail "Could not select 2 Wheeler" }
-  }
-  Tap-Node $btn
-} else {
-  Write-Host "    (button text cannot be read, using the fixed button; 2 Wheeler is the default)"
-  Tap-XY $ProceedX $ProceedY
+if (-not $btn) {
+  $review = Wait-Find "Book 2 Wheeler" "contains" 1
+  if ($review) { Stop-AtReview }
+  Fail "Could not verify the Proceed with 2 Wheeler button; no bottom-button fallback was tapped"
 }
+if (-not (Is-Match $btn "Proceed with 2 Wheeler" "contains")) {
+  $scr = Read-Screen
+  $row = Find-Node $scr "2 Wheeler" "starts"
+  if (-not $row) { Fail "The button says something other than 2 Wheeler and the 2 Wheeler row was not found" }
+  Tap-Node $row
+  $btn = Wait-Find "Proceed with 2 Wheeler" "contains" 6
+  if (-not $btn) { Fail "Could not verify Proceed with 2 Wheeler after selecting it" }
+}
+Tap-Node $btn
 
 # ---------- 6. Choose goods type ----------
 Write-Host "[6] Review Booking: Choose Goods Type..."
-$gb = Wait-Find "Choose Goods Type" "contains" 6
-if ($gb) {
-  Tap-Node $gb
+$nextPage = Wait-For-GoodsOrReview 8
+if (-not $nextPage) {
+  Fail "Could not verify the goods-selection or final-review screen; no bottom button was tapped"
+}
+if ($nextPage.State -eq "review") {
+  Stop-AtReview
+} elseif ($nextPage.State -eq "goods-type") {
+  Tap-Node $nextPage.Node
 } else {
-  Write-Host "    (button text cannot be read, using the fixed button)"
-  Tap-XY $GoodsBtnX $GoodsBtnY
+  Write-Host "    goods list is already open; continuing with the verified FMCG selection"
+  $scr = $nextPage.Screen
 }
 
 # ---------- 7. FMCG ----------
@@ -499,6 +533,7 @@ Write-Host "[7] Selecting FMCG Products..."
 $item = "FMCG Products"
 
 function Find-Goods($scr) {
+  if (Find-Node $scr "Book 2 Wheeler" "contains") { Stop-AtReview }
   $best = $null
   foreach ($n in $scr) {
     if (-not (Is-Match $n $item "starts")) { continue }
@@ -549,13 +584,20 @@ if ($sel) {
 
 # ---------- 8. Confirm ----------
 Write-Host "[8] Pressing Confirm..."
+$scr = Read-Screen
+if ($scr.Count -eq 0) { Fail "Could not read the goods screen before Confirm; no button was pressed" }
+$review = Find-Node $scr "Book 2 Wheeler" "contains"
+if ($review) { Stop-AtReview }
+$visibleGoods = Find-Goods $scr
+if (-not $visibleGoods) { Fail "The goods-selection screen is no longer visible; Confirm was not pressed" }
 $conf = $null
 foreach ($n in $scr) {
   if (Is-Match $n "Confirm" "exact") {
     if ($conf -eq $null -or $n.CY -gt $conf.CY) { $conf = $n }
   }
 }
-if ($conf) { $cx = $conf.CX; $cy = $conf.CY } else { $cx = [int]($GoodsConfirmX * $sx); $cy = [int]($GoodsConfirmY * $sy) }
+if (-not $conf) { Fail "Could not verify the goods screen Confirm button; no bottom-button fallback was tapped" }
+$cy = if ($null -ne $conf.PSObject.Properties["TapY"]) { $conf.TapY } else { $conf.CY }
 
 $enabled = $null
 for ($k = 0; $k -lt 4; $k++) {
@@ -565,7 +607,13 @@ for ($k = 0; $k -lt 4; $k++) {
 if ($enabled -ne $true) { Fail "The Confirm button still looks disabled, so it was not pressed" }
 Write-Diag ("Goods Confirm enabled-color check passed at screen y={0}." -f $cy)
 
-& $adb shell input tap $cx $cy | Out-Null
+$beforeConfirmTap = Read-Screen
+if ($beforeConfirmTap.Count -eq 0) { Fail "Could not recheck the screen before Confirm; no button was pressed" }
+if (Find-Node $beforeConfirmTap "Book 2 Wheeler" "contains") { Stop-AtReview }
+$confirmButton = Find-Node $beforeConfirmTap "Confirm" "exact"
+if (-not $confirmButton) { Fail "The Confirm button is no longer visible; no button was pressed" }
+if (-not (Find-Goods $beforeConfirmTap)) { Fail "The goods-selection screen changed before Confirm; no button was pressed" }
+Tap-Node $confirmButton
 Write-Diag "Goods Confirm tapped. Waiting for the final review marker; final booking button will not be tapped."
 
 $final = Wait-Find "Book 2 Wheeler" "contains" 8
