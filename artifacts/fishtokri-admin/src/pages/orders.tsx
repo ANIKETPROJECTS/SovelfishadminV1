@@ -467,6 +467,14 @@ function porterStatusLabel(status: unknown): string {
   }
 }
 
+function porterDispatchErrorMessage(dispatch: any): string {
+  const message = String(dispatch?.errorMessage ?? "").trim();
+  if (Number(dispatch?.orderCount) > 1 && message === "Missing delivery coordinates") {
+    return "The phone worker reached an API version that does not support merged stops. Publish the latest app/API before retrying with the production worker.";
+  }
+  return message;
+}
+
 const SOLID_STATUS_BG: Record<string, string> = {
   pending: "bg-amber-500",
   confirmed: "bg-blue-600",
@@ -5021,7 +5029,7 @@ export default function Orders() {
                             </p>
                             {o.porterDispatch.errorMessage && (
                               <p className="mt-0.5 text-[10px] text-red-700 break-words">
-                                {o.porterDispatch.errorMessage}
+                                {porterDispatchErrorMessage(o.porterDispatch)}
                               </p>
                             )}
                             {o.porterDispatch.status === "failed" && o.porterDispatch.jobId && (
@@ -7599,7 +7607,7 @@ export default function Orders() {
                       {selectedOrder.porterDispatch.status === "failed" && (
                         <>
                           <p className="mt-1 text-sm font-medium text-red-800">
-                            {selectedOrder.porterDispatch.errorMessage || "The Porter job failed."}
+                            {porterDispatchErrorMessage(selectedOrder.porterDispatch) || "The Porter job failed."}
                           </p>
                           {selectedOrder.porterDispatch.jobId && (
                             <Button

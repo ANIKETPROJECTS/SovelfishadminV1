@@ -9,7 +9,7 @@ The admin app queues accepted delivery orders. This worker runs on your PC, poll
 3. Keep the `scrcpy` folder that contains `adb.exe`, for example `C:\Tools\scrcpy-win64-v5.0.1`.
 4. Copy `.env.example` to `.env` in the Tools folder.
 5. Edit `.env`:
-   - `CRM_BASE_URL`: the HTTPS address of your admin app, without `/api`. Use the published app URL for routine use; a development preview URL can change.
+   - `CRM_BASE_URL`: the HTTPS address of your published admin app, without `/api`. Publish the latest app/API before using merged jobs so the PC worker and Admin run compatible code. Replit Preview URLs can change and may require separate external-access authorization; this worker authenticates with `WORKER_TOKEN` and does not send a Replit external-access token.
    - `WORKER_TOKEN`: a long random value of at least 32 characters. On your PC, generate one in PowerShell:
 
      ```powershell
@@ -51,6 +51,7 @@ The launcher makes outbound HTTPS requests only. It stays available and starts `
 - To merge orders, select at least two pending orders in **Orders** and click **Queue merged Porter booking**. Individual **Accept** is blocked while multiple orders are selected. The orders must share a sub-hub and delivery window and must be delivery orders with valid saved details. The worker adds one stop per selected order, then uses the same vehicle and review flow as a single order.
 - After updating this project, copy both `worker.mjs` and `porter.ps1` into the Windows Tools folder and restart the local Porter worker before using merged bookings.
 - If the admin order says **Phone not connected**, reconnect with `adb connect IP:PORT`, make sure the device state is `device`, then click **Retry**.
+- If a merged Porter job fails with the bare message **Missing delivery coordinates**, the phone worker may be reaching an older API that does not understand multi-stop payloads. Publish the latest app/API, keep `CRM_BASE_URL` on the published URL, then retry the existing merged job. That message does not necessarily mean the selected orders lack coordinates.
 - To switch back to Borzo, set the Replit environment variable `DELIVERY_PROVIDER=borzo` and restart the API workflow. The default when unset is `porter`.
 
 ## Sharing diagnostic logs
