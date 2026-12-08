@@ -3636,7 +3636,7 @@ export default function Orders() {
       return;
     }
     const confirmed = window.confirm(stoppingRunningWorker
-      ? "Force-stop this running Porter job now? This immediately terminates the Windows worker and its phone automation. The phone may be left on a partial screen. All orders in this merged job will return to Pending. Return the phone to Porter Home and verify no booking was submitted before retrying. Other queued Porter jobs will wait until the worker is reconnected."
+      ? "Stop only this running Porter automation and keep the Windows worker and phone window connected? The phone may be left on a partial screen. All orders in this merged job will return to Pending. Return Porter to Home and verify no booking was submitted before resuming the paused queue."
       : "Remove this Porter job from the queue? It will not be sent to the phone, and all selected orders will return to Pending.");
     if (!confirmed) return;
 
@@ -3645,6 +3645,7 @@ export default function Orders() {
     try {
       const result = await apiFetch(`/api/porter-jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
       const workerStopRequested = result?.workerStopRequested === true;
+      const automationCancelRequested = result?.automationCancelRequested === true;
       const affectedOrderCount = Math.max(1, Number(result?.affectedOrderCount) || 1);
       const affectedOrdersLabel = `${affectedOrderCount} ${affectedOrderCount === 1 ? "order" : "orders"}`;
       console.info("[Porter][Browser] Stop response", {
@@ -3652,13 +3653,14 @@ export default function Orders() {
         status: String(result?.job?.status ?? result?.order?.porterDispatch?.status ?? "unknown"),
         affectedOrderCount,
         workerStopRequested,
+        automationCancelRequested,
       });
       toast({
-        title: workerStopRequested
-          ? "Worker stop requested; orders returned to Pending"
+        title: automationCancelRequested
+          ? "Automation stopped; phone connection kept open"
           : "Job removed; orders returned to Pending",
-        description: workerStopRequested
-          ? `${affectedOrdersLabel} returned to Pending. The Windows launcher will force-terminate the worker; return the phone to Home and verify no booking before retrying.`
+        description: automationCancelRequested
+          ? `${affectedOrdersLabel} returned to Pending. Porter queue is paused; return the phone to Home, verify no booking was submitted, then choose Resume queue in Porter Setup.`
           : `${affectedOrdersLabel} returned to Pending and can be selected for a new merge.`,
       });
       await load(true);
@@ -5116,7 +5118,7 @@ export default function Orders() {
                                 <button
                                   type="button"
                                   title={o.porterDispatch.status === "running"
-                                    ? "Force-stop the Windows Porter worker"
+                                    ? "Stop current automation and keep the phone connected"
                                     : "Remove this job from the Porter queue"}
                                   disabled={porterActionJobId === String(o.porterDispatch.jobId)}
                                   onClick={(event) => {
@@ -7734,7 +7736,7 @@ export default function Orders() {
                               disabled={porterActionJobId === String(selectedOrder.porterDispatch.jobId)}
                               className="w-full border-red-300 text-red-800 hover:bg-red-50"
                             >
-                              {porterActionJobId === String(selectedOrder.porterDispatch.jobId) ? "Stopping…" : "Stop worker"}
+                              {porterActionJobId === String(selectedOrder.porterDispatch.jobId) ? "Stopping…" : "Stop automation"}
                             </Button>
                           )}
                         </div>

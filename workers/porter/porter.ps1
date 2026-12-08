@@ -36,11 +36,29 @@ using System;
 using System.Runtime.InteropServices;
 public static class PorterScrcpyWindow {
   [DllImport("user32.dll")]
+  private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+  [DllImport("user32.dll")]
   public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
   [DllImport("user32.dll")]
   public static extern bool SetForegroundWindow(IntPtr hWnd);
   [DllImport("user32.dll")]
   public static extern IntPtr GetForegroundWindow();
+
+  public static void SendCtrlShortcut(byte key) {
+    const byte VK_CONTROL = 0x11;
+    const uint KEYEVENTF_KEYUP = 0x0002;
+    keybd_event(VK_CONTROL, 0, 0, UIntPtr.Zero);
+    try {
+      System.Threading.Thread.Sleep(100);
+      keybd_event(key, 0, 0, UIntPtr.Zero);
+      System.Threading.Thread.Sleep(100);
+      keybd_event(key, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+      System.Threading.Thread.Sleep(100);
+    } finally {
+      keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+    }
+  }
 }
 "@
 }
@@ -341,6 +359,12 @@ function Focus-PorterPhoneWindow {
   }
 }
 
+function Send-ScrcpyCtrlShortcut([ValidateSet("A", "V")][string]$key) {
+  $virtualKey = if ($key -eq "A") { 0x41 } else { 0x56 }
+  [PorterScrcpyWindow]::SendCtrlShortcut([byte]$virtualKey)
+  Start-Sleep -Milliseconds 150
+}
+
 function Wait-For-FocusedFieldText(
   [string]$expected,
   [string]$resourceId,
@@ -383,14 +407,13 @@ function Paste-FocusedFieldText(
 
   $pasteVerified = $false
   try {
-    Focus-PorterPhoneWindow
     Set-Clipboard -Value $text -ErrorAction Stop
-    Start-Sleep -Milliseconds 100
+    Start-Sleep -Milliseconds 150
+    Focus-PorterPhoneWindow
     if (-not [string]::IsNullOrEmpty($existingText)) {
-      [System.Windows.Forms.SendKeys]::SendWait("^a")
-      Start-Sleep -Milliseconds 75
+      Send-ScrcpyCtrlShortcut "A"
     }
-    [System.Windows.Forms.SendKeys]::SendWait("^v")
+    Send-ScrcpyCtrlShortcut "V"
     $pasteVerified = Wait-For-FocusedFieldText $text $resourceId $className 4
   } catch {
     Clear-PorterHostClipboard

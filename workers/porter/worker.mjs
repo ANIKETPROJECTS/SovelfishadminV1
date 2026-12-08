@@ -116,6 +116,9 @@ function runCommand(executable, args, options = {}) {
     let pendingStderr = "";
     let timedOut = false;
     let settled = false;
+    let cancellationRequested = false;
+    let cancellationPollInFlight = false;
+    let cancellationTimer = null;
     const emitLines = (pending, chunk, callback) => {
       const lines = `${pending}${chunk}`.split(/\r?\n/);
       const remaining = lines.pop() ?? "";
@@ -126,9 +129,10 @@ function runCommand(executable, args, options = {}) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (cancellationTimer) clearInterval(cancellationTimer);
       if (pendingStdout) options.onStdoutLine?.(pendingStdout);
       if (pendingStderr) options.onStderrLine?.(pendingStderr);
-      resolve(result);
+      resolve({ ...result, cancelled: cancellationRequested });
     };
     const child = spawn(executable, args, {
       cwd: options.cwd,
@@ -151,6 +155,23 @@ function runCommand(executable, args, options = {}) {
       stderr = (stderr + chunk).slice(-120_000);
       pendingStderr = emitLines(pendingStderr, chunk, options.onStderrLine);
     });
+    if (typeof options.cancelCheck === "function") {
+      cancellationTimer = setInterval(async () => {
+        if (settled || cancellationRequested || cancellationPollInFlight) return;
+        cancellationPollInFlight = true;
+        try {
+          const shouldCancel = await options.cancelCheck();
+          if (!settled && shouldCancel) {
+            cancellationRequested = true;
+            child.kill();
+          }
+        } catch {
+          // Keep the automation alive through a temporary status-poll failure.
+        } finally {
+          cancellationPollInFlight = false;
+        }
+      }, options.cancelPollIntervalMs ?? 1_000);
+    }
     child.on("error", (error) => {
       options.onStderrLine?.(error.message);
       finish({ code: 1, stdout, stderr: `${stderr}\n${error.message}`, timedOut });
@@ -332,6 +353,7 @@ async function main() {
         folderPath: scrcpyFolder,
         scrcpyActive: scrcpyIsActive,
         phoneConnected: scrcpyPhoneConnected,
+        supportsScriptCancel: true,
       }),
     });
     if (setup.folderPathCleared === true) {
@@ -505,9 +527,13 @@ async function main() {
     });
   }
 
+  async function getWorkerState() {
+    return api("/api/worker/porter-setup/worker-state");
+  }
+
   async function exitIfWorkerNotRequested() {
-    const state = await api("/api/worker/porter-setup/worker-state");
-    if (state.shouldRunWorker === true) return;
+    const state = await getWorkerState();
+    if (state.shouldRunWorker === true) return state;
     await stopScrcpyInBackground();
     console.info(`[${new Date().toISOString()}] [Porter Worker] No active connection requested; stopping this worker process.`);
     process.exit(0);
@@ -587,10 +613,38 @@ async function main() {
           cwd: scrcpyFolder,
           env: childEnv,
           timeoutMs: SCRIPT_TIMEOUT_MS,
+          cancelCheck: async () => {
+            const state = await api(`/api/worker/porter-jobs/${encodeURIComponent(String(job.id))}/cancel-status`);
+            return state.cancelRequested === true;
+          },
           onStdoutLine: (line) => console.log(`[${new Date().toISOString()}] [PowerShell] ${redact(line, payload).slice(0, 1200)}`),
           onStderrLine: (line) => console.error(`[${new Date().toISOString()}] [PowerShell stderr] ${redact(line, payload).slice(0, 1200)}`),
         },
       );
+      const cancelStatusAfterCommand = result.cancelled
+        ? { cancelRequested: true }
+        : await api(`/api/worker/porter-jobs/${encodeURIComponent(String(job.id))}/cancel-status`);
+      if (result.cancelled || cancelStatusAfterCommand.cancelRequested === true) {
+        try {
+          await api(`/api/worker/porter-jobs/${encodeURIComponent(String(job.id))}/cancel-ack`, {
+            method: "POST",
+            body: JSON.stringify({ workerInstanceId: PORTER_WORKER_INSTANCE_ID }),
+          });
+        } catch (error) {
+          console.error(`[${new Date().toISOString()}] [Porter Worker] Cancellation completed, but the server did not receive the acknowledgement.`, {
+            jobId: String(job.id ?? ""),
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+        console.info(`[${new Date().toISOString()}] [Porter Worker] Admin stopped the active PowerShell automation; worker and scrcpy remain connected.`, {
+          jobId: String(job.id ?? ""),
+          workerInstanceId: PORTER_WORKER_INSTANCE_ID,
+        });
+        if (stopsFile) {
+          try { rmSync(stopsFile, { force: true }); } catch { /* best-effort temp cleanup */ }
+        }
+        return;
+      }
       const attemptLog = outputLines(result, payload);
       logs.push(...attemptLog);
       const completedOnReviewScreen =
@@ -700,6 +754,7 @@ async function main() {
           folderPath: scrcpyFolder,
           scrcpyActive: scrcpyIsActive,
           phoneConnected: scrcpyPhoneConnected,
+          supportsScriptCancel: true,
         }),
       });
     } catch {
@@ -714,9 +769,9 @@ async function main() {
       await exitIfWorkerNotRequested();
       const setupResult = await api("/api/worker/porter-setup/commands/next");
       if (setupResult.command) await processSetupCommand(setupResult.command);
-      await exitIfWorkerNotRequested();
+      const workerState = await exitIfWorkerNotRequested();
 
-      if (adbPath) {
+      if (adbPath && workerState.automationQueuePaused !== true) {
         waitingForScrcpyFolderLogged = false;
         const result = await api("/api/worker/porter-jobs/next");
         if (result.job) {

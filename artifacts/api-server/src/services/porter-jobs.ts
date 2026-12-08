@@ -161,8 +161,11 @@ export async function requestPorterWorkerStop(
         scrcpyActive: false,
         phoneConnected: false,
         forceTerminateWorker: options.forceTerminate === true,
+        automationQueuePaused: false,
+        automationActive: false,
         updatedAt: now,
       },
+      $unset: { activeAutomationJobId: "" },
     },
     { upsert: true },
   );
@@ -170,7 +173,7 @@ export async function requestPorterWorkerStop(
 
 export async function resetPorterJobForPendingOrder(
   orderObjectId: string,
-  options: { forceRunning?: boolean; expectedJobId?: string } = {},
+  options: { forceRunning?: boolean; expectedJobId?: string; preserveConnection?: boolean } = {},
 ) {
   const { jobs, orders } = await getPorterCollections();
   const forceRunning = options.forceRunning === true;
@@ -205,7 +208,9 @@ export async function resetPorterJobForPendingOrder(
   const affectedOrderObjectIds = Array.isArray(existing.orderObjectIds) && existing.orderObjectIds.length > 0
     ? [...new Set(existing.orderObjectIds.map(String))]
     : [String(existing.orderObjectId ?? orderObjectId)];
-  const workerStopRequested = existing.status === "running" && forceRunning;
+  const automationCancelRequested =
+    existing.status === "running" && forceRunning && options.preserveConnection === true;
+  const workerStopRequested = existing.status === "running" && forceRunning && !automationCancelRequested;
   if (existing.status === "running" && !forceRunning) {
     return {
       ok: false as const,
@@ -238,6 +243,14 @@ export async function resetPorterJobForPendingOrder(
   }
 
   const now = new Date();
+  if (automationCancelRequested) {
+    const { setupSettings } = await getPorterCollections();
+    await setupSettings.updateOne(
+      { _id: "scrcpy" as any },
+      { $set: { automationQueuePaused: true, updatedAt: now } },
+      { upsert: true },
+    );
+  }
   if (workerStopRequested) {
     await requestPorterWorkerStop({ forceTerminate: true });
   }
@@ -247,9 +260,11 @@ export async function resetPorterJobForPendingOrder(
       $set: {
         status: "cancelled",
         payload: null,
-        errorMessage: workerStopRequested
-          ? "An administrator force-returned the order to Pending while Porter was running. Worker stop requested; verify the phone before retrying."
-          : "Order returned to Pending; it will be queued again when accepted.",
+        errorMessage: automationCancelRequested
+          ? "Automation stopped by a Master Admin. The phone connection remains open; return Porter to Home and resume the queue when ready."
+          : workerStopRequested
+            ? "An administrator force-returned the order to Pending while Porter was running. Worker stop requested; verify the phone before retrying."
+            : "Order returned to Pending; it will be queued again when accepted.",
         requeueOnPending: true,
         orderObjectIds: [String(existing.orderObjectId ?? orderObjectId)],
         updatedAt: now,
@@ -274,7 +289,16 @@ export async function resetPorterJobForPendingOrder(
       affectedOrderObjectIds,
       forced: workerStopRequested,
       workerStopRequested,
+      automationCancelRequested,
     };
+  }
+
+  if (automationCancelRequested) {
+    const { setupSettings } = await getPorterCollections();
+    await setupSettings.updateOne(
+      { _id: "scrcpy" as any, automationQueuePaused: true },
+      { $set: { automationQueuePaused: false, updatedAt: new Date() } },
+    );
   }
 
   const latest = await jobs.findOne({ orderObjectId });

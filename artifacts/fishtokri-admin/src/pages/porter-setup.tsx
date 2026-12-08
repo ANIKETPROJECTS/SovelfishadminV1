@@ -15,6 +15,9 @@ type PorterSetupStatus = {
   scrcpyActive: boolean;
   phoneConnected: boolean;
   desiredWorkerRunning: boolean;
+  automationQueuePaused: boolean;
+  automationActive: boolean;
+  workerSupportsScriptCancel: boolean;
   launcherOnline: boolean;
   launcherLastSeen: string | null;
   launcherMessage: string;
@@ -47,6 +50,7 @@ export default function PorterSetup() {
   const [savingToolsFolder, setSavingToolsFolder] = useState(false);
   const [savingAutoBooking, setSavingAutoBooking] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
+  const [resumingQueue, setResumingQueue] = useState(false);
   const [cancellingConnection, setCancellingConnection] = useState(false);
   const [resettingConnection, setResettingConnection] = useState(false);
   const [error, setError] = useState("");
@@ -231,6 +235,29 @@ export default function PorterSetup() {
       setError(err instanceof Error ? err.message : "Could not stop the scrcpy connection.");
     } finally {
       setDisconnecting(false);
+    }
+  };
+
+  const resumeQueue = async () => {
+    if (!window.confirm(
+      "Resume Porter jobs only after returning the phone to Porter Home and confirming the stopped booking was not submitted.",
+    )) return;
+    setError("");
+    setNotice("");
+    setResumingQueue(true);
+    try {
+      const result = await apiFetch("/api/porter-jobs/setup/resume", {
+        method: "POST",
+      }) as { resumed: boolean };
+      const latest = await apiFetch("/api/porter-jobs/setup") as PorterSetupStatus;
+      setSetup(latest);
+      setNotice(result.resumed
+        ? "Porter queue resumed. The phone connection stayed open."
+        : "The Porter queue is already active.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not resume the Porter queue.");
+    } finally {
+      setResumingQueue(false);
     }
   };
 
@@ -452,6 +479,7 @@ export default function PorterSetup() {
                       ? setup.phoneConnected ? "connection active" : "phone not reachable"
                       : "not connected"}
                     {setup.workerLastSeen ? ` · checked ${formatTime(setup.workerLastSeen)}` : ""}
+                    {setup.automationQueuePaused ? " · booking queue paused" : ""}
                   </span>
                 ) : setup?.desiredWorkerRunning ? (
                   <span className="font-medium text-blue-700">Launcher online · starting worker.mjs…</span>
@@ -502,6 +530,26 @@ export default function PorterSetup() {
                   )}
                   {commandPending || disconnecting ? pendingLabel : connecting ? "Sending request…" : setup?.scrcpyActive ? "Mobile Connected" : "Connect Mobile"}
                 </Button>
+                {setup?.automationQueuePaused && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={resumingQueue || setup.automationActive || !setup.workerOnline || !setup.phoneConnected || !setup.workerSupportsScriptCancel}
+                    onClick={() => void resumeQueue()}
+                    className="border-blue-300 text-blue-800 hover:bg-blue-50"
+                  >
+                    {resumingQueue ? (
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    ) : (
+                      <RotateCcw className="mr-2 h-4 w-4" />
+                    )}
+                    {resumingQueue
+                      ? "Resuming…"
+                      : setup.automationActive
+                        ? "Stopping current automation…"
+                        : "Resume queue"}
+                  </Button>
+                )}
                 {command?.type === "connect_mobile" && commandPending && (
                   <Button
                     type="button"
@@ -558,10 +606,24 @@ export default function PorterSetup() {
         <CardHeader className="pb-3">
           <CardTitle className="text-base text-[#162B4D]">Connection request</CardTitle>
           <CardDescription>
-            The launcher starts worker.mjs when you connect. Its Command Prompt stays hidden while the scrcpy phone window remains visible. Stopping the connection closes both.
+            The launcher starts worker.mjs when you connect. Its Command Prompt stays hidden while the scrcpy phone window remains visible. Stopping the connection closes both; stopping one running booking keeps the connection open.
           </CardDescription>
         </CardHeader>
         <CardContent>
+          {setup?.automationQueuePaused && (
+            <div role="status" className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
+              <p className="font-semibold">
+                {setup.automationActive
+                  ? "Porter queue paused; stopping the current automation."
+                  : "Porter queue paused; phone connection is still active."}
+              </p>
+              <p className="mt-1">
+                {setup.automationActive
+                  ? "Keep the phone connected while the worker stops the current automation."
+                  : "Return Porter to Home and verify no booking was submitted, then choose Resume queue."}
+              </p>
+            </div>
+          )}
           {setup?.scrcpyActive && setup.phoneConnected && (
             <div role="status" className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
               <p className="font-semibold">Before starting a booking</p>

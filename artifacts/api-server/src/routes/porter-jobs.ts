@@ -185,6 +185,9 @@ adminRouter.get("/setup", requireMasterAdmin as any, async (req: ScopedRequest, 
       scrcpyActive: workerOnline && settings?.scrcpyActive === true,
       phoneConnected: workerOnline && settings?.phoneConnected === true,
       desiredWorkerRunning: settings?.desiredWorkerRunning === true,
+      automationQueuePaused: settings?.automationQueuePaused === true,
+      automationActive: settings?.automationActive === true,
+      workerSupportsScriptCancel: settings?.workerSupportsScriptCancel === true,
       launcherOnline,
       launcherLastSeen,
       launcherMessage: String(settings?.launcherMessage ?? ""),
@@ -439,9 +442,12 @@ adminRouter.post("/setup/connect", requireMasterAdmin as any, async (req: Scoped
           folderPathCleared: false,
           desiredWorkerRunning: true,
           forceTerminateWorker: false,
+          automationQueuePaused: false,
+          automationActive: false,
           updatedAt: now,
           updatedBy: req.admin?.email ?? "",
         },
+        $unset: { activeAutomationJobId: "" },
       },
       { upsert: true },
     );
@@ -463,6 +469,49 @@ adminRouter.post("/setup/connect", requireMasterAdmin as any, async (req: Scoped
   } catch (error) {
     porterRequestLogger(req).error({ err: error }, "Failed to queue Porter mobile connection");
     res.status(500).json({ error: "InternalError", message: "Failed to queue the mobile connection request." });
+  }
+});
+
+adminRouter.post("/setup/resume", requireMasterAdmin as any, async (_req: ScopedRequest, res) => {
+  try {
+    const { setupSettings } = await getPorterCollections();
+    const settings = await setupSettings.findOne({ _id: PORTER_SETUP_ID as any });
+    const workerLastSeen = settings?.workerLastSeen;
+    const workerOnline = workerLastSeen instanceof Date &&
+      Date.now() - workerLastSeen.getTime() < 15_000;
+    if (
+      !workerOnline ||
+      settings?.desiredWorkerRunning !== true ||
+      settings?.scrcpyActive !== true ||
+      settings?.phoneConnected !== true ||
+      settings?.automationActive === true ||
+      Boolean(settings?.activeAutomationJobId)
+    ) {
+      res.status(409).json({
+        error: settings?.automationActive === true || settings?.activeAutomationJobId
+          ? "AutomationStillRunning"
+          : "WorkerOffline",
+        message: settings?.automationActive === true || settings?.activeAutomationJobId
+          ? "Wait for the current phone automation to stop before resuming the queue."
+          : "Keep the Windows worker and phone connected before resuming the Porter queue.",
+      });
+      return;
+    }
+    if (settings?.workerSupportsScriptCancel !== true) {
+      res.status(409).json({
+        error: "WorkerUpdateRequired",
+        message: "Update workers/porter/worker.mjs on the Windows PC before resuming the queue.",
+      });
+      return;
+    }
+    await setupSettings.updateOne(
+      { _id: PORTER_SETUP_ID as any, automationQueuePaused: true },
+      { $set: { automationQueuePaused: false, updatedAt: new Date() } },
+    );
+    res.json({ resumed: true, automationQueuePaused: false });
+  } catch (error) {
+    porterRequestLogger(_req).error({ err: error }, "Failed to resume the Porter queue");
+    res.status(500).json({ error: "InternalError", message: "Could not resume the Porter queue." });
   }
 });
 
@@ -501,7 +550,10 @@ adminRouter.post("/setup/cancel", requireMasterAdmin as any, async (req: ScopedR
       if (cancelled.matchedCount > 0) {
         await setupSettings.updateOne(
           { _id: PORTER_SETUP_ID as any },
-          { $set: { desiredWorkerRunning: false, scrcpyActive: false, phoneConnected: false } },
+          {
+            $set: { desiredWorkerRunning: false, scrcpyActive: false, phoneConnected: false, automationQueuePaused: false, automationActive: false },
+            $unset: { activeAutomationJobId: "" },
+          },
         );
         res.json({ status: "cancelled", message: "Connection attempt cancelled." });
         return;
@@ -562,9 +614,12 @@ adminRouter.post("/setup/reset", requireMasterAdmin as any, async (req: ScopedRe
           desiredWorkerRunning: false,
           scrcpyActive: false,
           phoneConnected: false,
+          automationQueuePaused: false,
+          automationActive: false,
           updatedAt: now,
           updatedBy: req.admin?.email ?? "",
         },
+        $unset: { activeAutomationJobId: "" },
       },
       { upsert: true },
     );
@@ -629,7 +684,10 @@ adminRouter.post("/setup/disconnect", requireMasterAdmin as any, async (req: Sco
     const inserted = await setupCommands.insertOne(command);
     await setupSettings.updateOne(
       { _id: PORTER_SETUP_ID as any },
-      { $set: { desiredWorkerRunning: false, updatedAt: now } },
+      {
+        $set: { desiredWorkerRunning: false, automationQueuePaused: false, automationActive: false, updatedAt: now },
+        $unset: { activeAutomationJobId: "" },
+      },
     );
     res.status(201).json({
       command: { id: String(inserted.insertedId), status: command.status, message: command.message },
@@ -966,17 +1024,26 @@ adminRouter.post("/:id/cancel", async (req: ScopedRequest, res) => {
     const stoppingRunningWorker = existing.status === "running";
     if (stoppingRunningWorker) {
       if (!req.scope?.isMaster) {
-        res.status(403).json({ error: "Forbidden", message: "Only a Master Admin can force-stop the Windows Porter worker." });
+        res.status(403).json({ error: "Forbidden", message: "Only a Master Admin can stop a running Porter automation." });
         return;
       }
       const settings = await setupSettings.findOne({ _id: PORTER_SETUP_ID as any });
-      const launcherLastSeen = settings?.launcherLastSeen;
-      const launcherOnline = launcherLastSeen instanceof Date &&
-        Date.now() - launcherLastSeen.getTime() < 15_000;
-      if (!launcherOnline) {
+      const workerLastSeen = settings?.workerLastSeen;
+      const workerOnline = workerLastSeen instanceof Date &&
+        Date.now() - workerLastSeen.getTime() < 15_000;
+      if (!workerOnline || settings?.workerSupportsScriptCancel !== true) {
         res.status(409).json({
-          error: "LauncherOffline",
-          message: "The Windows launcher is offline, so the running worker cannot be force-terminated.",
+          error: "WorkerUpdateRequired",
+          message: workerOnline
+            ? "Update workers/porter/worker.mjs on the Windows PC and restart it before stopping a running job safely."
+            : "The Windows worker is offline, so the current automation cannot be stopped safely.",
+        });
+        return;
+      }
+      if (settings?.automationActive !== true || settings?.activeAutomationJobId !== String(id)) {
+        res.status(409).json({
+          error: "WorkerStateMismatch",
+          message: "The Windows worker does not confirm that this job is its active automation. Keep the phone connected and refresh the Porter status before retrying.",
         });
         return;
       }
@@ -995,6 +1062,7 @@ adminRouter.post("/:id/cancel", async (req: ScopedRequest, res) => {
     const reset = await resetPorterJobForPendingOrder(primaryOrderObjectId, {
       forceRunning: stoppingRunningWorker,
       expectedJobId: String(id),
+      preserveConnection: stoppingRunningWorker,
     });
     if (!reset.ok) {
       res.status(409).json({ error: "InvalidJobState", message: reset.message });
@@ -1007,6 +1075,7 @@ adminRouter.post("/:id/cancel", async (req: ScopedRequest, res) => {
       order: { status: "pending", porterDispatch: null },
       affectedOrderCount: reset.affectedOrderObjectIds?.length ?? 1,
       workerStopRequested: reset.workerStopRequested === true,
+      automationCancelRequested: reset.automationCancelRequested === true,
     });
   } catch (error) {
     porterRequestLogger(req).error({ err: error }, "Failed to cancel Porter booking job");
@@ -1144,10 +1213,29 @@ workerRouter.get("/porter-setup/worker-state", async (req: any, res) => {
   try {
     const { setupSettings } = await getPorterCollections();
     const settings = await setupSettings.findOne({ _id: PORTER_SETUP_ID as any });
-    res.json({ shouldRunWorker: settings?.desiredWorkerRunning === true });
+    res.json({
+      shouldRunWorker: settings?.desiredWorkerRunning === true,
+      automationQueuePaused: settings?.automationQueuePaused === true,
+    });
   } catch (error) {
     porterRequestLogger(req).error({ err: error }, "Porter worker could not read its requested state");
     res.status(500).json({ error: "InternalError", message: "Could not read the requested worker state." });
+  }
+});
+
+workerRouter.get("/porter-jobs/:id/cancel-status", async (req: any, res) => {
+  try {
+    const id = jobIdFromParam(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: "ValidationError", message: "Invalid Porter job ID." });
+      return;
+    }
+    const { jobs } = await getPorterCollections();
+    const job = await jobs.findOne({ _id: id }, { projection: { status: 1 } });
+    res.json({ cancelRequested: !job || job.status === "cancelled" });
+  } catch (error) {
+    porterRequestLogger(req).error({ err: error }, "Porter worker could not read its cancellation state");
+    res.status(500).json({ error: "InternalError", message: "Could not read the job cancellation state." });
   }
 });
 
@@ -1162,6 +1250,7 @@ workerRouter.post("/porter-setup/heartbeat", async (req: any, res) => {
     const now = new Date();
     const reportedScrcpyActive = req.body?.scrcpyActive === true;
     const reportedPhoneConnected = req.body?.phoneConnected === true;
+    const workerSupportsScriptCancel = req.body?.supportsScriptCancel === true;
     const activeUpdate = await setupSettings.updateOne(
       { _id: PORTER_SETUP_ID as any, desiredWorkerRunning: true },
       {
@@ -1169,6 +1258,7 @@ workerRouter.post("/porter-setup/heartbeat", async (req: any, res) => {
           workerLastSeen: now,
           scrcpyActive: reportedScrcpyActive,
           phoneConnected: reportedPhoneConnected,
+          workerSupportsScriptCancel,
         },
       },
     );
@@ -1180,6 +1270,8 @@ workerRouter.post("/porter-setup/heartbeat", async (req: any, res) => {
             workerLastSeen: now,
             scrcpyActive: false,
             phoneConnected: false,
+            workerSupportsScriptCancel: false,
+            automationQueuePaused: false,
           },
         },
       );
@@ -1198,6 +1290,7 @@ workerRouter.post("/porter-setup/heartbeat", async (req: any, res) => {
     res.json({
       folderPath: String(settings?.folderPath ?? ""),
       folderPathCleared: settings?.folderPathCleared === true,
+      automationQueuePaused: settings?.automationQueuePaused === true,
     });
   } catch (error) {
     porterRequestLogger(req).error({ err: error }, "Porter worker heartbeat failed");
@@ -1304,7 +1397,7 @@ workerRouter.post("/porter-setup/commands/:id/result", async (req: any, res) => 
     if (command.type === "disconnect_mobile" && finalStatus === "succeeded") {
       await setupSettings.updateOne(
         { _id: PORTER_SETUP_ID as any },
-        { $set: { scrcpyActive: false, phoneConnected: false, desiredWorkerRunning: false } },
+        { $set: { scrcpyActive: false, phoneConnected: false, desiredWorkerRunning: false, automationQueuePaused: false } },
       );
     } else if (command.type === "connect_mobile") {
       await setupSettings.updateOne(
@@ -1331,7 +1424,7 @@ workerRouter.get("/porter-jobs/next", async (req: any, res) => {
       res.json({ job: null });
       return;
     }
-    const { jobs } = await getPorterCollections();
+    const { jobs, setupSettings } = await getPorterCollections();
     const headerWorkerVersion = String(req.headers?.["x-porter-worker-version"] ?? "").trim();
     const queryWorkerVersion = String(req.query?.workerVersion ?? "").trim();
     const workerVersion = safePorterWorkerVersion(queryWorkerVersion || headerWorkerVersion);
@@ -1456,6 +1549,15 @@ workerRouter.get("/porter-jobs/next", async (req: any, res) => {
       payloadStopCount: validatedPayloadDiagnostics.stopCount,
       stopCoordinates: validatedPayloadDiagnostics.stops,
     }, "Porter job claimed by phone worker");
+    await setupSettings.updateOne(
+      { _id: PORTER_SETUP_ID as any },
+      {
+        $set: {
+          automationActive: true,
+          activeAutomationJobId: String(job._id),
+        },
+      },
+    );
     await syncPorterJobToOrder(job);
     res.json({
       job: {
@@ -1472,6 +1574,40 @@ workerRouter.get("/porter-jobs/next", async (req: any, res) => {
   }
 });
 
+workerRouter.post("/porter-jobs/:id/cancel-ack", async (req: any, res) => {
+  try {
+    const id = jobIdFromParam(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: "ValidationError", message: "Invalid Porter job ID." });
+      return;
+    }
+    const { jobs, setupSettings } = await getPorterCollections();
+    const job = await jobs.findOne({ _id: id, status: "cancelled" }, { projection: { _id: 1 } });
+    if (!job) {
+      res.status(409).json({ error: "InvalidJobState", message: "This Porter job was not cancelled." });
+      return;
+    }
+    const acknowledged = await setupSettings.updateOne(
+      { _id: PORTER_SETUP_ID as any, activeAutomationJobId: String(id) },
+      {
+        $set: { automationActive: false, updatedAt: new Date() },
+        $unset: { activeAutomationJobId: "" },
+      },
+    );
+    if (acknowledged.matchedCount === 0) {
+      res.status(409).json({
+        error: "InvalidAutomationState",
+        message: "The active Porter job does not match this cancellation.",
+      });
+      return;
+    }
+    res.json({ acknowledged: true });
+  } catch (error) {
+    porterRequestLogger(req).error({ err: error }, "Porter worker could not acknowledge a stopped automation");
+    res.status(500).json({ error: "InternalError", message: "Could not acknowledge the stopped automation." });
+  }
+});
+
 workerRouter.post("/porter-jobs/:id/result", async (req: any, res) => {
   try {
     const id = jobIdFromParam(req.params.id);
@@ -1484,7 +1620,7 @@ workerRouter.post("/porter-jobs/:id/result", async (req: any, res) => {
       res.status(400).json({ error: "ValidationError", message: "Worker result must be ready_for_review or failed." });
       return;
     }
-    const { jobs } = await getPorterCollections();
+    const { jobs, setupSettings } = await getPorterCollections();
     const existing = await jobs.findOne({ _id: id, status: "running" });
     if (!existing) {
       res.status(409).json({ error: "InvalidJobState", message: "This job is no longer running." });
@@ -1529,6 +1665,13 @@ workerRouter.post("/porter-jobs/:id/result", async (req: any, res) => {
           finishedAt: now,
           updatedAt: now,
         },
+      },
+    );
+    await setupSettings.updateOne(
+      { _id: PORTER_SETUP_ID as any, activeAutomationJobId: String(id) },
+      {
+        $set: { automationActive: false, updatedAt: now },
+        $unset: { activeAutomationJobId: "" },
       },
     );
     const job = await jobs.findOne({ _id: id });
