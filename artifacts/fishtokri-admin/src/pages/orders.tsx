@@ -3356,10 +3356,21 @@ export default function Orders() {
   const handleStatusUpdate = async (
     targetOrder: any = selectedOrder,
     requestedStatus: string = editStatus,
+    forcePorterReset = false,
   ) => {
     const orderToUpdate = targetOrder;
     const nextStatus = requestedStatus;
     if (!orderToUpdate || !nextStatus) return;
+    if (forcePorterReset) {
+      if (nextStatus !== "pending" || adminScope.role !== "master_admin") return;
+      const orderCount = Math.max(1, Number(orderToUpdate.porterDispatch?.orderCount) || 1);
+      const confirmed = window.confirm(
+        `Force ${orderToUpdate.orderId ? `#${orderToUpdate.orderId}` : "this order"} back to Pending while Porter is running?\n\n` +
+        `This cancels the ${orderCount > 1 ? `merged ${orderCount}-order ` : ""}Porter job and requests the Windows worker to stop. ` +
+        `If a booking was already submitted on the phone, retrying may create a duplicate. Continue only if you have verified that no booking was submitted.`,
+      );
+      if (!confirmed) return;
+    }
     if (isFtwPaymentOnHold(orderToUpdate)) {
       toast({ title: "Payment pending", description: "This FTW order is on hold until payment is completed.", variant: "destructive" });
       return;
@@ -3412,7 +3423,13 @@ export default function Orders() {
         `${orderToUpdate.status} → ${nextStatus}` +
         (waTemplate ? ` | WA template: ${waTemplate}` : " | no WA notification")
       );
-      const updateResult = await apiFetch(`/api/orders/${orderToUpdate._id}`, { method: "PUT", body: JSON.stringify({ status: nextStatus }) });
+      const updateResult = await apiFetch(`/api/orders/${orderToUpdate._id}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          status: nextStatus,
+          ...(forcePorterReset ? { forcePorterReset: true } : {}),
+        }),
+      });
       logBorzoDispatchResult(String(orderToUpdate.orderId || orderToUpdate._id), updateResult.borzo);
       if (updateResult.borzo && !updateResult.borzo.success) {
         console.error(`[Borzo] ${orderToUpdate.orderId || orderToUpdate._id} was confirmed locally, but Borzo did not accept the order.`);
@@ -3432,7 +3449,9 @@ export default function Orders() {
             : movedOutOfDelivered
               ? "Previous payment info was cleared. Re-record payment when delivered again."
               : nextStatus === "pending" && deliveryProvider === "porter"
-                ? Number(updateResult.porterReset?.orderCount) > 1
+                ? updateResult.porterReset?.workerStopRequested === true
+                  ? `Force update applied. ${Number(updateResult.porterReset?.orderCount) || 1} order(s) returned to Pending and the Windows worker was asked to stop. Verify the phone before retrying.`
+                  : Number(updateResult.porterReset?.orderCount) > 1
                   ? `${updateResult.porterReset.orderCount} orders in the merged Porter booking were returned to Pending. Select them again to restart the route.`
                   : "Porter status reset. Accept again to start a fresh phone run."
                 : undefined,
@@ -8003,6 +8022,11 @@ export default function Orders() {
                           !((nextDayBlocked || preorderBlocked || isOtherDay) && otherDayBlocked.has(s))
                         );
                       const blocked = (nextDayBlocked || preorderBlocked || isOtherDay) && otherDayBlocked.has(editStatus);
+                      const forcePorterPending =
+                        adminScope.role === "master_admin" &&
+                        selectedOrder.status !== "pending" &&
+                        editStatus === "pending" &&
+                        selectedOrder.porterDispatch?.status === "running";
                       return (
                         <>
                           <div className="flex gap-2">
@@ -8028,12 +8052,28 @@ export default function Orders() {
                             </Select>
                             <Button
                               onClick={() => void handleStatusUpdate()}
-                              disabled={savingStatus || blocked || isFtwPaymentOnHold(selectedOrder) || editStatus === displayStatus(selectedOrder.status, selectedOrder.deliveryType)}
+                              disabled={savingStatus || blocked || forcePorterPending || isFtwPaymentOnHold(selectedOrder) || editStatus === displayStatus(selectedOrder.status, selectedOrder.deliveryType)}
                               className="bg-[#F05B4E] hover:bg-[#D94A3D] h-11 px-5 text-white font-bold rounded-xl"
                             >
                               {savingStatus ? "Saving..." : "Save status"}
                             </Button>
                           </div>
+                          {forcePorterPending && (
+                            <div className="rounded-xl border border-red-200 bg-red-50 p-3 space-y-2">
+                              <p className="text-xs font-medium text-red-800">
+                                Porter is still running. Force update cancels the merged job and asks the Windows worker to stop. Verify that no booking was submitted before retrying.
+                              </p>
+                              <Button
+                                type="button"
+                                variant="destructive"
+                                onClick={() => void handleStatusUpdate(selectedOrder, "pending", true)}
+                                disabled={savingStatus || blocked || isFtwPaymentOnHold(selectedOrder)}
+                                className="w-full"
+                              >
+                                {savingStatus ? "Stopping worker..." : "Force update to Pending"}
+                              </Button>
+                            </div>
+                          )}
                           {selectedOrder.status === "pending" && selectedOrder.deliveryType !== "takeaway" && editStatus === "delivered" && (
                             <p className="text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-100 rounded-lg px-3 py-2">
                               Direct delivery skips acceptance and Borzo dispatch. Use this for orders delivered by your own porter.

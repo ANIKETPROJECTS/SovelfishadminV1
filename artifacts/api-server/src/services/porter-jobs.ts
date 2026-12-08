@@ -133,8 +133,44 @@ export async function syncPorterJobToOrder(job: any) {
   return summary;
 }
 
-export async function resetPorterJobForPendingOrder(orderObjectId: string) {
+async function requestPorterWorkerStop() {
+  const { setupCommands, setupSettings } = await getPorterCollections();
+  const now = new Date();
+  await setupCommands.updateMany(
+    {
+      type: { $in: ["connect_mobile", "disconnect_mobile"] },
+      status: { $in: ["queued", "running"] },
+    },
+    {
+      $set: {
+        status: "cancelled",
+        cancelRequested: true,
+        message: "Porter worker stop requested while returning an order to Pending.",
+        updatedAt: now,
+        finishedAt: now,
+      },
+    },
+  );
+  await setupSettings.updateOne(
+    { _id: "scrcpy" as any },
+    {
+      $set: {
+        desiredWorkerRunning: false,
+        scrcpyActive: false,
+        phoneConnected: false,
+        updatedAt: now,
+      },
+    },
+    { upsert: true },
+  );
+}
+
+export async function resetPorterJobForPendingOrder(
+  orderObjectId: string,
+  options: { forceRunning?: boolean } = {},
+) {
   const { jobs, orders } = await getPorterCollections();
+  const forceRunning = options.forceRunning === true;
   let existing = await jobs.findOne({
     orderObjectIds: orderObjectId,
     mergedIntoJobId: { $exists: false },
@@ -143,11 +179,19 @@ export async function resetPorterJobForPendingOrder(orderObjectId: string) {
   if (existing?.mergedIntoJobId) {
     existing = await jobs.findOne({ _id: existing.mergedIntoJobId });
   }
-  if (!existing) return { ok: true as const, affectedOrderObjectIds: [orderObjectId] };
+  if (!existing) {
+    return {
+      ok: true as const,
+      affectedOrderObjectIds: [orderObjectId],
+      forced: false,
+      workerStopRequested: false,
+    };
+  }
   const affectedOrderObjectIds = Array.isArray(existing.orderObjectIds) && existing.orderObjectIds.length > 0
     ? [...new Set(existing.orderObjectIds.map(String))]
     : [String(existing.orderObjectId ?? orderObjectId)];
-  if (existing.status === "running") {
+  const workerStopRequested = existing.status === "running" && forceRunning;
+  if (existing.status === "running" && !forceRunning) {
     return {
       ok: false as const,
       message: "Porter is still processing this order. Wait for it to finish before returning the order to Pending.",
@@ -159,7 +203,10 @@ export async function resetPorterJobForPendingOrder(orderObjectId: string) {
       message: "This Porter booking is already marked booked. Do not reset it to Pending because that could create a duplicate booking.",
     };
   }
-  if (!["queued", "ready_for_review", "failed", "cancelled"].includes(String(existing.status))) {
+  if (
+    !["queued", "ready_for_review", "failed", "cancelled"].includes(String(existing.status)) &&
+    !(existing.status === "running" && forceRunning)
+  ) {
     return { ok: false as const, message: "The Porter job is in an unsupported state and cannot be reset safely." };
   }
   if (
@@ -167,17 +214,27 @@ export async function resetPorterJobForPendingOrder(orderObjectId: string) {
     existing.requeueOnPending === true &&
     affectedOrderObjectIds.length === 1
   ) {
-    return { ok: true as const, affectedOrderObjectIds };
+    return {
+      ok: true as const,
+      affectedOrderObjectIds,
+      forced: false,
+      workerStopRequested: false,
+    };
   }
 
   const now = new Date();
+  if (workerStopRequested) {
+    await requestPorterWorkerStop();
+  }
   const reset = await jobs.updateOne(
     { _id: existing._id, status: existing.status },
     {
       $set: {
         status: "cancelled",
         payload: null,
-        errorMessage: "Order returned to Pending; it will be queued again when accepted.",
+        errorMessage: workerStopRequested
+          ? "An administrator force-returned the order to Pending while Porter was running. Worker stop requested; verify the phone before retrying."
+          : "Order returned to Pending; it will be queued again when accepted.",
         requeueOnPending: true,
         orderObjectIds: [String(existing.orderObjectId ?? orderObjectId)],
         updatedAt: now,
@@ -197,12 +254,22 @@ export async function resetPorterJobForPendingOrder(orderObjectId: string) {
         $set: { status: "pending", updatedAt: now },
       },
     );
-    return { ok: true as const, affectedOrderObjectIds };
+    return {
+      ok: true as const,
+      affectedOrderObjectIds,
+      forced: workerStopRequested,
+      workerStopRequested,
+    };
   }
 
   const latest = await jobs.findOne({ orderObjectId });
   if (!latest || (latest.status === "cancelled" && latest.requeueOnPending === true)) {
-    return { ok: true as const, affectedOrderObjectIds };
+    return {
+      ok: true as const,
+      affectedOrderObjectIds,
+      forced: false,
+      workerStopRequested: false,
+    };
   }
   if (latest.status === "running") {
     return {

@@ -2712,10 +2712,23 @@ router.put("/:id", async (req: ScopedRequest, res) => {
       cancellationReason,
       walletTopup,
       walletAdjustment,
+      forcePorterReset,
       isExpress,
       orderType,
       nextDayOrder,
     } = req.body;
+    if (forcePorterReset !== undefined && typeof forcePorterReset !== "boolean") {
+      res.status(400).json({ error: "ValidationError", message: "forcePorterReset must be a boolean." });
+      return;
+    }
+    if (forcePorterReset === true && String(status ?? "") !== "pending") {
+      res.status(400).json({ error: "ValidationError", message: "A forced Porter reset is only available when returning an order to Pending." });
+      return;
+    }
+    if (forcePorterReset === true && !req.scope?.isMaster) {
+      res.status(403).json({ error: "Forbidden", message: "Only a Master Admin can force-reset a running Porter job." });
+      return;
+    }
     if (status !== undefined && !VALID_ORDER_STATUSES.has(String(status))) {
       res.status(400).json({ error: "ValidationError", message: `Invalid order status: ${status}` });
       return;
@@ -3161,17 +3174,27 @@ router.put("/:id", async (req: ScopedRequest, res) => {
     }
 
     let porterResetOrderCount = 0;
+    let porterResetForced = false;
+    let porterWorkerStopRequested = false;
     const resettingPorterForPending =
       String(status ?? "") === "pending" &&
       String(prev.status ?? "") !== "pending" &&
       getDeliveryProvider() === "porter";
+    if (forcePorterReset === true && !resettingPorterForPending) {
+      res.status(409).json({ error: "PorterJobNotResettable", message: "This order is not eligible for a forced Porter reset." });
+      return;
+    }
     if (resettingPorterForPending) {
-      const reset = await resetPorterJobForPendingOrder(String(oid));
+      const reset = await resetPorterJobForPendingOrder(String(oid), {
+        forceRunning: forcePorterReset === true,
+      });
       if (!reset.ok) {
         res.status(409).json({ error: "PorterJobNotResettable", message: reset.message });
         return;
       }
       porterResetOrderCount = reset.affectedOrderObjectIds?.length ?? 1;
+      porterResetForced = reset.forced === true;
+      porterWorkerStopRequested = reset.workerStopRequested === true;
     }
 
     const orderUpdate: Record<string, any> = { $set: update };
@@ -3605,7 +3628,15 @@ router.put("/:id", async (req: ScopedRequest, res) => {
       order: result,
       ...(borzoResult ? { borzo: borzoResult } : {}),
       ...(porterResult ? { porter: porterResult } : {}),
-      ...(porterResetOrderCount > 1 ? { porterReset: { orderCount: porterResetOrderCount } } : {}),
+      ...(porterResetOrderCount > 1 || forcePorterReset === true
+        ? {
+            porterReset: {
+              orderCount: porterResetOrderCount,
+              forced: porterResetForced,
+              workerStopRequested: porterWorkerStopRequested,
+            },
+          }
+        : {}),
     });
 
     // --- WhatsApp notifications (fire-and-forget, never blocks the response) ---
