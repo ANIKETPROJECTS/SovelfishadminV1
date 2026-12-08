@@ -1224,9 +1224,40 @@ workerRouter.get("/porter-jobs/next", async (req: any, res) => {
       return;
     }
     const { jobs } = await getPorterCollections();
+    const headerWorkerVersion = String(req.headers?.["x-porter-worker-version"] ?? "").trim();
+    const queryWorkerVersion = String(req.query?.workerVersion ?? "").trim();
+    const workerVersion = safePorterWorkerVersion(queryWorkerVersion || headerWorkerVersion);
+    const workerVersionSource = queryWorkerVersion
+      ? "query"
+      : headerWorkerVersion
+        ? "header"
+        : "missing";
+    const workerInstanceId = safePorterWorkerInstanceId(
+      req.query?.workerInstanceId ?? req.headers?.["x-porter-worker-instance"],
+    );
+    const claimFilter: Record<string, any> = {
+      status: "queued",
+      payload: { $ne: null },
+    };
+    if (workerVersion !== PORTER_WORKER_PROTOCOL_VERSION) {
+      claimFilter.$expr = {
+        $lte: [
+          {
+            $size: {
+              $cond: [
+                { $isArray: "$orderObjectIds" },
+                "$orderObjectIds",
+                [],
+              ],
+            },
+          },
+          1,
+        ],
+      };
+    }
     const now = new Date();
     const job = await jobs.findOneAndUpdate(
-      { status: "queued", payload: { $ne: null } },
+      claimFilter,
       {
         $set: { status: "running", startedAt: now, updatedAt: now, errorMessage: "" },
         $inc: { attempts: 1 },
@@ -1240,17 +1271,6 @@ workerRouter.get("/porter-jobs/next", async (req: any, res) => {
     const expectedStopCount = Array.isArray(job.orderObjectIds) && job.orderObjectIds.length > 0
       ? job.orderObjectIds.length
       : 1;
-    const headerWorkerVersion = String(req.headers?.["x-porter-worker-version"] ?? "").trim();
-    const queryWorkerVersion = String(req.query?.workerVersion ?? "").trim();
-    const workerVersion = safePorterWorkerVersion(queryWorkerVersion || headerWorkerVersion);
-    const workerVersionSource = queryWorkerVersion
-      ? "query"
-      : headerWorkerVersion
-        ? "header"
-        : "missing";
-    const workerInstanceId = safePorterWorkerInstanceId(
-      req.query?.workerInstanceId ?? req.headers?.["x-porter-worker-instance"],
-    );
     const payloadDiagnostics = porterPayloadDiagnostics(job.payload);
     if (expectedStopCount > 1 && workerVersion !== PORTER_WORKER_PROTOCOL_VERSION) {
       const failedAt = new Date();
