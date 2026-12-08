@@ -66,12 +66,57 @@ function publicJob(job: any) {
   };
 }
 
-function safeLogLines(value: unknown): string[] {
+function porterPayloadDiagnostics(payload: any) {
+  const isMerged = Array.isArray(payload?.Stops);
+  const stops = isMerged ? payload.Stops : [payload];
+  return {
+    shape: isMerged ? "Stops[]" : "single",
+    stopCount: stops.length,
+    stops: stops.map((stop: any, index: number) => {
+      const latitude = Number(stop?.Lat);
+      const longitude = Number(stop?.Lng);
+      const hasLatitude = stop?.Lat !== undefined && stop?.Lat !== null && String(stop.Lat).trim() !== "";
+      const hasLongitude = stop?.Lng !== undefined && stop?.Lng !== null && String(stop.Lng).trim() !== "";
+      return {
+        stop: index + 1,
+        hasLatitude,
+        hasLongitude,
+        coordinatesValid: hasLatitude && hasLongitude &&
+          Number.isFinite(latitude) && latitude >= -90 && latitude <= 90 &&
+          Number.isFinite(longitude) && longitude >= -180 && longitude <= 180,
+      };
+    }),
+  };
+}
+
+function porterOrderRefs(job: any): string[] {
+  if (Array.isArray(job?.orderIds)) return job.orderIds.map(String).filter(Boolean).slice(0, 20);
+  return String(job?.orderId ?? "").split(",").map((value) => value.trim()).filter(Boolean).slice(0, 20);
+}
+
+function redactPorterText(value: unknown, payload: any): string {
+  let text = String(value ?? "");
+  const stops = Array.isArray(payload?.Stops) ? payload.Stops : [payload];
+  for (const stop of stops) {
+    for (const sensitive of [stop?.Lat, stop?.Lng, stop?.House, stop?.RName, stop?.RPhone]) {
+      const secret = String(sensitive ?? "");
+      if (secret) text = text.split(secret).join("[redacted]");
+    }
+  }
+  return text;
+}
+
+function safeLogLines(value: unknown, payload?: any): string[] {
   if (!Array.isArray(value)) return [];
   return value
     .slice(-50)
-    .map((line) => String(line ?? "").slice(0, 1200))
+    .map((line) => redactPorterText(String(line ?? "").slice(0, 1200), payload))
     .filter(Boolean);
+}
+
+function porterClientTraceId(req: any): string | undefined {
+  const value = String(req.headers?.["x-porter-trace-id"] ?? "").trim();
+  return /^[a-zA-Z0-9-]{16,80}$/.test(value) ? value : undefined;
 }
 
 function constantTimeWorkerTokenMatches(candidate: string, expected: string): boolean {
@@ -617,10 +662,14 @@ adminRouter.post("/merge", async (req: ScopedRequest, res) => {
     res.status(409).json({ error: "ProviderMismatch", message: "Porter merge is disabled while Borzo is selected." });
     return;
   }
+  const clientTraceId = porterClientTraceId(req);
+  let selectedCount = 0;
+  let orderRefs: string[] = [];
   try {
     const requestedIds = Array.isArray(req.body?.orderIds)
       ? req.body.orderIds.map((id: unknown) => String(id ?? "").trim()).filter(Boolean)
       : [];
+    selectedCount = requestedIds.length;
     if (requestedIds.length < 2) {
       res.status(400).json({ error: "ValidationError", message: "Select at least two orders for a merged Porter booking." });
       return;
@@ -642,6 +691,7 @@ adminRouter.post("/merge", async (req: ScopedRequest, res) => {
     }).toArray();
     const foundById = new Map(foundOrders.map((order: any) => [String(order._id), order]));
     const selectedOrders = objectIds.map((id: any) => foundById.get(String(id))).filter(Boolean) as any[];
+    orderRefs = selectedOrders.map((order) => String(order.orderId ?? order._id)).slice(0, 20);
     if (selectedOrders.length !== requestedIds.length) {
       res.status(404).json({ error: "NotFound", message: "One or more selected orders were not found." });
       return;
@@ -690,6 +740,17 @@ adminRouter.post("/merge", async (req: ScopedRequest, res) => {
     }
 
     const job = await enqueuePorterJobForOrders(selectedOrders);
+    const payloadDiagnostics = porterPayloadDiagnostics(job.payload);
+    req.log.info({
+      clientTraceId,
+      serverRequestId: req.id,
+      jobId: String(job._id ?? ""),
+      orderRefs,
+      selectedCount: requestedIds.length,
+      payloadShape: payloadDiagnostics.shape,
+      payloadStopCount: payloadDiagnostics.stopCount,
+      stopCoordinates: payloadDiagnostics.stops,
+    }, "Porter merge queued");
     res.status(201).json({
       job: publicJob(job),
       orders: selectedOrders.map((order) => ({
@@ -704,14 +765,36 @@ adminRouter.post("/merge", async (req: ScopedRequest, res) => {
     }
   } catch (error: any) {
     if (error?.code === "PORTER_BATCH_CONFLICT") {
+      req.log.warn({
+        clientTraceId,
+        serverRequestId: req.id,
+        selectedCount,
+        orderRefs,
+        errorCode: String(error.code),
+        reason: String(error.message ?? "").slice(0, 300),
+      }, "Porter merge rejected");
       res.status(409).json({ error: "MergeConflict", message: error.message });
       return;
     }
     if (error?.code === "PORTER_BATCH_INVALID") {
+      req.log.warn({
+        clientTraceId,
+        serverRequestId: req.id,
+        selectedCount,
+        orderRefs,
+        errorCode: String(error.code),
+        reason: String(error.message ?? "").slice(0, 300),
+      }, "Porter merge payload rejected");
       res.status(400).json({ error: "ValidationError", message: error.message });
       return;
     }
-    req.log.error({ err: error }, "Failed to queue a merged Porter booking");
+    req.log.error({
+      err: error,
+      clientTraceId,
+      serverRequestId: req.id,
+      selectedCount,
+      orderRefs,
+    }, "Failed to queue a merged Porter booking");
     res.status(500).json({ error: "InternalError", message: "Failed to queue the merged Porter booking." });
   }
 });
@@ -1147,6 +1230,17 @@ workerRouter.get("/porter-jobs/next", async (req: any, res) => {
       : 1;
     const payloadCheck = validatePorterJobPayload(job.payload, expectedStopCount);
     if (!payloadCheck.valid) {
+      const payloadDiagnostics = porterPayloadDiagnostics(job.payload);
+      req.log.error({
+        serverRequestId: req.id,
+        jobId: String(job._id),
+        orderRefs: porterOrderRefs(job),
+        expectedStopCount,
+        payloadShape: payloadDiagnostics.shape,
+        payloadStopCount: payloadDiagnostics.stopCount,
+        stopCoordinates: payloadDiagnostics.stops,
+        reason: payloadCheck.errorMessage,
+      }, "Porter job payload rejected before phone worker claim");
       const failedAt = new Date();
       await jobs.updateOne(
         { _id: job._id, status: "running" },
@@ -1165,11 +1259,22 @@ workerRouter.get("/porter-jobs/next", async (req: any, res) => {
       res.json({ job: null });
       return;
     }
+    const payloadDiagnostics = porterPayloadDiagnostics(payloadCheck.payload);
+    req.log.info({
+      serverRequestId: req.id,
+      jobId: String(job._id),
+      orderRefs: porterOrderRefs(job),
+      expectedStopCount,
+      payloadShape: payloadDiagnostics.shape,
+      payloadStopCount: payloadDiagnostics.stopCount,
+      stopCoordinates: payloadDiagnostics.stops,
+    }, "Porter job claimed by phone worker");
     await syncPorterJobToOrder(job);
     res.json({
       job: {
         id: String(job._id),
         orderId: String(job.orderId ?? ""),
+        orderCount: expectedStopCount,
         attempts: Number(job.attempts) || 0,
         payload: payloadCheck.payload,
       },
@@ -1200,8 +1305,9 @@ workerRouter.post("/porter-jobs/:id/result", async (req: any, res) => {
     }
     const now = new Date();
     const errorMessage = status === "failed"
-      ? String(req.body?.errorMessage ?? "Porter automation failed.").trim().slice(0, 500)
+      ? redactPorterText(String(req.body?.errorMessage ?? "Porter automation failed.").trim().slice(0, 500), existing.payload)
       : "";
+    const diagnosticLog = safeLogLines(req.body?.log, existing.payload);
     const requestedAttempts = Number(req.body?.attempts);
     const attempts = Number.isFinite(requestedAttempts)
       ? Math.max(Number(existing.attempts) || 1, Math.min((Number(existing.attempts) || 1) + 1, requestedAttempts))
@@ -1213,7 +1319,7 @@ workerRouter.post("/porter-jobs/:id/result", async (req: any, res) => {
           status,
           errorMessage,
           attempts,
-          log: safeLogLines(req.body?.log),
+          log: diagnosticLog,
           payload: null,
           finishedAt: now,
           updatedAt: now,
@@ -1222,6 +1328,23 @@ workerRouter.post("/porter-jobs/:id/result", async (req: any, res) => {
     );
     const job = await jobs.findOne({ _id: id });
     if (job) await syncPorterJobToOrder(job);
+    const resultLogFields = {
+      serverRequestId: req.id,
+      jobId: String(existing._id),
+      orderRefs: porterOrderRefs(existing),
+      status,
+      attempts,
+      diagnosticLineCount: diagnosticLog.length,
+      ...(status === "failed" ? {
+        errorMessage,
+        diagnosticTail: diagnosticLog.slice(-8),
+      } : {}),
+    };
+    if (status === "failed") {
+      req.log.warn(resultLogFields, "Porter phone worker reported a failed booking");
+    } else {
+      req.log.info(resultLogFields, "Porter phone worker reached review screen");
+    }
     res.json({ accepted: true, status: job?.status });
   } catch (error) {
     req.log.error({ err: error }, "Porter worker could not report a booking result");

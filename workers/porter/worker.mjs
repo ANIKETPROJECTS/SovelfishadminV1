@@ -83,6 +83,29 @@ function validatePayload(payload) {
   return validateStopPayload(payload);
 }
 
+function payloadDiagnostics(payload) {
+  const merged = Array.isArray(payload?.Stops);
+  const stops = merged ? payload.Stops : [payload];
+  return {
+    payloadShape: merged ? "Stops[]" : "single",
+    payloadStopCount: stops.length,
+    stopCoordinates: stops.map((stop, index) => {
+      const latitude = Number(stop?.Lat);
+      const longitude = Number(stop?.Lng);
+      const hasLatitude = stop?.Lat !== undefined && stop?.Lat !== null && String(stop.Lat).trim() !== "";
+      const hasLongitude = stop?.Lng !== undefined && stop?.Lng !== null && String(stop.Lng).trim() !== "";
+      return {
+        stop: index + 1,
+        hasLatitude,
+        hasLongitude,
+        coordinatesValid: hasLatitude && hasLongitude &&
+          Number.isFinite(latitude) && latitude >= -90 && latitude <= 90 &&
+          Number.isFinite(longitude) && longitude >= -180 && longitude <= 180,
+      };
+    }),
+  };
+}
+
 function runCommand(executable, args, options = {}) {
   return new Promise((resolve) => {
     let stdout = "";
@@ -480,16 +503,27 @@ async function main() {
 
   async function processJob(job) {
     const payload = job.payload;
-    console.info(`[${new Date().toISOString()}] [Porter Worker] Claimed job ${job.id} for order ${job.orderId}.`);
+    const payloadSummary = payloadDiagnostics(payload);
+    console.info(`[${new Date().toISOString()}] [Porter Worker] Job claimed`, {
+      jobId: String(job.id ?? ""),
+      orderRefs: String(job.orderId ?? "").split(",").map((value) => value.trim()).filter(Boolean),
+      selectedOrderCount: Number(job.orderCount) || payloadSummary.payloadStopCount,
+      ...payloadSummary,
+    });
     const invalid = validatePayload(payload);
     if (invalid) {
+      console.error(`[${new Date().toISOString()}] [Porter Worker] Payload rejected before ADB`, {
+        jobId: String(job.id ?? ""),
+        selectedOrderCount: Number(job.orderCount) || null,
+        ...payloadSummary,
+        reason: invalid,
+      });
       await report(job.id, {
         status: "failed",
         errorMessage: invalid,
         attempts: 1,
         log: [],
       });
-      console.log(`Job ${job.orderId}: failed validation; see the order in the admin app.`);
       return;
     }
 
@@ -603,11 +637,19 @@ async function main() {
     }
     try {
       await report(job.id, finalResult);
-      console.log(
-        `Job ${job.orderId}: ${finalResult.status === "ready_for_review" ? "ready for your review on the phone" : "failed; check the admin order"}.`,
-      );
+      console.info(`[${new Date().toISOString()}] [Porter Worker] Job result reported`, {
+        jobId: String(job.id ?? ""),
+        orderRefs: String(job.orderId ?? "").split(",").map((value) => value.trim()).filter(Boolean),
+        status: finalResult.status,
+        attempts: finalResult.attempts,
+        errorMessage: finalResult.errorMessage || undefined,
+        diagnosticLineCount: finalResult.log.length,
+      });
     } catch {
-      console.error(`Job ${job.orderId}: could not report its result to the CRM; check connectivity.`);
+      console.error(`[${new Date().toISOString()}] [Porter Worker] Could not report job result`, {
+        jobId: String(job.id ?? ""),
+        orderRefs: String(job.orderId ?? "").split(",").map((value) => value.trim()).filter(Boolean),
+      });
     }
     if (stopsFile) {
       try { rmSync(stopsFile, { force: true }); } catch { /* best-effort temp cleanup */ }

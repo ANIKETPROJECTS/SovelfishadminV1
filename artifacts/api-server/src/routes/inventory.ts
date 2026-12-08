@@ -1348,11 +1348,11 @@ async function expandOrderItems(
     return true;
   }
 
-  // Log the raw item keys so we can see exactly what field names the customer app sends
+  // Keep per-order payload diagnostics out of normal production logs.
   if (rawItems.length > 0) {
-    logger.info(
-      { sampleItem: rawItems[0], allKeys: Object.keys(rawItems[0] as any), totalItems: rawItems.length },
-      "expandOrderItems: raw item sample"
+    logger.debug(
+      { itemCount: rawItems.length, itemFields: Object.keys(rawItems[0] as any) },
+      "expandOrderItems: input shape"
     );
   }
 
@@ -1876,34 +1876,7 @@ export async function autoDeductUndedcutedOrders(
     return;
   }
 
-  // Log a sample of raw order structure so we can see what customer-app orders look like
-  if (orders.length > 0) {
-    const sample = orders[0] as any;
-    logger.info(
-      {
-        totalOrders: orders.length,
-        sampleOrderId: String(sample._id),
-        sampleStatus: sample.status,
-        sampleSubHubId: sample.subHubId,
-        sampleSubHubName: sample.subHubName,
-        sampleInventoryDeducted: sample.inventoryDeducted,
-        sampleItemCount: Array.isArray(sample.items) ? sample.items.length : "N/A",
-        sampleItemFields: Array.isArray(sample.items) && sample.items.length > 0
-          ? Object.keys(sample.items[0])
-          : [],
-        sampleItem0: Array.isArray(sample.items) && sample.items.length > 0
-          ? sample.items[0]
-          : null,
-        allOrderIds: orders.map((o) => String(o._id)),
-        allStatuses: orders.map((o) => o.status),
-        allDeductedFlags: orders.map((o) => (o as any).inventoryDeducted),
-      },
-      "autoDeductUndedcutedOrders: called"
-    );
-  } else {
-    logger.info({ totalOrders: 0 }, "autoDeductUndedcutedOrders: called with empty list");
-    return;
-  }
+  if (orders.length === 0) return;
 
   const candidates = orders.filter(
     (o) =>
@@ -1912,11 +1885,11 @@ export async function autoDeductUndedcutedOrders(
       (o as any).isDeleted !== true &&
       !preexistingOrderIds!.has(String(o._id))
   );
-  logger.info(
-    { candidateCount: candidates.length, skippedCount: orders.length - candidates.length },
-    "autoDeductUndedcutedOrders: candidate filter"
-  );
   if (candidates.length === 0) return;
+  logger.info(
+    { candidateCount: candidates.length, scannedCount: orders.length },
+    "autoDeductUndedcutedOrders: processing eligible orders"
+  );
 
   for (const order of candidates) {
     try {
@@ -1932,7 +1905,7 @@ export async function autoDeductUndedcutedOrders(
         { returnDocument: "before" }
       );
       if (!claimed) {
-        logger.info({ orderId: String(order._id) }, "autoDeductUndedcutedOrders: already claimed — skipping");
+        logger.debug({ orderId: String(order._id) }, "autoDeductUndedcutedOrders: already claimed — skipping");
         continue;
       }
       // Serialize stock mutations so two orders for the same product don't both
@@ -2013,7 +1986,7 @@ export async function runInventoryBackgroundDeduction(): Promise<void> {
       await cursor.close();
     }
 
-    logger.info(
+    logger.debug(
       { candidateCount: candidates.length, protectedExistingCount, batchLimit: MAX_AUTO_DEDUCTION_BATCH_SIZE },
       "runInventoryBackgroundDeduction: scan complete"
     );

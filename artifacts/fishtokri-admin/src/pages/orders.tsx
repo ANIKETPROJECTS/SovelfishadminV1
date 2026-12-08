@@ -3156,19 +3156,32 @@ export default function Orders() {
 
       const data = await apiFetch(`/api/orders?${params}`);
       const loadedOrders = data.orders ?? [];
+      const porterJobs = new Map<string, {
+        dispatch: any;
+        orderRefs: string[];
+      }>();
       for (const order of loadedOrders) {
         const dispatch = order?.porterDispatch;
         if (!dispatch?.status) continue;
         const orderId = String(order.orderId ?? order._id ?? "");
         const jobId = String(dispatch.jobId ?? "");
+        const groupKey = jobId || `order:${String(order._id ?? orderId)}`;
+        const group = porterJobs.get(groupKey) ?? { dispatch, orderRefs: [] };
+        group.orderRefs.push(orderId);
+        porterJobs.set(groupKey, group);
+      }
+      for (const [groupKey, group] of porterJobs) {
+        const { dispatch, orderRefs } = group;
+        const jobId = String(dispatch.jobId ?? "");
         const updatedAt = String(dispatch.updatedAt ?? "");
         const errorMessage = String(dispatch.errorMessage ?? "").slice(0, 180);
         const signature = `${jobId}|${dispatch.status}|${updatedAt}|${errorMessage}`;
-        const key = String(order._id ?? orderId);
+        const key = groupKey;
         if (porterStatusLogRef.current.get(key) !== signature) {
-          console.info("[Porter][Browser] Job status observed", {
-            orderId,
+          console.info("[Porter][Browser] Job status changed", {
             jobId,
+            orderRefs,
+            orderCount: orderRefs.length,
             status: String(dispatch.status),
             updatedAt: updatedAt || null,
             error: errorMessage || undefined,
@@ -3952,14 +3965,17 @@ export default function Orders() {
 
     const orderIds = selected.map((order) => String(order._id));
     const orderNumbers = selected.map((order) => String(order.orderId || order._id));
+    const clientTraceId = crypto.randomUUID();
     setBatchSubmitting(true);
     try {
-      console.info("[Porter][Browser] Merge request started", {
+      console.info("[Porter][Browser] Merge submitted", {
+        clientTraceId,
         selectedCount: orderIds.length,
-        orderIds,
+        orderRefs: orderNumbers,
       });
       const result = await apiFetch("/api/porter-jobs/merge", {
         method: "POST",
+        headers: { "X-Porter-Trace-Id": clientTraceId },
         body: JSON.stringify({ orderIds }),
       });
       const returnedOrderIds = Array.isArray(result?.orders)
@@ -3967,7 +3983,8 @@ export default function Orders() {
         : [];
       const jobOrderCount = Number(result?.job?.orderCount);
       const hasAllSelectedOrders = orderIds.every((id) => returnedOrderIds.includes(id));
-      console.info("[Porter][Browser] Merge response", {
+      console.info("[Porter][Browser] Merge response received", {
+        clientTraceId,
         selectedCount: orderIds.length,
         jobId: String(result?.job?.id ?? ""),
         jobStatus: String(result?.job?.status ?? "unknown"),
@@ -3994,8 +4011,11 @@ export default function Orders() {
         description: `${orderNumbers.length} orders were accepted as one Porter booking with ${orderNumbers.length} customer stops. The phone flow will stop at Review Booking for you to check.`,
       });
     } catch (error: any) {
-      console.error("[Porter][Browser] Merge request failed or returned an incomplete group.", {
+      console.error("[Porter][Browser] Merge request failed", {
+        clientTraceId,
         selectedCount: orderIds.length,
+        orderRefs: orderNumbers,
+        message: String(error?.message ?? "Request failed").slice(0, 300),
         errorName: String(error?.name ?? "Error"),
       });
       toast({
