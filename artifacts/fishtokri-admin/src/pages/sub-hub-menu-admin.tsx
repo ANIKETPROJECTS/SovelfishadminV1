@@ -4671,6 +4671,18 @@ function CarouselModal({ isOpen, onClose, carousel, subHubId, onSaved, nextOrder
   );
 }
 
+function createInitialOfferCuttingOptions(product: any) {
+  const methods = Array.isArray(product?.cuttingMethods) ? product.cuttingMethods : [];
+  const names = [...new Set(methods
+    .map((method: any) => String(typeof method === "string" ? method : method?.name ?? "").trim())
+    .filter(Boolean))];
+  return names.map((name) => ({
+    id: globalThis.crypto?.randomUUID?.() ?? `offer-cut-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    name,
+    price: 0,
+  }));
+}
+
 function SectionModal({ isOpen, onClose, section, subHubId, onSaved, nextOrder = 1, allItems = [] }: any) {
   const { toast } = useToast();
   const isEditing = !!section;
@@ -4712,7 +4724,9 @@ function SectionModal({ isOpen, onClose, section, subHubId, onSaved, nextOrder =
             productId,
             priceOverride: saved?.priceOverride ?? null,
             isFree: saved?.isFree === true,
-            cuttingOptions: Array.isArray(saved?.cuttingOptions) ? saved.cuttingOptions : [],
+            cuttingOptions: Array.isArray(saved?.cuttingOptions)
+              ? saved.cuttingOptions
+              : createInitialOfferCuttingOptions(items.find((item: any) => String(item._id) === productId)),
           };
         }));
       }
@@ -4758,7 +4772,14 @@ function SectionModal({ isOpen, onClose, section, subHubId, onSaved, nextOrder =
     if (type === "offer_bulk") {
       setOfferItems((prev) => isSelected
         ? prev.filter((item) => item.productId !== id)
-        : [...prev, { productId: id, priceOverride: null, isFree: false, cuttingOptions: [] }]);
+        : [...prev, {
+            productId: id,
+            priceOverride: null,
+            isFree: false,
+            cuttingOptions: createInitialOfferCuttingOptions(
+              availableItems.find((item) => String(item._id) === id),
+            ),
+          }]);
     }
   };
 
@@ -4766,6 +4787,18 @@ function SectionModal({ isOpen, onClose, section, subHubId, onSaved, nextOrder =
     setOfferItems((current) => current.map((item) =>
       item.productId === productId ? { ...item, ...patch } : item,
     ));
+  };
+
+  const addCatalogCuttingMethod = (productId: string, name: string) => {
+    const id = globalThis.crypto?.randomUUID?.() ?? `offer-cut-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    setOfferItems((current) => current.map((item) => {
+      if (item.productId !== productId) return item;
+      const options = Array.isArray(item.cuttingOptions) ? item.cuttingOptions : [];
+      if (options.some((option: any) => String(option.name ?? "").trim().toLocaleLowerCase() === name.toLocaleLowerCase())) {
+        return item;
+      }
+      return { ...item, cuttingOptions: [...options, { id, name, price: 0 }] };
+    }));
   };
 
   const addOfferCuttingOption = (productId: string) => {
@@ -4849,12 +4882,17 @@ function SectionModal({ isOpen, onClose, section, subHubId, onSaved, nextOrder =
   );
 
   const itemLabel = type === "combos" ? "Combos" : type === "offer_bulk" ? "Bulk products" : "Products";
+  const isBulkSection = type === "offer_bulk";
 
   return (
     <Dialog open={isOpen} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className={`${type === "offer_bulk" ? "sm:max-w-[760px]" : "sm:max-w-[520px]"} max-h-[92vh] overflow-y-auto`}>
+      <DialogContent className={isBulkSection
+        ? "w-[96vw] max-w-[1280px] h-[92vh] max-h-[92vh] overflow-hidden flex flex-col"
+        : "sm:max-w-[520px] max-h-[92vh] overflow-y-auto"}>
         <DialogHeader><DialogTitle className="text-[#162B4D]">{isEditing ? "Edit Section" : "Add Section"}</DialogTitle></DialogHeader>
-        <form onSubmit={handleSubmit} className="space-y-4 pt-1">
+        <form onSubmit={handleSubmit} className={isBulkSection
+          ? "flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pt-1"
+          : "space-y-4 pt-1"}>
           <div className="space-y-1.5"><Label className="text-xs font-semibold text-gray-600">Section Title *</Label><Input required value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Today's Special" className="h-9" /></div>
           <div className="space-y-1.5"><Label className="text-xs font-semibold text-gray-600">Content Type</Label><Select value={type} onValueChange={handleTypeChange}><SelectTrigger className="h-9 text-sm"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="products">Products</SelectItem><SelectItem value="combos">Combos</SelectItem><SelectItem value="offer_bulk">Bulk</SelectItem></SelectContent></Select></div>
           <div className="grid grid-cols-2 gap-3">
@@ -4882,7 +4920,7 @@ function SectionModal({ isOpen, onClose, section, subHubId, onSaved, nextOrder =
               placeholder={`Search ${itemLabel.toLowerCase()}...`}
               className="h-8 text-xs"
             />
-            <div className="border border-gray-200 rounded-lg max-h-52 overflow-y-auto">
+            <div className={`border border-gray-200 rounded-lg ${isBulkSection ? "max-h-[58vh]" : "max-h-52"} overflow-y-auto`}>
               {loadingItems ? (
                 <div className="py-6 text-center text-xs text-gray-400">Loading {itemLabel.toLowerCase()}…</div>
               ) : filteredItems.length === 0 ? (
@@ -4898,6 +4936,11 @@ function SectionModal({ isOpen, onClose, section, subHubId, onSaved, nextOrder =
                       isFree: false,
                       cuttingOptions: [],
                     };
+                    const catalogCuttingMethods = Array.isArray(item.cuttingMethods)
+                      ? [...new Set(item.cuttingMethods
+                          .map((method: any) => String(typeof method === "string" ? method : method?.name ?? "").trim())
+                          .filter(Boolean))]
+                      : [];
                     const sourcePrice = item.discountedPrice ?? item.price;
                     return (
                       <div key={id} className="px-3 py-2.5">
@@ -4942,8 +4985,33 @@ function SectionModal({ isOpen, onClose, section, subHubId, onSaved, nextOrder =
                             </div>
 
                             <div className="space-y-2">
+                              {catalogCuttingMethods.length > 0 && (
+                                <div className="space-y-1.5">
+                                  <Label className="text-[11px] font-semibold text-gray-600">Existing product cutting methods</Label>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {catalogCuttingMethods.map((method: string, methodIndex: number) => {
+                                      const alreadyAdded = (offerConfig.cuttingOptions ?? []).some(
+                                        (option: any) => String(option.name ?? "").trim().toLocaleLowerCase() === method.toLocaleLowerCase(),
+                                      );
+                                      return (
+                                        <button
+                                          key={`${id}-catalog-cut-${methodIndex}`}
+                                          type="button"
+                                          onClick={() => addCatalogCuttingMethod(id, method)}
+                                          disabled={alreadyAdded}
+                                          data-testid={`button-copy-cutting-method-${id}-${methodIndex}`}
+                                          className="rounded-full border border-gray-200 bg-white px-2.5 py-1 text-[10px] text-gray-700 hover:border-amber-300 hover:bg-amber-50 disabled:cursor-default disabled:bg-gray-100 disabled:text-gray-400"
+                                        >
+                                          {alreadyAdded ? "Added: " : "Add: "}{method}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                  <p className="text-[10px] text-gray-400">Add a catalog method to make an independent copy for this Bulk section.</p>
+                                </div>
+                              )}
                               <div className="flex items-center justify-between gap-2">
-                                <Label className="text-[11px] font-semibold text-gray-600">Offer-only cutting methods / options</Label>
+                                <Label className="text-[11px] font-semibold text-gray-600">Bulk cutting methods / options</Label>
                                 <Button type="button" variant="outline" className="h-7 px-2 text-[11px]" onClick={() => addOfferCuttingOption(id)}>
                                   <Plus className="mr-1 h-3 w-3" /> Add option
                                 </Button>
@@ -4987,7 +5055,7 @@ function SectionModal({ isOpen, onClose, section, subHubId, onSaved, nextOrder =
                                   ))}
                                 </div>
                               )}
-                              <p className="text-[10px] text-gray-400">Option price is an extra charge in ₹. It defaults to free and never changes the product’s original cutting methods.</p>
+                              <p className="text-[10px] text-gray-400">The product’s current cutting methods are copied here when first selected. Edit or delete these section-only copies freely; changes never affect the product. Option price defaults to free.</p>
                             </div>
                           </div>
                         )}
