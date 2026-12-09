@@ -11,6 +11,11 @@ import { printHtmlWithQZ } from "@/lib/qz-print";
 import { getInvoicePaymentAmounts, isInvoicePaid } from "@/lib/invoice-payment-status.mjs";
 import { TIMESLOT_FEATURE_ENABLED } from "@/lib/feature-flags";
 
+const BUSINESS_NAME = "FRESH STOCK XCHANGE";
+const BUSINESS_MOBILE = "+91 9619590694";
+const BUSINESS_GST = "27ESQPK1758B1ZJ";
+const BUSINESS_FSSAI = "21526015003309";
+
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
 export function formatRupees(n: number) {
@@ -185,7 +190,7 @@ export function InvoiceModal({ order, onClose }: { order: any; onClose: () => vo
       ? `<div style="margin:4px 0;font-size:17px;"><b>Notes : ${order.notes}</b></div>`
       : "";
 
-    const headerHtml = `<div style="text-align:center;margin-bottom:4px;"><h2 style="font-size:22px;font-weight:800;margin:0 0 4px;">FRESH STOCK XCHANGE (ATHA FOODS Pvt Ltd)</h2><div style="font-size:14px;margin-top:4px;text-align:left;"><div><b>ADD :</b> Airoli</div><div><b>Mob No :</b> 9220200100</div><div><b>GST No :</b> 27AAOCA7628P1ZT</div><div><b>FSSAI No :</b> 21521066000481</div></div></div>`;
+    const headerHtml = `<div style="text-align:center;margin-bottom:4px;"><h2 style="font-size:22px;font-weight:800;margin:0 0 4px;">${BUSINESS_NAME}</h2><div style="font-size:14px;margin-top:4px;text-align:left;"><div><b>ADD :</b> Airoli</div><div><b>Mob No :</b> ${BUSINESS_MOBILE}</div><div><b>GST No :</b> ${BUSINESS_GST}</div><div><b>FSSAI No :</b> ${BUSINESS_FSSAI}</div></div></div>`;
     const commonInfoHtml =
       `<div style="border-top:2px solid #444;margin:8px 0;"></div>` +
       `<div style="margin:4px 0;font-size:17px;"><b>Invoice :</b> ${invoiceNo}</div>` +
@@ -212,7 +217,7 @@ export function InvoiceModal({ order, onClose }: { order: any; onClose: () => vo
       `<div style="border-top:2px solid #444;margin:8px 0;"></div>` +
       `<div style="display:flex;justify-content:space-between;font-size:15px;font-weight:700;margin:4px 0;"><span>Grand Total:</span><span>${grandTotal.toFixed(2)}</span></div>` +
       walletRow + paidDueRow + upiTxnRow +
-      `<div style="text-align:center;font-size:15px;color:#555;line-height:1.8;margin-top:14px;">Thank you for your business!<br/>For any query - 9220200100</div></div>`;
+      `<div style="text-align:center;font-size:15px;color:#555;line-height:1.8;margin-top:14px;">Thank you for your business!<br/>For any query - ${BUSINESS_MOBILE}</div></div>`;
 
     const kotBody =
       `<div style="padding:6px 10px;font-size:18px;color:#111;">` +
@@ -279,13 +284,13 @@ export function InvoiceModal({ order, onClose }: { order: any; onClose: () => vo
             <div className="bg-white max-w-md mx-auto p-5 text-[16px] text-gray-800 shadow-sm border border-gray-200 rounded">
               <div style={{ textAlign: "center", marginBottom: 4 }}>
                 <div style={{ fontSize: 18, fontWeight: 800, letterSpacing: "0.01em" }}>
-                  FRESH STOCK XCHANGE (ATHA FOODS Pvt Ltd)
+                  {BUSINESS_NAME}
                 </div>
                 <div style={{ marginTop: 5, fontSize: 11, lineHeight: 1.6, textAlign: "left" }}>
                   <div><b>ADD :</b> Airoli</div>
-                  <div><b>Mob No :</b> 9220200100</div>
-                  <div><b>GST No :</b> 27AAOCA7628P1ZT</div>
-                  <div><b>FSSAI No :</b> 21521066000481</div>
+                  <div><b>Mob No :</b> {BUSINESS_MOBILE}</div>
+                  <div><b>GST No :</b> {BUSINESS_GST}</div>
+                  <div><b>FSSAI No :</b> {BUSINESS_FSSAI}</div>
                 </div>
               </div>
               <div className="border-t-2 border-gray-500 my-2" />
@@ -411,7 +416,7 @@ export function InvoiceModal({ order, onClose }: { order: any; onClose: () => vo
               )}
               <div className="text-center text-[15px] text-gray-600 mt-3">
                 Thank you for your business!<br />
-                For any query - 9220200100
+                For any query - {BUSINESS_MOBILE}
               </div>
             </div>
           )}
@@ -419,12 +424,12 @@ export function InvoiceModal({ order, onClose }: { order: any; onClose: () => vo
           {activeTab === "kot" && (
             <div className="bg-white max-w-md mx-auto p-5 text-[16px] text-gray-800 shadow-sm border border-gray-200 rounded">
               <div style={{ textAlign: "center", marginBottom: 4 }}>
-                <div style={{ fontSize: 18, fontWeight: 800, letterSpacing: "0.01em" }}>FRESH STOCK XCHANGE (ATHA FOODS Pvt Ltd)</div>
+                <div style={{ fontSize: 18, fontWeight: 800, letterSpacing: "0.01em" }}>{BUSINESS_NAME}</div>
                 <div style={{ marginTop: 5, fontSize: 11, lineHeight: 1.6, textAlign: "left" }}>
                   <div><b>ADD :</b> Airoli</div>
-                  <div><b>Mob No :</b> 9220200100</div>
-                  <div><b>GST No :</b> 27AAOCA7628P1ZT</div>
-                  <div><b>FSSAI No :</b> 21521066000481</div>
+                  <div><b>Mob No :</b> {BUSINESS_MOBILE}</div>
+                  <div><b>GST No :</b> {BUSINESS_GST}</div>
+                  <div><b>FSSAI No :</b> {BUSINESS_FSSAI}</div>
                 </div>
               </div>
               <div className="border-t-2 border-gray-500 my-2" />

@@ -21,6 +21,11 @@ import { useToast } from "@/hooks/use-toast";
 import { apiFetch, formatRupees, formatDateDDMMYYYY } from "@/lib/api";
 import { printHtmlWithQZ } from "@/lib/qz-print";
 
+const BUSINESS_NAME = "FRESH STOCK XCHANGE";
+const BUSINESS_MOBILE = "+91 9619590694";
+const BUSINESS_GST = "27ESQPK1758B1ZJ";
+const BUSINESS_FSSAI = "21526015003309";
+
 interface Invoice {
   id: string;
   invoiceNumber: string;
@@ -259,10 +264,12 @@ export default function VendorInvoices() {
 
       let y = 10;
       doc.setFont("helvetica", "bold").setFontSize(13);
-      doc.text("Fresh Stock Xchange - Atha Foods Private Limited", 74, y, { align: "center" }); y += 5;
+      doc.text(BUSINESS_NAME, 74, y, { align: "center" }); y += 5;
       doc.setLineDashPattern([0.5, 0.5], 0).line(8, y, 140, y); y += 4;
       doc.setFont("helvetica", "normal").setFontSize(9);
-      doc.text("Mobile No: 9220200100", 74, y, { align: "center" }); y += 5;
+      doc.text(`Mobile No: ${BUSINESS_MOBILE}`, 74, y, { align: "center" }); y += 4;
+      doc.text(`GST No: ${BUSINESS_GST}`, 74, y, { align: "center" }); y += 4;
+      doc.text(`FSSAI No: ${BUSINESS_FSSAI}`, 74, y, { align: "center" }); y += 5;
       doc.setFontSize(10);
       doc.text(`Invoice No: ${inv.invoiceNumber || "-"}`, 8, y);
       doc.text(`Date: ${formatDateDDMMYYYY(inv.purchaseDate)}`, 140, y, { align: "right" }); y += 5;
@@ -687,9 +694,11 @@ function VoucherPreviewDialog({ invoice, onClose }: { invoice: Invoice | null; o
 
         <div className="max-h-[70vh] overflow-y-auto p-5 bg-gray-50">
             <div className="bg-white max-w-md mx-auto p-5 text-[13px] text-gray-800 shadow-sm border border-gray-200 rounded">
-              <h3 className="v-title text-center font-bold text-[15px] mb-1">Fresh Stock Xchange - Atha Foods Private Limited</h3>
+              <h3 className="v-title text-center font-bold text-[15px] mb-1">{BUSINESS_NAME}</h3>
               <div className="v-sep border-t border-dashed border-gray-400 my-2" />
-              <div className="text-center text-[12px]">Mobile No: 9220200100</div>
+              <div className="text-center text-[12px]">Mobile No: {BUSINESS_MOBILE}</div>
+              <div className="text-center text-[12px]">GST No: {BUSINESS_GST}</div>
+              <div className="text-center text-[12px]">FSSAI No: {BUSINESS_FSSAI}</div>
               <div className="v-row flex justify-between mt-2">
                 <span><b>Invoice No:</b> {invoice.invoiceNumber || "—"}</span>
                 <span><b>Date:</b> {formatDateDDMMYYYY(invoice.purchaseDate)}</span>
@@ -1066,9 +1075,11 @@ function renderVoucherHTML(inv: Invoice): string {
       .total { font-weight: 700; font-size: 16px; display: flex; justify-content: space-between; }
       .footer { text-align:center; font-size: 12px; margin-top: 12px; color: #444; }
     </style></head><body>
-    <h3>Fresh Stock Xchange - Atha Foods Private Limited</h3>
+    <h3>${BUSINESS_NAME}</h3>
     <div class="sep"></div>
-    <div class="center">Mobile No: 9220200100</div>
+    <div class="center">Mobile No: ${BUSINESS_MOBILE}</div>
+    <div class="center">GST No: ${BUSINESS_GST}</div>
+    <div class="center">FSSAI No: ${BUSINESS_FSSAI}</div>
     <div class="row"><span><b>Invoice No:</b> ${escapeHtml(inv.invoiceNumber || "—")}</span><span><b>Date:</b> ${escapeHtml(formatDateDDMMYYYY(inv.purchaseDate))}</span></div>
     <div class="row"><span><b>Payment Mode:</b> ${(inv.status || "saved") === "draft" ? "Due" : "Paid"}</span><span><b>Time:</b> ${escapeHtml(timeStr || "—")}</span></div>
     <div class="sep"></div>
