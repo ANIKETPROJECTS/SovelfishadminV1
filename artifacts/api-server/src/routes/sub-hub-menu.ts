@@ -13,6 +13,7 @@ import {
   normalizeProductAvailability,
   resolveProductAvailability,
 } from "../services/product-availability.mjs";
+import { normalizeOfferBulkItems } from "../services/offer-bulk-section.mjs";
 import bannerVideosRouter from "./sub-hub-banner-videos.js";
 import audioRecordingsRouter from "./sub-hub-audio-recordings.js";
 import {
@@ -75,6 +76,23 @@ function normalizeIdList(values: any) {
       return toId(raw);
     })
     .filter(Boolean);
+}
+
+async function validateOfferBulkItems(db: any, value: unknown) {
+  const normalized = normalizeOfferBulkItems(value);
+  if (!normalized.valid) return { valid: false as const, error: normalized.errorMessage };
+  const productIds = normalized.items.map((item) => toId(item.productId));
+  if (productIds.some((id) => !id)) {
+    return { valid: false as const, error: "Offer|Bulk products must be valid products from this sub-hub." };
+  }
+  const foundProducts = await db.collection("products")
+    .find({ _id: { $in: productIds } })
+    .project({ _id: 1 })
+    .toArray();
+  if (foundProducts.length !== normalized.items.length) {
+    return { valid: false as const, error: "One or more Offer|Bulk products could not be found in this sub-hub." };
+  }
+  return { valid: true as const, items: normalized.items };
 }
 
 function normalizeCuttingMethodNames(values: any): string[] | null {
@@ -1553,11 +1571,24 @@ router.post("/sections", async (req, res) => {
     if (!ctx) return;
     const { title, type, sortOrder, isActive } = req.body;
     if (!title) { res.status(400).json({ error: "ValidationError", message: "Title is required" }); return; }
+    const sectionType = String(type ?? "products").trim().toLowerCase();
+    let offerItems: any[] | undefined;
+    if (sectionType === "offer_bulk") {
+      const validation = await validateOfferBulkItems(ctx.conn.db, req.body?.offerItems);
+      if (!validation.valid) {
+        res.status(400).json({ error: "ValidationError", message: validation.error });
+        return;
+      }
+      offerItems = validation.items;
+    }
     const doc = {
       title,
-      type: type ?? "products",
+      type: sectionType,
       sortOrder: Number(sortOrder) || 0,
       isActive: isActive !== false,
+      ...(sectionType === "offer_bulk" ? { offerItems } : {}),
+      createdAt: new Date(),
+      updatedAt: new Date(),
     };
     const result = await ctx.conn.db.collection("sections").insertOne(doc);
     res.status(201).json({ section: { ...doc, _id: result.insertedId } });
@@ -1592,14 +1623,33 @@ router.put("/sections/:sectionId", async (req, res) => {
     if (!ctx) return;
     const oid = toId(req.params.sectionId);
     if (!oid) { res.status(400).json({ error: "InvalidId", message: "Invalid section ID" }); return; }
+    const existing = await ctx.conn.db.collection("sections").findOne({ _id: oid });
+    if (!existing) { res.status(404).json({ error: "NotFound", message: "Section not found" }); return; }
     const { title, type, sortOrder, isActive } = req.body;
     const update: any = {};
     if (title !== undefined) update.title = title;
-    if (type !== undefined) update.type = type;
+    const sectionType = String(type ?? existing.type ?? "products").trim().toLowerCase();
+    if (type !== undefined) update.type = sectionType;
     if (sortOrder !== undefined) update.sortOrder = Number(sortOrder) || 0;
     if (isActive !== undefined) update.isActive = isActive;
-    const result = await ctx.conn.db.collection("sections").findOneAndUpdate({ _id: oid }, { $set: update }, { returnDocument: "after" });
-    if (!result) { res.status(404).json({ error: "NotFound", message: "Section not found" }); return; }
+    update.updatedAt = new Date();
+    const updateDoc: any = { $set: update };
+    if (sectionType === "offer_bulk") {
+      if (req.body?.offerItems !== undefined) {
+        const validation = await validateOfferBulkItems(ctx.conn.db, req.body.offerItems);
+        if (!validation.valid) {
+          res.status(400).json({ error: "ValidationError", message: validation.error });
+          return;
+        }
+        update.offerItems = validation.items;
+      } else if (String(existing.type ?? "") !== "offer_bulk") {
+        res.status(400).json({ error: "ValidationError", message: "Offer|Bulk product configuration is required." });
+        return;
+      }
+    } else if (String(existing.type ?? "") === "offer_bulk" || type !== undefined) {
+      updateDoc.$unset = { offerItems: "" };
+    }
+    const result = await ctx.conn.db.collection("sections").findOneAndUpdate({ _id: oid }, updateDoc, { returnDocument: "after" });
     res.json({ section: result });
   } catch (err) {
     req.log.error({ err }, "Failed to update section");
@@ -2218,7 +2268,20 @@ router.post("/sections/bulk-upsert", async (req, res) => {
         const fields: any = { title: row.title ?? "", type: row.type ?? "products", sortOrder: Number(row.sortOrder) || 0, isActive: String(row.isActive ?? "yes").toLowerCase() !== "no", updatedAt: new Date() };
         if (!fields.title) { errors.push("Skipped: missing title"); continue; }
         const oid = row._id ? toId(String(row._id)) : null;
-        if (oid) { await ctx.conn.db.collection("sections").updateOne({ _id: oid }, { $set: fields }); updated++; }
+        const existing = oid ? await ctx.conn.db.collection("sections").findOne({ _id: oid }) : null;
+        if (fields.type === "offer_bulk") {
+          if (!existing || existing.type !== "offer_bulk" || !Array.isArray(existing.offerItems)) {
+            errors.push(`Offer|Bulk section "${fields.title}" must be created and configured in the section editor, not imported from a spreadsheet.`);
+            continue;
+          }
+        }
+        if (oid) {
+          const update = existing?.type === "offer_bulk" && fields.type !== "offer_bulk"
+            ? { $set: fields, $unset: { offerItems: "" } }
+            : { $set: fields };
+          await ctx.conn.db.collection("sections").updateOne({ _id: oid }, update);
+          updated++;
+        }
         else { await ctx.conn.db.collection("sections").insertOne({ ...fields, createdAt: new Date() }); created++; }
       } catch (e: any) { errors.push(e.message); }
     }

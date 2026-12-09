@@ -2656,18 +2656,18 @@ function SectionsTab({ subHubId, onSetExcel }: { subHubId: string; onSetExcel: (
 
   const sectionColumns = [
     { header: "Title", key: "title", width: 28 },
-    { header: "Type (products/combos/categories/carousels)", key: "type", width: 42 },
+    { header: "Type (products/combos/categories/carousels/offer_bulk)", key: "type", width: 42 },
     { header: "Sort Order", key: "sortOrder", width: 12 },
     { header: "Active (yes/no)", key: "isActive", width: 16 },
   ];
   const sectionRow = (s: any) => ({ title: s.title ?? "", type: s.type ?? "products", sortOrder: s.sortOrder ?? 0, isActive: s.isActive !== false ? "yes" : "no" });
-  const parseSectionRow = (r: any) => ({ _id: r["ID (do not edit)"] ?? "", title: r["Title"], type: r["Type (products/combos/categories/carousels)"], sortOrder: r["Sort Order"], isActive: String(r["Active (yes/no)"] ?? "yes") });
+  const parseSectionRow = (r: any) => ({ _id: r["ID (do not edit)"] ?? "", title: r["Title"], type: r["Type (products/combos/categories/carousels/offer_bulk)"], sortOrder: r["Sort Order"], isActive: String(r["Active (yes/no)"] ?? "yes") });
 
   const handleSectionExport = async () => {
     setXlsxBusy(true);
     try {
       await buildAndDownloadExcel(processed, sectionColumns, sectionRow, "sections.xlsx", "Sections", "FFD9EAD3",
-        [{ col: "B", formulae: ['"products,combos,categories,carousels"'] }, { col: "D", formulae: ['"yes,no"'] }]);
+        [{ col: "B", formulae: ['"products,combos,categories,carousels,offer_bulk"'] }, { col: "D", formulae: ['"yes,no"'] }]);
     } catch (err: any) { toast({ title: "Export failed", description: err.message, variant: "destructive" }); }
     finally { setXlsxBusy(false); }
   };
@@ -2710,7 +2710,7 @@ function SectionsTab({ subHubId, onSetExcel }: { subHubId: string; onSetExcel: (
   ];
   const filterGroups: FilterGroup[] = [
     { key: "status", label: "Status", options: [{ value: "all", label: "All" }, { value: "active", label: "Active" }, { value: "inactive", label: "Inactive" }] },
-    { key: "type", label: "Content Type", options: [{ value: "all", label: "All Types" }, { value: "products", label: "Products" }, { value: "combos", label: "Combos" }, { value: "categories", label: "Categories" }, { value: "carousels", label: "Carousels" }] },
+    { key: "type", label: "Content Type", options: [{ value: "all", label: "All Types" }, { value: "products", label: "Products" }, { value: "combos", label: "Combos" }, { value: "offer_bulk", label: "Offer|Bulk" }, { value: "categories", label: "Categories" }, { value: "carousels", label: "Carousels" }] },
   ];
 
   const TYPE_COLORS: Record<string, string> = {
@@ -2718,7 +2718,9 @@ function SectionsTab({ subHubId, onSetExcel }: { subHubId: string; onSetExcel: (
     combos: "bg-indigo-50 text-indigo-600 border-indigo-100",
     categories: "bg-purple-50 text-purple-600 border-purple-100",
     carousels: "bg-pink-50 text-pink-600 border-pink-100",
+    offer_bulk: "bg-amber-50 text-amber-700 border-amber-200",
   };
+  const sectionTypeLabel = (value: string) => value === "offer_bulk" ? "Offer|Bulk" : value;
 
   const processed = useMemo(() => {
     let items = [...sections];
@@ -2804,7 +2806,7 @@ function SectionsTab({ subHubId, onSetExcel }: { subHubId: string; onSetExcel: (
                     <div className="flex items-center gap-3 border border-gray-100 rounded-xl px-4 py-3 bg-white hover:bg-gray-50/50 transition-colors">
                       <div className="flex items-center gap-2 flex-shrink-0">{handle}<span className="text-xs font-bold text-gray-400">#{s.sortOrder}</span></div>
                       <p className="font-semibold text-[#162B4D] text-sm flex-1 min-w-0 truncate">{s.title}</p>
-                      <span className={`text-xs px-2 py-0.5 rounded-full font-semibold capitalize border flex-shrink-0 ${TYPE_COLORS[s.type] ?? "bg-gray-100 text-gray-500 border-gray-200"}`}>{s.type}</span>
+                       <span className={`text-xs px-2 py-0.5 rounded-full font-semibold capitalize border flex-shrink-0 ${TYPE_COLORS[s.type] ?? "bg-gray-100 text-gray-500 border-gray-200"}`}>{sectionTypeLabel(s.type)}</span>
                       <StatusBadge active={s.isActive !== false} />
                       <ActionButtons onEdit={() => { setEditing(s); setModalOpen(true); }} onDelete={() => setDeleteId(String(s._id))} />
                     </div>
@@ -2823,7 +2825,7 @@ function SectionsTab({ subHubId, onSetExcel }: { subHubId: string; onSetExcel: (
                 <span className="text-xs font-bold text-gray-400">#{s.sortOrder}</span>
               </div>
               <p className="font-semibold text-[#162B4D] text-sm flex-1 min-w-0 truncate">{s.title}</p>
-              <span className={`text-xs px-2 py-0.5 rounded-full font-semibold capitalize border flex-shrink-0 ${TYPE_COLORS[s.type] ?? "bg-gray-100 text-gray-500 border-gray-200"}`}>{s.type}</span>
+               <span className={`text-xs px-2 py-0.5 rounded-full font-semibold capitalize border flex-shrink-0 ${TYPE_COLORS[s.type] ?? "bg-gray-100 text-gray-500 border-gray-200"}`}>{sectionTypeLabel(s.type)}</span>
               <StatusBadge active={s.isActive !== false} />
               <ActionButtons onEdit={() => { setEditing(s); setModalOpen(true); }} onDelete={() => setDeleteId(String(s._id))} />
             </div>
@@ -4677,28 +4679,48 @@ function SectionModal({ isOpen, onClose, section, subHubId, onSaved, nextOrder =
   const [saving, setSaving] = useState(false);
   const [availableItems, setAvailableItems] = useState<any[]>([]);
   const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
+  const [offerItems, setOfferItems] = useState<any[]>([]);
   const [itemSearch, setItemSearch] = useState("");
   const [loadingItems, setLoadingItems] = useState(false);
 
-  const fetchItems = useCallback(async (contentType: string, sectionId?: string) => {
+  const fetchItems = useCallback(async (contentType: string, sectionId?: string, savedOfferItems?: any[]) => {
     setLoadingItems(true);
     try {
       const endpoint = contentType === "combos" ? "combos" : "products";
       const data = await apiFetch(`/api/sub-hubs/${subHubId}/menu/${endpoint}`);
       const items: any[] = data[endpoint] ?? [];
       setAvailableItems(items);
-      if (sectionId) {
-        const preSelected = items
-          .filter((item: any) => {
-            const ids = (item.sectionId ?? []).map((id: any) => String(id?.$oid ?? id?._id ?? id));
-            return ids.includes(sectionId);
-          })
-          .map((item: any) => String(item._id));
-        setSelectedItemIds(preSelected);
+      let preSelected: string[];
+      if (contentType === "offer_bulk" && Array.isArray(savedOfferItems)) {
+        preSelected = savedOfferItems.map((item: any) => String(item?.productId ?? "")).filter(Boolean);
+      } else if (sectionId) {
+        preSelected = items.filter((item: any) => {
+          const ids = (item.sectionId ?? []).map((id: any) => String(id?.$oid ?? id?._id ?? id));
+          return ids.includes(sectionId);
+        }).map((item: any) => String(item._id));
       } else {
-        setSelectedItemIds([]);
+        preSelected = [];
       }
-    } catch { setAvailableItems([]); setSelectedItemIds([]); }
+      setSelectedItemIds(preSelected);
+      if (contentType === "offer_bulk") {
+        const savedById = new Map(
+          (Array.isArray(savedOfferItems) ? savedOfferItems : []).map((item: any) => [String(item?.productId ?? ""), item]),
+        );
+        setOfferItems(preSelected.map((productId) => {
+          const saved = savedById.get(productId) as any;
+          return {
+            productId,
+            priceOverride: saved?.priceOverride ?? null,
+            isFree: saved?.isFree === true,
+            cuttingOptions: Array.isArray(saved?.cuttingOptions) ? saved.cuttingOptions : [],
+          };
+        }));
+      }
+    } catch {
+      setAvailableItems([]);
+      setSelectedItemIds([]);
+      if (contentType === "offer_bulk") setOfferItems([]);
+    }
     finally { setLoadingItems(false); }
   }, [subHubId]);
 
@@ -4707,22 +4729,70 @@ function SectionModal({ isOpen, onClose, section, subHubId, onSaved, nextOrder =
     if (section) {
       setTitle(section.title ?? ""); setType(section.type ?? "products");
       setSortOrder(String(section.sortOrder ?? 0)); setIsActive(section.isActive !== false);
-      fetchItems(section.type ?? "products", String(section._id));
+      if (section.type !== "offer_bulk") setOfferItems([]);
+      fetchItems(
+        section.type ?? "products",
+        String(section._id),
+        section.type === "offer_bulk" && Array.isArray(section.offerItems) ? section.offerItems : undefined,
+      );
     } else {
       setTitle(""); setType("products"); setSortOrder(String(nextOrder)); setIsActive(true);
       fetchItems("products");
+      setOfferItems([]);
     }
     setItemSearch("");
   }, [isOpen, section, nextOrder, fetchItems]);
 
   const handleTypeChange = (val: string) => {
     setType(val);
-    fetchItems(val, section ? String(section._id) : undefined);
+    const savedOfferItems = val === "offer_bulk"
+      ? (offerItems.length > 0 ? offerItems : section?.type === "offer_bulk" ? section.offerItems : undefined)
+      : undefined;
+    fetchItems(val, section ? String(section._id) : undefined, savedOfferItems);
     setItemSearch("");
   };
 
   const toggleItem = (id: string) => {
-    setSelectedItemIds((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]);
+    const isSelected = selectedItemIds.includes(id);
+    setSelectedItemIds((prev) => isSelected ? prev.filter((x) => x !== id) : [...prev, id]);
+    if (type === "offer_bulk") {
+      setOfferItems((prev) => isSelected
+        ? prev.filter((item) => item.productId !== id)
+        : [...prev, { productId: id, priceOverride: null, isFree: false, cuttingOptions: [] }]);
+    }
+  };
+
+  const updateOfferItem = (productId: string, patch: Record<string, any>) => {
+    setOfferItems((current) => current.map((item) =>
+      item.productId === productId ? { ...item, ...patch } : item,
+    ));
+  };
+
+  const addOfferCuttingOption = (productId: string) => {
+    const id = globalThis.crypto?.randomUUID?.() ?? `offer-cut-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    setOfferItems((current) => current.map((item) => item.productId === productId
+      ? { ...item, cuttingOptions: [...(item.cuttingOptions ?? []), { id, name: "", price: 0 }] }
+      : item,
+    ));
+  };
+
+  const updateOfferCuttingOption = (productId: string, optionId: string, patch: Record<string, any>) => {
+    setOfferItems((current) => current.map((item) => item.productId === productId
+      ? {
+          ...item,
+          cuttingOptions: (item.cuttingOptions ?? []).map((option: any) =>
+            option.id === optionId ? { ...option, ...patch } : option,
+          ),
+        }
+      : item,
+    ));
+  };
+
+  const removeOfferCuttingOption = (productId: string, optionId: string) => {
+    setOfferItems((current) => current.map((item) => item.productId === productId
+      ? { ...item, cuttingOptions: (item.cuttingOptions ?? []).filter((option: any) => option.id !== optionId) }
+      : item,
+    ));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -4730,7 +4800,30 @@ function SectionModal({ isOpen, onClose, section, subHubId, onSaved, nextOrder =
     const soNum = Number(sortOrder) || 0;
     const dup = allItems.some((x: any) => (x.sortOrder ?? 0) === soNum && String(x._id) !== String(section?._id));
     if (dup) { toast({ title: "Duplicate order number", description: `Sort order ${soNum} is already used by another section.`, variant: "destructive" }); setSaving(false); return; }
-    const payload = { title, type, sortOrder: soNum, isActive };
+    const selectedOfferItems = type === "offer_bulk"
+      ? selectedItemIds.map((productId) => offerItems.find((item) => item.productId === productId) ?? {
+          productId, priceOverride: null, isFree: false, cuttingOptions: [],
+        })
+      : undefined;
+    if (type === "offer_bulk") {
+      if (selectedOfferItems!.length === 0) {
+        toast({ title: "Select at least one product", description: "Offer|Bulk sections need a product before saving.", variant: "destructive" });
+        setSaving(false);
+        return;
+      }
+      if (selectedOfferItems!.some((item) => item.isFree) && !selectedOfferItems!.some((item) => !item.isFree)) {
+        toast({ title: "Add a paid product", description: "A free product must be offered with at least one paid product.", variant: "destructive" });
+        setSaving(false);
+        return;
+      }
+    }
+    const payload = {
+      title,
+      type,
+      sortOrder: soNum,
+      isActive,
+      ...(type === "offer_bulk" ? { offerItems: selectedOfferItems } : {}),
+    };
     try {
       let sectionId: string;
       if (isEditing) {
@@ -4744,7 +4837,7 @@ function SectionModal({ isOpen, onClose, section, subHubId, onSaved, nextOrder =
       }
       await apiFetch(`/api/sub-hubs/${subHubId}/menu/sections/${sectionId}/items`, {
         method: "PUT",
-        body: JSON.stringify({ type, itemIds: selectedItemIds }),
+        body: JSON.stringify({ type: type === "offer_bulk" ? "products" : type, itemIds: selectedItemIds }),
       });
       onSaved(); onClose();
     } catch (err: any) { toast({ title: "Error", description: err.message, variant: "destructive" }); }
@@ -4755,26 +4848,32 @@ function SectionModal({ isOpen, onClose, section, subHubId, onSaved, nextOrder =
     !itemSearch || item.name?.toLowerCase().includes(itemSearch.toLowerCase())
   );
 
-  const itemLabel = type === "combos" ? "Combos" : "Products";
+  const itemLabel = type === "combos" ? "Combos" : type === "offer_bulk" ? "Offer|Bulk products" : "Products";
 
   return (
     <Dialog open={isOpen} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="sm:max-w-[520px] max-h-[92vh] overflow-y-auto">
+      <DialogContent className={`${type === "offer_bulk" ? "sm:max-w-[760px]" : "sm:max-w-[520px]"} max-h-[92vh] overflow-y-auto`}>
         <DialogHeader><DialogTitle className="text-[#162B4D]">{isEditing ? "Edit Section" : "Add Section"}</DialogTitle></DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-4 pt-1">
           <div className="space-y-1.5"><Label className="text-xs font-semibold text-gray-600">Section Title *</Label><Input required value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Today's Special" className="h-9" /></div>
-          <div className="space-y-1.5"><Label className="text-xs font-semibold text-gray-600">Content Type</Label><Select value={type} onValueChange={handleTypeChange}><SelectTrigger className="h-9 text-sm"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="products">Products</SelectItem><SelectItem value="combos">Combos</SelectItem></SelectContent></Select></div>
+          <div className="space-y-1.5"><Label className="text-xs font-semibold text-gray-600">Content Type</Label><Select value={type} onValueChange={handleTypeChange}><SelectTrigger className="h-9 text-sm"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="products">Products</SelectItem><SelectItem value="combos">Combos</SelectItem><SelectItem value="offer_bulk">Offer|Bulk</SelectItem></SelectContent></Select></div>
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5"><Label className="text-xs font-semibold text-gray-600">Sort Order</Label><Input type="number" min="0" value={sortOrder} onChange={(e) => setSortOrder(e.target.value)} className="h-9" /></div>
             <div className="flex items-center justify-between p-3 bg-gray-50 rounded-lg"><Label className="text-sm">Active</Label><Switch checked={isActive} onCheckedChange={setIsActive} className="data-[state=checked]:bg-[#1A56DB]" /></div>
           </div>
+
+          {type === "offer_bulk" && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+              Offer prices, free-product flags, and cutting options are saved only on this section. A free product must be paired with at least one paid product.
+            </div>
+          )}
 
           {/* Item selection */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <Label className="text-xs font-semibold text-gray-600">{itemLabel} ({selectedItemIds.length} selected)</Label>
               {selectedItemIds.length > 0 && (
-                <button type="button" onClick={() => setSelectedItemIds([])} className="text-xs text-gray-400 hover:text-red-500 transition-colors">Clear all</button>
+                <button type="button" onClick={() => { setSelectedItemIds([]); if (type === "offer_bulk") setOfferItems([]); }} className="text-xs text-gray-400 hover:text-red-500 transition-colors">Clear all</button>
               )}
             </div>
             <Input
@@ -4793,17 +4892,106 @@ function SectionModal({ isOpen, onClose, section, subHubId, onSaved, nextOrder =
                   {filteredItems.map((item) => {
                     const id = String(item._id);
                     const checked = selectedItemIds.includes(id);
+                    const offerConfig = offerItems.find((offerItem) => offerItem.productId === id) ?? {
+                      productId: id,
+                      priceOverride: null,
+                      isFree: false,
+                      cuttingOptions: [],
+                    };
+                    const sourcePrice = item.discountedPrice ?? item.price;
                     return (
-                      <label key={id} className="flex items-center gap-3 px-3 py-2.5 hover:bg-gray-50 cursor-pointer">
-                        <input type="checkbox" checked={checked} onChange={() => toggleItem(id)} className="w-4 h-4 accent-[#1A56DB] shrink-0" />
-                        <div className="min-w-0">
-                          <p className="text-xs font-medium text-gray-800 truncate">{item.name}</p>
-                          {item.category && <p className="text-[10px] text-gray-400">{item.category}</p>}
-                        </div>
-                        {(item.discountedPrice ?? item.price) != null && (
-                          <span className="ml-auto text-xs text-gray-500 shrink-0">₹{item.discountedPrice ?? item.price}</span>
+                      <div key={id} className="px-3 py-2.5">
+                        <label className="flex items-center gap-3 cursor-pointer">
+                          <input type="checkbox" checked={checked} onChange={() => toggleItem(id)} className="w-4 h-4 accent-[#1A56DB] shrink-0" />
+                          <div className="min-w-0">
+                            <p className="text-xs font-medium text-gray-800 truncate">{item.name}</p>
+                            {item.category && <p className="text-[10px] text-gray-400">{item.category}</p>}
+                          </div>
+                          {sourcePrice != null && (
+                            <span className="ml-auto text-xs text-gray-500 shrink-0">Original ₹{sourcePrice}</span>
+                          )}
+                        </label>
+
+                        {checked && type === "offer_bulk" && (
+                          <div className="ml-7 mt-3 space-y-3 border-l-2 border-amber-200 pl-3">
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
+                              <div className="space-y-1">
+                                <Label className="text-[11px] font-semibold text-gray-600">Offer price (this section only)</Label>
+                                <Input
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  value={offerConfig.priceOverride ?? ""}
+                                  placeholder={sourcePrice == null ? "Enter offer price" : `Original: ₹${sourcePrice}`}
+                                  disabled={offerConfig.isFree}
+                                  onChange={(event) => updateOfferItem(id, {
+                                    priceOverride: event.target.value === "" ? null : Number(event.target.value),
+                                  })}
+                                  className="h-8 text-xs"
+                                />
+                              </div>
+                              <label className="flex min-h-8 items-center gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 text-xs font-semibold text-emerald-800">
+                                <input
+                                  type="checkbox"
+                                  checked={offerConfig.isFree === true}
+                                  onChange={(event) => updateOfferItem(id, { isFree: event.target.checked })}
+                                  className="h-4 w-4 accent-emerald-700"
+                                />
+                                Free with this offer
+                              </label>
+                            </div>
+
+                            <div className="space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <Label className="text-[11px] font-semibold text-gray-600">Offer-only cutting methods / options</Label>
+                                <Button type="button" variant="outline" className="h-7 px-2 text-[11px]" onClick={() => addOfferCuttingOption(id)}>
+                                  <Plus className="mr-1 h-3 w-3" /> Add option
+                                </Button>
+                              </div>
+                              {(offerConfig.cuttingOptions ?? []).length === 0 ? (
+                                <p className="text-[11px] text-gray-400">No custom options. Add one if this offer needs section-specific choices.</p>
+                              ) : (
+                                <div className="space-y-2">
+                                  {(offerConfig.cuttingOptions ?? []).map((option: any) => (
+                                    <div key={option.id} className="grid grid-cols-[minmax(0,1fr)_110px_32px] gap-2">
+                                      <Input
+                                        value={option.name}
+                                        onChange={(event) => updateOfferCuttingOption(id, option.id, { name: event.target.value })}
+                                        placeholder="Option name"
+                                        maxLength={100}
+                                        className="h-8 text-xs"
+                                        aria-label={`${item.name} custom option name`}
+                                      />
+                                      <Input
+                                        type="number"
+                                        min="0"
+                                        step="0.01"
+                                        value={option.price ?? 0}
+                                        onChange={(event) => updateOfferCuttingOption(id, option.id, {
+                                          price: event.target.value === "" ? "" : Number(event.target.value),
+                                        })}
+                                        className="h-8 text-xs"
+                                        aria-label={`${item.name} custom option price`}
+                                        title="Extra price (₹); 0 is free"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() => removeOfferCuttingOption(id, option.id)}
+                                        className="flex h-8 w-8 items-center justify-center rounded-md text-red-600 hover:bg-red-50"
+                                        title="Delete custom option"
+                                        aria-label={`Delete ${option.name || "custom option"}`}
+                                      >
+                                        <Trash2 className="h-4 w-4" />
+                                      </button>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                              <p className="text-[10px] text-gray-400">Option price is an extra charge in ₹. It defaults to free and never changes the product’s original cutting methods.</p>
+                            </div>
+                          </div>
                         )}
-                      </label>
+                      </div>
                     );
                   })}
                 </div>

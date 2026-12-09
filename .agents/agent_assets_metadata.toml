@@ -131,3 +131,17 @@ mtime_ms = 1796801061729
 storage_uri = "gcs://replit-rams-assets-sisko/rams/assets/repl:9206d6a1-2156-498e-a766-e1cb594d813b/1c6a1f4c-7a8a-42a3-9dea-05a07626334f/34f81061-0884-42f4-94ef-a350d1df6183"
 storage_version_token = "1796801083561524"
 content_type = "text/markdown"
+
+[[outputs]]
+id = "A95fsu3W4y2mM_1Uo8Xpi"
+uri = "file://offer-bulk-frontend-prompt.md"
+type = "text"
+title = "Offer|Bulk storefront implementation prompt"
+description = "Markdown handoff for implementing Offer|Bulk sections in the separate FTW frontend."
+logical_id = "e27abfda-0191-436d-adf4-f45329fb67ee"
+content_hash = "sha256:6e9ed6423859f3043bc15acf1b7cb110d9bff909715f8e94de0c68c8c231c9ac"
+size = 6138
+mtime_ms = 1796810261042
+storage_uri = "gcs://replit-rams-assets-sisko/rams/assets/repl:9206d6a1-2156-498e-a766-e1cb594d813b/e27abfda-0191-436d-adf4-f45329fb67ee/de078823-0959-40cd-88c3-386544ed05a9"
+storage_version_token = "1796810546166280"
+content_type = "text/markdown"
