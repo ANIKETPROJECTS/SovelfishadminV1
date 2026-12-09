@@ -30,6 +30,46 @@ export function normalizeOfferBulkItems(value) {
       return fail(`Custom cutting options for product ${productId} must be a list.`);
     }
 
+    const rawWeightOptions = rawItem?.weightOptions ?? [];
+    if (!Array.isArray(rawWeightOptions)) {
+      return fail(`Weight options for product ${productId} must be a list.`);
+    }
+
+    const weightLabels = new Set();
+    const weightOptions = [];
+    for (const [optionIndex, rawOption] of rawWeightOptions.entries()) {
+      const weight = String(rawOption?.weight ?? "").trim();
+      if (!weight || weight.length > 80) {
+        return fail(`Weight option ${optionIndex + 1} for product ${productId} needs a weight label of 1–80 characters.`);
+      }
+      const weightKey = weight.toLocaleLowerCase();
+      if (weightLabels.has(weightKey)) {
+        return fail(`Weight options for product ${productId} cannot have duplicate labels.`);
+      }
+      weightLabels.add(weightKey);
+
+      const id = String(rawOption?.id ?? "").trim() || randomUUID();
+      if (id.length > 100 || optionIds.has(id)) {
+        return fail("Bulk option IDs must be unique and no longer than 100 characters.");
+      }
+      optionIds.add(id);
+
+      let priceOverride = null;
+      if (rawOption?.priceOverride !== undefined && rawOption?.priceOverride !== null && rawOption?.priceOverride !== "") {
+        priceOverride = Number(rawOption.priceOverride);
+        if (!Number.isFinite(priceOverride) || priceOverride < 0) {
+          return fail(`Price for weight option "${weight}" on product ${productId} must be a valid non-negative number.`);
+        }
+      }
+
+      const pieces = String(rawOption?.pieces ?? "").trim();
+      const serves = String(rawOption?.serves ?? "").trim();
+      if (pieces.length > 100 || serves.length > 100) {
+        return fail(`Pieces and Serves details for weight option "${weight}" must be 100 characters or fewer.`);
+      }
+      weightOptions.push({ id, weight, priceOverride, pieces, serves });
+    }
+
     const cuttingNames = new Set();
     const cuttingOptionIds = new Set();
     const cuttingOptions = [];
@@ -64,6 +104,7 @@ export function normalizeOfferBulkItems(value) {
       productId,
       priceOverride,
       isFree: rawItem?.isFree === true,
+      weightOptions,
       cuttingOptions,
     });
   }

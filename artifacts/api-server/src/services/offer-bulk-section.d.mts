@@ -4,10 +4,19 @@ export type OfferBulkCuttingOption = {
   price: number;
 };
 
+export type OfferBulkWeightOption = {
+  id: string;
+  weight: string;
+  priceOverride: number | null;
+  pieces: string;
+  serves: string;
+};
+
 export type OfferBulkItem = {
   productId: string;
   priceOverride: number | null;
   isFree: boolean;
+  weightOptions: OfferBulkWeightOption[];
   cuttingOptions: OfferBulkCuttingOption[];
 };
 

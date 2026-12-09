@@ -8,6 +8,10 @@ test("normalizes offer-only price overrides, free products, and custom cutting p
       productId: "product-paid",
       priceOverride: "275.5",
       isFree: false,
+      weightOptions: [
+        { id: "weight-500", weight: "500 g", priceOverride: "140", pieces: "4–5 pieces", serves: "Serves 2" },
+        { id: "weight-1kg", weight: "1 kg", priceOverride: null, pieces: "", serves: "" },
+      ],
       cuttingOptions: [
         { id: "clean", name: "Clean", price: "" },
         { id: "butterfly", name: "Butterfly cut", price: "25" },
@@ -17,6 +21,7 @@ test("normalizes offer-only price overrides, free products, and custom cutting p
       productId: "product-free",
       priceOverride: null,
       isFree: true,
+      weightOptions: [],
       cuttingOptions: [],
     },
   ]);
@@ -28,6 +33,10 @@ test("normalizes offer-only price overrides, free products, and custom cutting p
         productId: "product-paid",
         priceOverride: 275.5,
         isFree: false,
+        weightOptions: [
+          { id: "weight-500", weight: "500 g", priceOverride: 140, pieces: "4–5 pieces", serves: "Serves 2" },
+          { id: "weight-1kg", weight: "1 kg", priceOverride: null, pieces: "", serves: "" },
+        ],
         cuttingOptions: [
           { id: "clean", name: "Clean", price: 0 },
           { id: "butterfly", name: "Butterfly cut", price: 25 },
@@ -37,6 +46,7 @@ test("normalizes offer-only price overrides, free products, and custom cutting p
         productId: "product-free",
         priceOverride: null,
         isFree: true,
+        weightOptions: [],
         cuttingOptions: [],
       },
     ],
@@ -83,6 +93,41 @@ test("rejects negative override prices and cutting-option fees", () => {
     normalizeOfferBulkItems([{
       productId: "product-1",
       cuttingOptions: [{ id: "cut", name: "Special cut", price: -1 }],
+    }]).valid,
+    false,
+  );
+});
+
+test("rejects invalid or duplicate Bulk weight options", () => {
+  assert.match(
+    normalizeOfferBulkItems([{
+      productId: "product-1",
+      weightOptions: [{ weight: "   " }],
+    }]).errorMessage,
+    /needs a weight label/,
+  );
+  assert.match(
+    normalizeOfferBulkItems([{
+      productId: "product-1",
+      weightOptions: [
+        { id: "small", weight: "500 g" },
+        { id: "large", weight: " 500 G " },
+      ],
+    }]).errorMessage,
+    /duplicate labels/,
+  );
+  assert.equal(
+    normalizeOfferBulkItems([{
+      productId: "product-1",
+      weightOptions: [{ weight: "1 kg", priceOverride: -1 }],
+    }]).valid,
+    false,
+  );
+  assert.equal(
+    normalizeOfferBulkItems([{
+      productId: "product-1",
+      weightOptions: [{ id: "same", weight: "500 g" }],
+      cuttingOptions: [{ id: "same", name: "Clean" }],
     }]).valid,
     false,
   );

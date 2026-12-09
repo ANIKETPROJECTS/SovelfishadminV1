@@ -9,10 +9,18 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useToast } from "@/hooks/use-toast";
 
 type CuttingOption = { id: string; name: string; price: number | string };
+type WeightOption = {
+  id: string;
+  weight: string;
+  priceOverride: number | null;
+  pieces: string;
+  serves: string;
+};
 type BulkOfferItem = {
   productId: string;
   priceOverride: number | null;
   isFree: boolean;
+  weightOptions: WeightOption[];
   cuttingOptions: CuttingOption[];
 };
 
@@ -262,6 +270,7 @@ function BulkOfferModal({
       productId: String(item.productId ?? ""),
       priceOverride: item.priceOverride ?? null,
       isFree: item.isFree === true,
+      weightOptions: Array.isArray(item.weightOptions) ? item.weightOptions : [],
       cuttingOptions: Array.isArray(item.cuttingOptions) ? item.cuttingOptions : [],
     })));
     setSelectedIds(savedItems.map((item: any) => String(item.productId ?? "")).filter(Boolean));
@@ -279,12 +288,31 @@ function BulkOfferModal({
           productId,
           priceOverride: null,
           isFree: false,
+          weightOptions: [],
           cuttingOptions: initialCuttingOptions(products.find((product) => String(product._id) === productId)),
         }]);
   };
 
   const updateItem = (productId: string, patch: Partial<BulkOfferItem>) => {
     setItems((current) => current.map((item) => item.productId === productId ? { ...item, ...patch } : item));
+  };
+
+  const addWeightOption = (productId: string) => {
+    setItems((current) => current.map((item) => item.productId === productId
+      ? { ...item, weightOptions: [...item.weightOptions, { id: newId("bulk-weight"), weight: "", priceOverride: null, pieces: "", serves: "" }] }
+      : item));
+  };
+
+  const updateWeightOption = (productId: string, optionId: string, patch: Partial<WeightOption>) => {
+    setItems((current) => current.map((item) => item.productId === productId
+      ? { ...item, weightOptions: item.weightOptions.map((option) => option.id === optionId ? { ...option, ...patch } : option) }
+      : item));
+  };
+
+  const removeWeightOption = (productId: string, optionId: string) => {
+    setItems((current) => current.map((item) => item.productId === productId
+      ? { ...item, weightOptions: item.weightOptions.filter((option) => option.id !== optionId) }
+      : item));
   };
 
   const addCuttingOption = (productId: string) => {
@@ -317,7 +345,7 @@ function BulkOfferModal({
     }
     const selectedItems = selectedIds.map((productId) =>
       items.find((item) => item.productId === productId) ?? {
-        productId, priceOverride: null, isFree: false, cuttingOptions: [],
+        productId, priceOverride: null, isFree: false, weightOptions: [], cuttingOptions: [],
       });
     if (selectedItems.length === 0) {
       toast({ title: "Select at least one product", variant: "destructive" });
@@ -401,7 +429,7 @@ function BulkOfferModal({
                   const productId = String(product._id);
                   const selected = selectedIds.includes(productId);
                   const item = items.find((entry) => entry.productId === productId) ?? {
-                    productId, priceOverride: null, isFree: false, cuttingOptions: [],
+                    productId, priceOverride: null, isFree: false, weightOptions: [], cuttingOptions: [],
                   };
                   const sourcePrice = product.discountedPrice ?? product.price;
                   return (
@@ -444,6 +472,81 @@ function BulkOfferModal({
                               />
                               Free in this offer
                             </label>
+                          </div>
+
+                          <div className="space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <Label className="text-xs font-semibold">Weight options</Label>
+                                <p className="mt-0.5 text-[11px] text-gray-500">Optional. A blank option price uses this product’s Bulk offer price.</p>
+                              </div>
+                              <Button type="button" variant="outline" size="sm" onClick={() => addWeightOption(productId)} data-testid={`button-add-bulk-weight-${productId}`}>
+                                <Plus className="mr-1 h-3.5 w-3.5" /> Add weight
+                              </Button>
+                            </div>
+                            {item.weightOptions.length > 0 && (
+                              <div className="space-y-2">
+                                {item.weightOptions.map((option, index) => (
+                                  <div key={option.id} className="rounded-md border border-gray-200 bg-gray-50 p-2">
+                                    <div className="grid gap-2 sm:grid-cols-[minmax(100px,1fr)_minmax(120px,1fr)_minmax(110px,1fr)_minmax(110px,1fr)_36px]">
+                                      <div className="space-y-1">
+                                        <Label className="text-[11px]">Weight *</Label>
+                                        <Input
+                                          value={option.weight}
+                                          onChange={(event) => updateWeightOption(productId, option.id, { weight: event.target.value })}
+                                          placeholder="e.g. 500 g"
+                                          maxLength={80}
+                                          required
+                                          aria-label={`${product.name} weight option`}
+                                          data-testid={`input-bulk-weight-label-${productId}-${index}`}
+                                        />
+                                      </div>
+                                      <div className="space-y-1">
+                                        <Label className="text-[11px]">Offer price</Label>
+                                        <Input
+                                          type="number"
+                                          min="0"
+                                          step="0.01"
+                                          value={option.priceOverride ?? ""}
+                                          onChange={(event) => updateWeightOption(productId, option.id, { priceOverride: event.target.value === "" ? null : Number(event.target.value) })}
+                                          placeholder={item.priceOverride == null ? `Use ₹${sourcePrice ?? 0}` : `Use ₹${item.priceOverride}`}
+                                          disabled={item.isFree}
+                                          aria-label={`${product.name} ${option.weight || "weight"} offer price`}
+                                          data-testid={`input-bulk-weight-price-${productId}-${index}`}
+                                        />
+                                      </div>
+                                      <div className="space-y-1">
+                                        <Label className="text-[11px]">Pieces (optional)</Label>
+                                        <Input
+                                          value={option.pieces}
+                                          onChange={(event) => updateWeightOption(productId, option.id, { pieces: event.target.value })}
+                                          placeholder="e.g. 4–5 pieces"
+                                          maxLength={100}
+                                          aria-label={`${product.name} ${option.weight || "weight"} pieces`}
+                                          data-testid={`input-bulk-weight-pieces-${productId}-${index}`}
+                                        />
+                                      </div>
+                                      <div className="space-y-1">
+                                        <Label className="text-[11px]">Serves (optional)</Label>
+                                        <Input
+                                          value={option.serves}
+                                          onChange={(event) => updateWeightOption(productId, option.id, { serves: event.target.value })}
+                                          placeholder="e.g. Serves 2"
+                                          maxLength={100}
+                                          aria-label={`${product.name} ${option.weight || "weight"} serves`}
+                                          data-testid={`input-bulk-weight-serves-${productId}-${index}`}
+                                        />
+                                      </div>
+                                      <div className="flex items-end">
+                                        <Button type="button" variant="ghost" size="icon" className="text-red-600 hover:bg-red-50" onClick={() => removeWeightOption(productId, option.id)} aria-label={`Delete ${option.weight || "weight"} option`} data-testid={`button-delete-bulk-weight-${productId}-${index}`}>
+                                          <Trash2 className="h-4 w-4" />
+                                        </Button>
+                                      </div>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
                           </div>
 
                           <div className="flex flex-wrap items-center justify-between gap-2">
