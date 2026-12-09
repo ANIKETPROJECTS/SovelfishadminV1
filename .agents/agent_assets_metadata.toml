@@ -117,3 +117,17 @@ mtime_ms = 1795000456520
 storage_uri = "gcs://replit-rams-assets-sisko/rams/assets/repl:9206d6a1-2156-498e-a766-e1cb594d813b/49fb5a48-bf3f-4355-9919-e83da1c8e322/3bdbb1ac-68d5-4985-9b71-d56193762457"
 storage_version_token = "1795000468366684"
 content_type = "text/markdown"
+
+[[outputs]]
+id = "1reYO1-MzmlRyXPuVHC-X"
+uri = "file://preorder-implementation-prompt.md"
+type = "text"
+title = "Preorder implementation prompt"
+description = "A ready-to-paste Markdown prompt for adding stock-independent preorders, bulk weight options, combo support, and whole-fish per-kg pricing."
+logical_id = "1c6a1f4c-7a8a-42a3-9dea-05a07626334f"
+content_hash = "sha256:f11ae79ab2fbce88e4c0d478b599cc6249f74a4fb16f5dbe7d01b1f677010c72"
+size = 2869
+mtime_ms = 1796798169221
+storage_uri = "gcs://replit-rams-assets-sisko/rams/assets/repl:9206d6a1-2156-498e-a766-e1cb594d813b/1c6a1f4c-7a8a-42a3-9dea-05a07626334f/84181460-e862-47b8-88d9-ee3b681fe327"
+storage_version_token = "1796798180437491"
+content_type = "text/markdown"
