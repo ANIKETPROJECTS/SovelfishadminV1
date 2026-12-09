@@ -926,41 +926,9 @@ function buildOrderDetailsCopyText(order: any): string {
   }
   if (order?.upiTransactionId) lines.push(`UPI transaction ID: ${String(order.upiTransactionId)}`);
 
-  lines.push(
-    "",
-    "DELIVERY & HUB",
-    `Type: ${String(order?.deliveryType ?? "—")}`,
-    `Delivery date: ${formatDeliveryDate(order?.deliveryDate) || formatDate(order?.createdAt)}`,
-  );
-  const timeSlot = String(order?.timeslotLabel ?? "").trim() ||
-    [order?.timeslotStart, order?.timeslotEnd].filter(Boolean).join(" – ");
-  if (timeSlot) lines.push(`Time slot: ${timeSlot}`);
-  if (order?.scheduleType) lines.push(`Schedule: ${String(order.scheduleType)}`);
-  if (order?.superHubName) lines.push(`Super hub: ${String(order.superHubName)}`);
-  if (order?.subHubName) lines.push(`Sub hub: ${String(order.subHubName)}`);
-  if (order?.pickupLocation) lines.push(`Pickup location: ${String(order.pickupLocation)}`);
-  if (order?.notes) lines.push(`Customer notes: ${String(order.notes)}`);
-  if (order?.voiceNoteId) lines.push(`Voice note: attached`);
-  if (order?.assignedDeliveryPersonName) lines.push(`Delivery partner: ${String(order.assignedDeliveryPersonName)}`);
-
-  lines.push(
-    "",
-    "DELIVERY TIMELINE",
-    `Assigned at: ${formatLifecycleTime(order?.deliveryAssignedAt)}`,
-    `Picked up at: ${formatLifecycleTime(order?.deliveryPickedUpAt)}`,
-    `Delivered at: ${formatLifecycleTime(order?.deliveryDeliveredAt)}`,
-  );
-  if (order?.porterDispatch?.status) {
-    lines.push(`Porter: ${porterStatusLabel(order.porterDispatch.status)}`);
-    if (Number(order.porterDispatch.orderCount) > 1) lines.push(`Porter stops: ${Number(order.porterDispatch.orderCount)}`);
-    if (order.porterDispatch.trackingReference) lines.push(`Porter reference: ${String(order.porterDispatch.trackingReference)}`);
-    if (order.porterDispatch.errorMessage) lines.push(`Porter message: ${String(order.porterDispatch.errorMessage)}`);
+  if (order?.cancellationReason) {
+    lines.push("", "CANCELLATION", `Reason: ${String(order.cancellationReason)}`);
   }
-  if (order?.borzoDispatch?.status) {
-    lines.push(`Borzo status: ${String(order.borzoDispatch.status)}`);
-    if (order.borzoDispatch.trackingReference) lines.push(`Borzo reference: ${String(order.borzoDispatch.trackingReference)}`);
-  }
-  if (order?.cancellationReason) lines.push(`Cancellation reason: ${String(order.cancellationReason)}`);
   return lines.join("\n");
 }
 
