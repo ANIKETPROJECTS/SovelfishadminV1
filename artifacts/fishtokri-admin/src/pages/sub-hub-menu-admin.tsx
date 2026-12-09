@@ -2710,7 +2710,7 @@ function SectionsTab({ subHubId, onSetExcel }: { subHubId: string; onSetExcel: (
   ];
   const filterGroups: FilterGroup[] = [
     { key: "status", label: "Status", options: [{ value: "all", label: "All" }, { value: "active", label: "Active" }, { value: "inactive", label: "Inactive" }] },
-    { key: "type", label: "Content Type", options: [{ value: "all", label: "All Types" }, { value: "products", label: "Products" }, { value: "combos", label: "Combos" }, { value: "offer_bulk", label: "Offer|Bulk" }, { value: "categories", label: "Categories" }, { value: "carousels", label: "Carousels" }] },
+    { key: "type", label: "Content Type", options: [{ value: "all", label: "All Types" }, { value: "products", label: "Products" }, { value: "combos", label: "Combos" }, { value: "offer_bulk", label: "Bulk" }, { value: "categories", label: "Categories" }, { value: "carousels", label: "Carousels" }] },
   ];
 
   const TYPE_COLORS: Record<string, string> = {
@@ -2720,7 +2720,7 @@ function SectionsTab({ subHubId, onSetExcel }: { subHubId: string; onSetExcel: (
     carousels: "bg-pink-50 text-pink-600 border-pink-100",
     offer_bulk: "bg-amber-50 text-amber-700 border-amber-200",
   };
-  const sectionTypeLabel = (value: string) => value === "offer_bulk" ? "Offer|Bulk" : value;
+  const sectionTypeLabel = (value: string) => value === "offer_bulk" ? "Bulk" : value;
 
   const processed = useMemo(() => {
     let items = [...sections];
@@ -4807,7 +4807,7 @@ function SectionModal({ isOpen, onClose, section, subHubId, onSaved, nextOrder =
       : undefined;
     if (type === "offer_bulk") {
       if (selectedOfferItems!.length === 0) {
-        toast({ title: "Select at least one product", description: "Offer|Bulk sections need a product before saving.", variant: "destructive" });
+        toast({ title: "Select at least one product", description: "Bulk sections need a product before saving.", variant: "destructive" });
         setSaving(false);
         return;
       }
@@ -4848,7 +4848,7 @@ function SectionModal({ isOpen, onClose, section, subHubId, onSaved, nextOrder =
     !itemSearch || item.name?.toLowerCase().includes(itemSearch.toLowerCase())
   );
 
-  const itemLabel = type === "combos" ? "Combos" : type === "offer_bulk" ? "Offer|Bulk products" : "Products";
+  const itemLabel = type === "combos" ? "Combos" : type === "offer_bulk" ? "Bulk products" : "Products";
 
   return (
     <Dialog open={isOpen} onOpenChange={(o) => !o && onClose()}>
@@ -4856,7 +4856,7 @@ function SectionModal({ isOpen, onClose, section, subHubId, onSaved, nextOrder =
         <DialogHeader><DialogTitle className="text-[#162B4D]">{isEditing ? "Edit Section" : "Add Section"}</DialogTitle></DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-4 pt-1">
           <div className="space-y-1.5"><Label className="text-xs font-semibold text-gray-600">Section Title *</Label><Input required value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Today's Special" className="h-9" /></div>
-          <div className="space-y-1.5"><Label className="text-xs font-semibold text-gray-600">Content Type</Label><Select value={type} onValueChange={handleTypeChange}><SelectTrigger className="h-9 text-sm"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="products">Products</SelectItem><SelectItem value="combos">Combos</SelectItem><SelectItem value="offer_bulk">Offer|Bulk</SelectItem></SelectContent></Select></div>
+          <div className="space-y-1.5"><Label className="text-xs font-semibold text-gray-600">Content Type</Label><Select value={type} onValueChange={handleTypeChange}><SelectTrigger className="h-9 text-sm"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="products">Products</SelectItem><SelectItem value="combos">Combos</SelectItem><SelectItem value="offer_bulk">Bulk</SelectItem></SelectContent></Select></div>
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5"><Label className="text-xs font-semibold text-gray-600">Sort Order</Label><Input type="number" min="0" value={sortOrder} onChange={(e) => setSortOrder(e.target.value)} className="h-9" /></div>
             <div className="flex items-center justify-between p-3 bg-gray-50 rounded-lg"><Label className="text-sm">Active</Label><Switch checked={isActive} onCheckedChange={setIsActive} className="data-[state=checked]:bg-[#1A56DB]" /></div>

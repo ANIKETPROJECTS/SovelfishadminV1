@@ -83,14 +83,14 @@ async function validateOfferBulkItems(db: any, value: unknown) {
   if (!normalized.valid) return { valid: false as const, error: normalized.errorMessage };
   const productIds = normalized.items.map((item) => toId(item.productId));
   if (productIds.some((id) => !id)) {
-    return { valid: false as const, error: "Offer|Bulk products must be valid products from this sub-hub." };
+    return { valid: false as const, error: "Bulk products must be valid products from this sub-hub." };
   }
   const foundProducts = await db.collection("products")
     .find({ _id: { $in: productIds } })
     .project({ _id: 1 })
     .toArray();
   if (foundProducts.length !== normalized.items.length) {
-    return { valid: false as const, error: "One or more Offer|Bulk products could not be found in this sub-hub." };
+    return { valid: false as const, error: "One or more Bulk products could not be found in this sub-hub." };
   }
   return { valid: true as const, items: normalized.items };
 }
@@ -1643,7 +1643,7 @@ router.put("/sections/:sectionId", async (req, res) => {
         }
         update.offerItems = validation.items;
       } else if (String(existing.type ?? "") !== "offer_bulk") {
-        res.status(400).json({ error: "ValidationError", message: "Offer|Bulk product configuration is required." });
+        res.status(400).json({ error: "ValidationError", message: "Bulk product configuration is required." });
         return;
       }
     } else if (String(existing.type ?? "") === "offer_bulk" || type !== undefined) {
@@ -2271,7 +2271,7 @@ router.post("/sections/bulk-upsert", async (req, res) => {
         const existing = oid ? await ctx.conn.db.collection("sections").findOne({ _id: oid }) : null;
         if (fields.type === "offer_bulk") {
           if (!existing || existing.type !== "offer_bulk" || !Array.isArray(existing.offerItems)) {
-            errors.push(`Offer|Bulk section "${fields.title}" must be created and configured in the section editor, not imported from a spreadsheet.`);
+            errors.push(`Bulk section "${fields.title}" must be created and configured in the section editor, not imported from a spreadsheet.`);
             continue;
           }
         }

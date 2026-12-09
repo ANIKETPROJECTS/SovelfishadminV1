@@ -4,7 +4,7 @@ const fail = (errorMessage) => ({ valid: false, errorMessage });
 
 export function normalizeOfferBulkItems(value) {
   if (!Array.isArray(value) || value.length === 0) {
-    return fail("Offer|Bulk sections must include at least one product.");
+    return fail("Bulk sections must include at least one product.");
   }
 
   const productIds = new Set();
@@ -14,7 +14,7 @@ export function normalizeOfferBulkItems(value) {
   for (const [index, rawItem] of value.entries()) {
     const productId = String(rawItem?.productId ?? "").trim();
     if (!productId) return fail(`Offer product ${index + 1} is missing its product ID.`);
-    if (productIds.has(productId)) return fail("A product can only be selected once in an Offer|Bulk section.");
+    if (productIds.has(productId)) return fail("A product can only be selected once in a Bulk section.");
     productIds.add(productId);
 
     let priceOverride = null;
@@ -69,7 +69,7 @@ export function normalizeOfferBulkItems(value) {
   }
 
   if (normalized.some((item) => item.isFree) && !normalized.some((item) => !item.isFree)) {
-    return fail("An Offer|Bulk section with a free product must also include at least one paid product.");
+    return fail("A Bulk section with a free product must also include at least one paid product.");
   }
 
   return { valid: true, items: normalized };

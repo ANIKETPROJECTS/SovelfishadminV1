@@ -49,7 +49,7 @@ test("rejects duplicate products and duplicate custom option names", () => {
       { productId: "product-1" },
       { productId: "product-1" },
     ]).errorMessage,
-    "A product can only be selected once in an Offer|Bulk section.",
+    "A product can only be selected once in a Bulk section.",
   );
   assert.equal(
     normalizeOfferBulkItems([
