@@ -372,10 +372,9 @@ function porterBatchIneligibility(order: any): string {
   const orderNumber = String(order?.orderId ?? order?._id ?? "Order");
   if (String(order?.status ?? "").toLowerCase() !== "pending") return "Only pending orders can be merged.";
   if (String(order?.deliveryType ?? "delivery").toLowerCase() !== "delivery") return "Takeaway orders cannot be merged.";
-  if (isFutureScheduledOrder(order)) return "Orders scheduled for a future day cannot be merged yet.";
   if (isFtwPaymentOnHold(order)) return "Waiting for FTW payment.";
-  if (!String(order?.subHubId ?? "").trim() || !borzoBatchGroupKey(order).split("|")[1]) {
-    return "A sub-hub and delivery date are required.";
+  if (!String(order?.subHubId ?? "").trim()) {
+    return "A pickup sub-hub is required.";
   }
   const detail = order?.deliveryAddressDetail && typeof order.deliveryAddressDetail === "object"
     ? order.deliveryAddressDetail
@@ -3130,11 +3129,16 @@ export default function Orders() {
     return orders.filter((order) => selected.has(String(order._id)));
   }, [orders, batchSelectedIds]);
   const selectedBatchGroup = selectedBatchOrders[0] ? borzoBatchGroupKey(selectedBatchOrders[0]) : "";
+  const selectedPorterSubHubId = String(selectedBatchOrders[0]?.subHubId ?? "").trim();
   const getBatchSelectionDisabledReason = (order: any) => {
     if (deliveryProvider === "porter") {
-      return String(order?.status ?? "").toLowerCase() === "pending"
-        ? ""
-        : "Only pending orders can be selected for a Porter merge.";
+      if (String(order?.status ?? "").toLowerCase() !== "pending") {
+        return "Only pending orders can be selected for a Porter merge.";
+      }
+      if (selectedPorterSubHubId && String(order?.subHubId ?? "").trim() !== selectedPorterSubHubId) {
+        return "A Porter merge can use only one pickup sub-hub.";
+      }
+      return "";
     }
     const reason = borzoBatchIneligibility(order);
     if (reason) return reason;
@@ -4125,15 +4129,15 @@ export default function Orders() {
       await load();
       return;
     }
-    if (selected.some((order) => borzoBatchGroupKey(order) !== borzoBatchGroupKey(selected[0]))) {
+    const pickupSubHubId = String(selected[0]?.subHubId ?? "").trim();
+    if (!pickupSubHubId || selected.some((order) => String(order?.subHubId ?? "").trim() !== pickupSubHubId)) {
       toast({
-        title: "Orders must share a pickup and delivery window",
-        description: "Select orders from the same sub-hub, delivery date, and delivery time window.",
+        title: "Orders need one pickup sub-hub",
+        description: "Select pending delivery orders from the same sub-hub. Different delivery dates and times are allowed.",
         variant: "destructive",
       });
       return;
     }
-
     const orderIds = selected.map((order) => String(order._id));
     const orderNumbers = selected.map((order) => String(order.orderId || order._id));
     const clientTraceId = crypto.randomUUID();
@@ -4883,8 +4887,8 @@ export default function Orders() {
                 <p className="text-xs text-blue-800">
                   {deliveryProvider === "porter"
                     ? batchSelectedIds.length > 1
-                      ? "Multiple orders are selected. Use the merge button; individual Accept is blocked until you clear the selection."
-                      : "Any pending order can be selected. To merge, orders must share a sub-hub, date, and time window and have valid delivery details."
+                      ? "Date and time schedules are ignored for this merge. All selected stops will be sent together in one Porter booking."
+                      : "Any pending delivery orders from the same sub-hub can be merged regardless of date or time; valid delivery details are required."
                     : "Select paid pending delivery orders from the same sub-hub, date, and time window. COD is not included."}
                 </p>
               </div>

@@ -16,8 +16,8 @@ import {
   buildPorterPayloadFromOrder,
   buildPorterPayloadFromOrders,
   validatePorterJobPayload,
+  validatePorterMergeSubHub,
 } from "../services/porter-job-payload.mjs";
-import { isFutureNextDayOrder, isFuturePreorderOrder } from "../lib/next-day-order.mjs";
 import { isFtwPaymentOnHold } from "../services/ftw-order-lifecycle.js";
 import { sendOrderConfirmed } from "../services/whatsapp.js";
 import { logger, porterLogger } from "../lib/logger.js";
@@ -823,23 +823,11 @@ adminRouter.post("/merge", async (req: ScopedRequest, res) => {
       return;
     }
 
-    const dateKey = (value: unknown) => {
-      if (value instanceof Date) return value.toISOString().slice(0, 10);
-      return String(value ?? "").trim().slice(0, 10);
-    };
-    const groupKey = (order: any) => [
-      String(order?.subHubId ?? "").trim(),
-      dateKey(order?.deliveryDate),
-      String(order?.scheduleType ?? "instant").trim().toLowerCase(),
-      String(order?.timeslotStart ?? "").trim().toLowerCase(),
-      String(order?.timeslotEnd ?? "").trim().toLowerCase(),
-    ].join("|");
-    const firstGroup = groupKey(selectedOrders[0]);
-    if (!selectedOrders[0]?.subHubId || !dateKey(selectedOrders[0]?.deliveryDate) ||
-      selectedOrders.some((order) => groupKey(order) !== firstGroup)) {
+    const pickupValidation = validatePorterMergeSubHub(selectedOrders);
+    if (!pickupValidation.valid) {
       res.status(400).json({
         error: "ValidationError",
-        message: "All selected orders must share the same sub-hub, delivery date, and delivery window.",
+        message: pickupValidation.errorMessage,
       });
       return;
     }
@@ -849,9 +837,6 @@ adminRouter.post("/merge", async (req: ScopedRequest, res) => {
       if (String(order?.status ?? "").toLowerCase() !== "pending") return `${orderNumber} is not pending.`;
       if (String(order?.deliveryType ?? "delivery").toLowerCase() !== "delivery") {
         return `${orderNumber} is not a delivery order.`;
-      }
-      if (isFutureNextDayOrder(order) || isFuturePreorderOrder(order)) {
-        return `${orderNumber} is scheduled for a future day and cannot be merged yet.`;
       }
       if (isFtwPaymentOnHold(order)) return `${orderNumber} is still on payment hold.`;
       return "";

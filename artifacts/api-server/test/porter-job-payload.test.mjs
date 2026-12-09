@@ -4,6 +4,7 @@ import {
   buildPorterPayloadFromOrder,
   buildPorterPayloadFromOrders,
   validatePorterJobPayload,
+  validatePorterMergeSubHub,
   validatePorterPayload,
 } from "../src/services/porter-job-payload.mjs";
 
@@ -166,6 +167,39 @@ test("accepts a merged Porter payload only when stops match selected orders", ()
     validatePorterJobPayload(built.payload, 1).errorMessage,
     "Porter job has 2 stops for 1 selected order; it was not started.",
   );
+});
+
+test("allows Porter merges across dates and delivery windows when pickup sub-hub matches", () => {
+  const result = validatePorterMergeSubHub([
+    {
+      subHubId: "airoli",
+      deliveryDate: "2026-12-09",
+      scheduleType: "instant",
+      timeslotStart: "09:00",
+      timeslotEnd: "10:00",
+    },
+    {
+      subHubId: "airoli",
+      deliveryDate: "2026-12-12",
+      scheduleType: "standard",
+      timeslotStart: "18:00",
+      timeslotEnd: "20:00",
+    },
+  ]);
+
+  assert.deepEqual(result, { valid: true, errorMessage: "" });
+});
+
+test("rejects Porter merges across pickup sub-hubs", () => {
+  const result = validatePorterMergeSubHub([
+    { subHubId: "airoli", deliveryDate: "2026-12-09" },
+    { subHubId: "thane", deliveryDate: "2026-12-12" },
+  ]);
+
+  assert.deepEqual(result, {
+    valid: false,
+    errorMessage: "All selected orders must share the same pickup sub-hub.",
+  });
 });
 
 test("identifies the order with an invalid merged stop", () => {

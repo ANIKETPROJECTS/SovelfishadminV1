@@ -180,3 +180,17 @@ export function buildPorterPayloadFromOrders(orders) {
   }
   return validatePorterPayload({ Stops: stops });
 }
+
+export function validatePorterMergeSubHub(orders) {
+  if (!Array.isArray(orders) || orders.length < 2) {
+    return { valid: false, errorMessage: "Select at least two orders for a merged Porter booking." };
+  }
+  const pickupSubHubId = String(orders[0]?.subHubId ?? "").trim();
+  if (!pickupSubHubId) {
+    return { valid: false, errorMessage: "Every selected order must have a pickup sub-hub." };
+  }
+  if (orders.some((order) => String(order?.subHubId ?? "").trim() !== pickupSubHubId)) {
+    return { valid: false, errorMessage: "All selected orders must share the same pickup sub-hub." };
+  }
+  return { valid: true, errorMessage: "" };
+}
