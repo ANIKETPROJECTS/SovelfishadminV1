@@ -7,7 +7,7 @@ import {
   ShoppingBag, Building2, AlertCircle, ChevronDown, Check,
   Pencil, Trash2, Plus, Store, Home, Trash, Mail, Calendar, Tag, Ticket, Zap, RotateCcw,
   Wallet, CreditCard, Banknote, Smartphone, Landmark, FileText, Printer, MoreVertical,
-  Download, Loader2, Mic,
+  Download, Loader2, Mic, Copy,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { InvoiceModal } from "@/components/InvoiceModal";
@@ -813,6 +813,178 @@ function effectiveOrderTotal(o: any): number {
   return Math.max(0, subtotal - discount + slot + delivery + areaDelivery + instant);
 }
 
+function buildOrderDetailsCopyText(order: any): string {
+  const items: any[] = Array.isArray(order?.items) ? order.items : [];
+  const subtotal = Number(order?.subtotal) > 0 ? Number(order.subtotal) : orderTotal(items);
+  const totalDiscount = Number(order?.discount) || 0;
+  const extraDiscount = Number(order?.extraDiscount) || 0;
+  const couponDiscount = Math.max(0, totalDiscount - extraDiscount);
+  const slotCharge = Number(order?.slotCharge) || 0;
+  const instantCharge = Number(order?.instantDeliveryCharge) || 0;
+  const deliveryCharge = Number(order?.deliveryCharge) || 0;
+  const areaDeliveryCharge = Number(order?.areaDeliveryCharge) || 0;
+  const grandTotal = Math.max(
+    0,
+    subtotal - totalDiscount + slotCharge + instantCharge + deliveryCharge + areaDeliveryCharge,
+  );
+  const payments: any[] = Array.isArray(order?.payments) ? order.payments : [];
+  const paymentStatus = String(order?.paymentStatus || "").toLowerCase();
+  const isPaid = isFullyPaidStatus(paymentStatus);
+  const paid = grandTotal === 0
+    ? 0
+    : isPaid
+      ? (Number(order?.paidAmount) || payments.reduce((sum, payment) => sum + (Number(payment?.amount) || 0), 0) || grandTotal)
+      : ["unpaid", "pending", "failed"].includes(paymentStatus)
+        ? (Number(order?.paidAmount) || 0)
+        : (Number(order?.paidAmount) || payments.reduce((sum, payment) => sum + (Number(payment?.amount) || 0), 0));
+  const due = grandTotal === 0
+    ? 0
+    : isPaid
+      ? 0
+      : (Number(order?.dueAmount) || Math.max(0, grandTotal - paid));
+  const customerName = String(
+    order?.customerName || (order?.deliveryType === "takeaway" ? "Walk-in customer" : "—"),
+  ).trim();
+  const address = String(order?.address ?? "").trim();
+  const deliveryArea = String(order?.deliveryArea ?? "").trim();
+  const addressDetail = order?.deliveryAddressDetail && typeof order.deliveryAddressDetail === "object"
+    ? order.deliveryAddressDetail
+    : {};
+  const additionalAddress = [
+    addressDetail.building,
+    addressDetail.street,
+    addressDetail.landmark,
+    addressDetail.area,
+    addressDetail.cityArea,
+    addressDetail.city,
+    addressDetail.pincode,
+    addressDetail.state,
+  ].map((part) => String(part ?? "").trim()).filter(Boolean).join(", ");
+  const lines = [
+    `ORDER ${String(order?.orderId || formatOrderId(order))}`,
+    `Status: ${String(order?.status ?? "—").replace(/_/g, " ")}`,
+    `Placed: ${formatDate(order?.createdAt)}`,
+  ];
+
+  if (order?.orderType) lines.push(`Order type: ${String(order.orderType)}`);
+  lines.push("", "CUSTOMER", `Name: ${customerName}`);
+  if (order?.phone) lines.push(`Phone: ${String(order.phone)}`);
+  if (address) lines.push(`Address: ${address}`);
+  if (deliveryArea) lines.push(`Delivery area: ${deliveryArea}`);
+  if (additionalAddress && additionalAddress !== address) lines.push(`Address details: ${additionalAddress}`);
+
+  lines.push("", `ORDER ITEMS (${items.length})`);
+  if (items.length === 0) lines.push("No items recorded.");
+  items.forEach((item, index) => {
+    const quantity = Number(item?.quantity) || 1;
+    const unitPrice = Number(item?.price) || 0;
+    const weightLabel = getOrderItemWeightLabel(item);
+    const showWeight = weightLabel && !itemNameIncludesWeight(String(item?.name ?? ""), weightLabel);
+    lines.push(`${index + 1}. ${String(item?.name ?? "Item")}${showWeight ? ` (${weightLabel})` : ""}`);
+    lines.push(`   ${quantity} × ${formatRupees(unitPrice)} = ${formatRupees(unitPrice * quantity)}`);
+    if (Array.isArray(item?.cuttingMethods) && item.cuttingMethods.length > 0) {
+      lines.push(`   Cutting: ${item.cuttingMethods.join(", ")}`);
+    }
+  });
+
+  lines.push("", "TOTALS", `Subtotal: ${formatRupees(subtotal)}`);
+  if (couponDiscount > 0) {
+    lines.push(`Coupon${order?.couponCode ? ` (${order.couponCode})` : ""}: − ${formatRupees(couponDiscount)}`);
+  }
+  if (extraDiscount > 0) {
+    lines.push(
+      `Extra discount${order?.extraDiscountType === "percentage" ? " (%)" : ""}: − ${formatRupees(extraDiscount)}`,
+    );
+  }
+  if (slotCharge > 0) lines.push(`Delivery charge: + ${formatRupees(slotCharge)}`);
+  if (areaDeliveryCharge > 0) lines.push(`Area delivery fee: + ${formatRupees(areaDeliveryCharge)}`);
+  if (deliveryCharge > 0) lines.push(`${order?.isExpress ? "Porter charge" : "Delivery charge"}: + ${formatRupees(deliveryCharge)}`);
+  if (instantCharge > 0) lines.push(`Instant delivery: + ${formatRupees(instantCharge)}`);
+  lines.push(`Grand total: ${formatRupees(grandTotal)}`);
+  if (Number(order?.walletUsed) > 0) {
+    lines.push(`Wallet applied: − ${formatRupees(Number(order.walletUsed))}`);
+    lines.push(`Amount due by cash/UPI: ${formatRupees(Math.max(0, grandTotal - Number(order.walletUsed)))}`);
+  }
+
+  lines.push(
+    "",
+    "PAYMENT",
+    `Status: ${paymentStatusLabel(paymentStatus)}`,
+    `Paid: ${formatRupees(paid)}`,
+    `Due: ${formatRupees(due)}`,
+  );
+  if (payments.length > 0) {
+    payments.forEach((payment) => {
+      const mode = String(payment?.mode || "Payment").replace(/_/g, " ");
+      const label = mode.toLowerCase() === "upi" && order?.upiVariant
+        ? String(order.upiVariant).trim()
+        : mode.replace(/\b\w/g, (letter) => letter.toUpperCase());
+      lines.push(`${label}: ${formatRupees(Number(payment?.amount) || 0)}`);
+    });
+  } else if (order?.paymentMode) {
+    lines.push(`Method: ${String(order.paymentMode)}${order?.upiVariant ? ` (${order.upiVariant})` : ""}`);
+  }
+  if (order?.upiTransactionId) lines.push(`UPI transaction ID: ${String(order.upiTransactionId)}`);
+
+  lines.push(
+    "",
+    "DELIVERY & HUB",
+    `Type: ${String(order?.deliveryType ?? "—")}`,
+    `Delivery date: ${formatDeliveryDate(order?.deliveryDate) || formatDate(order?.createdAt)}`,
+  );
+  const timeSlot = String(order?.timeslotLabel ?? "").trim() ||
+    [order?.timeslotStart, order?.timeslotEnd].filter(Boolean).join(" – ");
+  if (timeSlot) lines.push(`Time slot: ${timeSlot}`);
+  if (order?.scheduleType) lines.push(`Schedule: ${String(order.scheduleType)}`);
+  if (order?.superHubName) lines.push(`Super hub: ${String(order.superHubName)}`);
+  if (order?.subHubName) lines.push(`Sub hub: ${String(order.subHubName)}`);
+  if (order?.pickupLocation) lines.push(`Pickup location: ${String(order.pickupLocation)}`);
+  if (order?.notes) lines.push(`Customer notes: ${String(order.notes)}`);
+  if (order?.voiceNoteId) lines.push(`Voice note: attached`);
+  if (order?.assignedDeliveryPersonName) lines.push(`Delivery partner: ${String(order.assignedDeliveryPersonName)}`);
+
+  lines.push(
+    "",
+    "DELIVERY TIMELINE",
+    `Assigned at: ${formatLifecycleTime(order?.deliveryAssignedAt)}`,
+    `Picked up at: ${formatLifecycleTime(order?.deliveryPickedUpAt)}`,
+    `Delivered at: ${formatLifecycleTime(order?.deliveryDeliveredAt)}`,
+  );
+  if (order?.porterDispatch?.status) {
+    lines.push(`Porter: ${porterStatusLabel(order.porterDispatch.status)}`);
+    if (Number(order.porterDispatch.orderCount) > 1) lines.push(`Porter stops: ${Number(order.porterDispatch.orderCount)}`);
+    if (order.porterDispatch.trackingReference) lines.push(`Porter reference: ${String(order.porterDispatch.trackingReference)}`);
+    if (order.porterDispatch.errorMessage) lines.push(`Porter message: ${String(order.porterDispatch.errorMessage)}`);
+  }
+  if (order?.borzoDispatch?.status) {
+    lines.push(`Borzo status: ${String(order.borzoDispatch.status)}`);
+    if (order.borzoDispatch.trackingReference) lines.push(`Borzo reference: ${String(order.borzoDispatch.trackingReference)}`);
+  }
+  if (order?.cancellationReason) lines.push(`Cancellation reason: ${String(order.cancellationReason)}`);
+  return lines.join("\n");
+}
+
+async function copyTextToClipboard(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      // Fall through to the textarea-based clipboard method.
+    }
+  }
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.focus();
+  textarea.select();
+  const copied = document.execCommand("copy");
+  textarea.remove();
+  if (!copied) throw new Error("Clipboard access was not available");
+}
+
 function formatOrderId(o: any, dailySeq?: number): string {
   const d = o?.createdAt ? new Date(o.createdAt) : null;
   const datePart = d
@@ -1214,6 +1386,22 @@ export default function Orders() {
 
   // Detail modal
   const [selectedOrder, setSelectedOrder] = useState<any>(null);
+  const copySelectedOrderDetails = async () => {
+    if (!selectedOrder) return;
+    try {
+      await copyTextToClipboard(buildOrderDetailsCopyText(selectedOrder));
+      toast({
+        title: "Order details copied",
+        description: "The formatted order details are ready to paste.",
+      });
+    } catch (error: any) {
+      toast({
+        title: "Could not copy order details",
+        description: error?.message || "Clipboard access was not available.",
+        variant: "destructive",
+      });
+    }
+  };
   const [borzoDetailsOpen, setBorzoDetailsOpen] = useState(false);
   const [borzoProviderOrder, setBorzoProviderOrder] = useState<any>(null);
   const [borzoLocalCancellation, setBorzoLocalCancellation] = useState<any>(null);
@@ -8362,6 +8550,16 @@ export default function Orders() {
 
               {/* ── Footer ── */}
               <SheetFooter className="px-6 py-4 bg-white border-t border-gray-100 flex-row sm:justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  data-testid="button-copy-order-details"
+                  onClick={() => void copySelectedOrderDetails()}
+                  className="h-10 px-5 rounded-xl border-[#364F9F]/30 text-[#364F9F] font-bold hover:bg-[#EEF1F9]"
+                >
+                  <Copy className="mr-2 h-4 w-4" />
+                  Copy details
+                </Button>
                 <Button
                   variant="outline"
                   onClick={() => { setSelectedOrder(null); setShowAllPersons(false); }}
