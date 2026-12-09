@@ -1455,6 +1455,7 @@ export default function Orders() {
     bulkBaseName?: string;
     bulkWeightStepGrams?: string | number;
     posWeightOverride?: boolean;
+    preorderWholeFishByKg?: boolean;
     cuttingMethods?: string[];
   }[]>([]);
 
@@ -1974,7 +1975,7 @@ export default function Orders() {
     }, 0);
     const availableKg = Math.max(0, Number(product?.quantity) || 0);
     const requestedKg = otherSelectedKg + line.quantity * nextWeightKg;
-    if (!editingOrderId && requestedKg > availableKg + 1e-9) {
+    if (posProductMode !== "preorder" && !editingOrderId && requestedKg > availableKg + 1e-9) {
       toast({
         title: "Not enough stock",
         description: `This adjustment needs ${requestedKg.toFixed(3)} kg; only ${availableKg.toFixed(3)} kg is available.`,
@@ -2040,7 +2041,7 @@ export default function Orders() {
       if (posProductMode === "preorder" && selectedProducts.length > 0) {
         const selectedProductIds = new Set(selectedProducts.map((item) => String(item.productId)));
         const preorderProducts = subHubProducts.filter((product) =>
-          selectedProductIds.has(String(product._id)) && isPreorderOnlyProduct(product),
+          selectedProductIds.has(String(product._id)),
         );
         if (preorderProducts.length > 0 && !preorderProducts.every((product) =>
           isProductTimeslotAllowedForPreorder(product, orderDate, String(t._id)),
@@ -2089,16 +2090,17 @@ export default function Orders() {
   const productsForMode = useMemo(() => {
     const products = subHubProducts.filter((p) =>
       p.isArchived !== true &&
-      (typeof p.isAvailable === "boolean"
-        ? p.isAvailable
-        : !["unavailable", "out_of_stock"].includes(String(p.status ?? "available").toLowerCase())) &&
       (posProductMode === "preorder"
-        ? isPreorderOnlyProduct(p) && isProductAvailableForPreorder(p, orderDate)
-        : !isPreorderOnlyProduct(p))
+        ? p.preorderOrderable !== false && isProductAvailableForPreorder(p, orderDate)
+        : (typeof p.isAvailable === "boolean"
+            ? p.isAvailable
+            : !["unavailable", "out_of_stock"].includes(String(p.status ?? "available").toLowerCase())) &&
+          !isPreorderOnlyProduct(p))
     );
-    if (posProductMode === "preorder") return products;
     const combos = subHubCombos
-      .filter((combo) => combo.isActive !== false)
+      .filter((combo) => posProductMode === "preorder"
+        ? combo.isArchived !== true && combo.preorderOrderable === true
+        : combo.isActive !== false)
       .map((combo) => ({
         ...combo,
         category: "Combos",
@@ -2121,15 +2123,21 @@ export default function Orders() {
     const productsById = new Map(
       subHubProducts.map((product) => [String(product._id), product]),
     );
+    const combosById = new Map(
+      subHubCombos.map((combo) => [String(combo._id), combo]),
+    );
     return selectedProducts
-      .map((item) => productsById.get(String(item.productId)))
-      .filter((product): product is any => Boolean(product) && isPreorderOnlyProduct(product));
-  }, [subHubProducts, selectedProducts]);
+      .map((item) => productsById.get(String(item.productId)) ?? combosById.get(String(item.productId)))
+      .filter((product): product is any => Boolean(product));
+  }, [subHubProducts, subHubCombos, selectedProducts]);
 
   const preorderDateProducts = useMemo(() => {
     if (selectedProducts.length > 0) return selectedPreorderProducts;
-    return subHubProducts.filter(isPreorderOnlyProduct);
-  }, [subHubProducts, selectedPreorderProducts, selectedProducts.length]);
+    return [
+      ...subHubProducts.filter((product) => product.isArchived !== true && product.preorderOrderable !== false),
+      ...subHubCombos.filter((combo) => combo.preorderOrderable === true),
+    ];
+  }, [subHubProducts, subHubCombos, selectedPreorderProducts, selectedProducts.length]);
 
   const preorderDisabledDays = useMemo<Matcher[]>(() => {
     const tomorrow = new Date(`${getTomorrowIST()}T00:00:00`);
@@ -2155,12 +2163,13 @@ export default function Orders() {
     if (posProductMode !== "preorder") return;
     setSelectedProducts((current) => {
       const next = current.filter((selected) => {
-        const product = subHubProducts.find((item) => String(item._id) === String(selected.productId));
+        const product = subHubProducts.find((item) => String(item._id) === String(selected.productId))
+          ?? subHubCombos.find((item) => String(item._id) === String(selected.productId));
         return !product || isProductAvailableForPreorder(product, orderDate);
       });
       return next.length === current.length ? current : next;
     });
-  }, [posProductMode, orderDate, subHubProducts]);
+  }, [posProductMode, orderDate, subHubProducts, subHubCombos]);
 
   const productCategories = useMemo(() => {
     const map = new Map<string, number>();
@@ -2217,6 +2226,22 @@ export default function Orders() {
         });
       }
       if (product.wholeFishInventory !== true) return [product];
+      if (posProductMode === "preorder") {
+        const pricePerKg = Number(product.fishPricePerKg) > 0
+          ? Number(product.fishPricePerKg)
+          : Number(product.price) || 0;
+        return [{
+          ...product,
+          _id: `${String(product._id)}::preorder-kg`,
+          posProductId: String(product._id),
+          posDisplayName: String(product.name ?? ""),
+          posFishPreorderByKg: true,
+          posFishPriceMissing: pricePerKg <= 0,
+          price: pricePerKg,
+          quantity: Math.max(0, Number(product.quantity) || 0),
+          unit: "kg",
+        }];
+      }
       const fishBatches = Array.isArray(product.fishBatches) ? product.fishBatches : [];
       if (fishBatches.length === 0) {
         return [{
@@ -6036,11 +6061,11 @@ export default function Orders() {
                 <div className="flex flex-col items-center justify-center h-40 text-center">
                   <Package className="w-10 h-10 text-gray-200 mb-3" />
                   <p className="text-sm font-medium text-gray-500">
-                    {posProductMode === "preorder" ? "No preorder products available" : "No products found"}
+                    {posProductMode === "preorder" ? "No products available for preorder" : "No products found"}
                   </p>
                   {posProductMode === "preorder" && (
                     <p className="text-xs text-gray-400 mt-1 max-w-xs">
-                      Check the product’s preorder mode and availability for the selected delivery date.
+                      Try another future delivery date or check whether products are archived or manually unavailable.
                     </p>
                   )}
                 </div>
@@ -6065,34 +6090,45 @@ export default function Orders() {
                     });
                     const cartItem = cartItemIndex >= 0 ? selectedProducts[cartItemIndex] : undefined;
                     const stock = Number(p.quantity) || 0;
-                    const outOfStock = stock <= 0;
-                    const lowStock = stock > 0 && stock <= 5;
+                    const isPreorder = posProductMode === "preorder";
+                    const outOfStock = !isPreorder && stock <= 0;
+                    const lowStock = !isPreorder && stock > 0 && stock <= 5;
                     const selectedBulkKg = bulkWeightKg
                       ? selectedProducts
                           .filter((item) => item.productId === pid && Number(item.bulkWeightKg) > 0)
                           .reduce((total, item) => total + item.quantity * Number(item.bulkWeightKg), 0)
                       : 0;
                     const sharedBulkStockKg = Number(p.posBulkSharedStockKg) || 0;
-                    const atMax = bulkWeightKg
+                    const atMax = !isPreorder && (bulkWeightKg
                       ? selectedBulkKg + bulkWeightKg > sharedBulkStockKg + 1e-9
-                      : cartItem ? cartItem.quantity >= stock : false;
+                      : cartItem ? cartItem.quantity >= stock : false);
+                    const canAdd = !outOfStock && !(p.posFishPreorderByKg && p.posFishPriceMissing);
+                    const quantityStep = cartItem?.preorderWholeFishByKg === true ? 0.5 : 1;
                     return (
                       <div
                         key={String(p._id)}
                         className={`relative rounded-xl border-2 transition-all select-none flex flex-col ${
-                          outOfStock
+                          !canAdd
                             ? "border-gray-100 bg-gray-50 opacity-40 cursor-not-allowed"
                             : cartItem
                               ? "border-[#1A56DB] bg-blue-50/60 shadow-md shadow-blue-100"
                               : "border-gray-200 bg-white hover:border-[#1A56DB]/60 hover:shadow-md cursor-pointer"
                         }`}
                         onClick={() => {
-                          if (outOfStock) {
+                          if (!isPreorder && outOfStock) {
                             toast({
                               title: p.posFishUnavailable ? "Fish details required" : "Out of stock",
                               description: p.posFishUnavailable
                                 ? `Add a fish weight and total price for ${p.name} in Stock Adjustment.`
                                 : `${displayName} is unavailable.`,
+                              variant: "destructive",
+                            });
+                            return;
+                          }
+                          if (p.posFishPreorderByKg && p.posFishPriceMissing) {
+                            toast({
+                              title: "Fish rate required",
+                              description: `Set a price per kilogram for ${p.name} before adding it as a preorder.`,
                               variant: "destructive",
                             });
                             return;
@@ -6112,16 +6148,18 @@ export default function Orders() {
                               return !sp.inventoryBatchId && !sp.bulkWeightKg;
                             });
                             if (existingIndex >= 0) {
-                              return prev.map((sp, index) => index === existingIndex ? { ...sp, quantity: sp.quantity + 1 } : sp);
+                              const increment = p.posFishPreorderByKg ? 0.5 : 1;
+                              return prev.map((sp, index) => index === existingIndex ? { ...sp, quantity: sp.quantity + increment } : sp);
                             }
                             return [...prev, {
                               productId: pid,
-                              name: displayName,
+                              name: p.posFishPreorderByKg ? `${displayName} (per kg)` : displayName,
                               price: Number(p.price) || 0,
                               unit: p.unit ?? "",
                               quantity: 1,
                               cuttingMethods: [],
                               isCombo: Boolean(p.isCombo),
+                              ...(p.posFishPreorderByKg ? { preorderWholeFishByKg: true } : {}),
                               ...(bulkWeightKg ? {
                                 bulkWeightKg,
                                 bulkSourceWeightKg: bulkWeightKg,
@@ -6154,12 +6192,27 @@ export default function Orders() {
                                     p.posBulkAverageWeightLabel !== p.posBulkWeightLabel
                                       ? ` · avg ${p.posBulkAverageWeightLabel}`
                                       : ""
-                                  } · ${stock} available`
+                                  }${isPreorder ? " · preorder" : ` · ${stock} available`}`
+                                : p.posFishPreorderByKg
+                                  ? "Whole fish preorder · priced per kg"
                                 : p.category || "\u00A0"}
                           </p>
                           <div className="flex items-center justify-between mt-auto pt-1.5 gap-1">
                             <div className="min-w-0 flex-1">
-                              {p.posFishUnavailable
+                              {isPreorder ? (
+                                <>
+                                  {p.posFishPriceMissing
+                                    ? <p className="text-[10px] font-semibold text-amber-600">Rate per kg needed</p>
+                                    : <p className="text-[10px] font-medium text-blue-600">Preorder · no stock limit</p>}
+                                  {!p.posFishPriceMissing && (
+                                    <p className="text-sm font-semibold text-[#1A56DB]">
+                                      ₹{Number(p.price).toLocaleString("en-IN")}
+                                      {bulkWeightKg ? " / portion" : p.unit ? ` / ${p.unit}` : ""}
+                                    </p>
+                                  )}
+                                </>
+                              )
+                                : p.posFishUnavailable
                                 ? <p className="text-[10px] font-semibold text-amber-600">Needs weight + price</p>
                                 : p.posFishWeightKg == null && p.posBulkWeightKg == null
                                   ? <p className="text-[10px] font-medium text-gray-400">No fish in stock</p>
@@ -6171,23 +6224,23 @@ export default function Orders() {
                               <div className="flex items-center bg-[#1A56DB] rounded-lg overflow-hidden shadow-sm flex-shrink-0" onClick={(e) => e.stopPropagation()}>
                                 <button
                                   className="w-6 h-6 flex items-center justify-center text-white hover:bg-[#1447B4] font-bold text-sm"
-                                  onClick={(e) => { e.stopPropagation(); setSelectedProducts((arr) => cartItem.quantity <= 1 ? arr.filter((_, index) => index !== cartItemIndex) : arr.map((x, index) => index === cartItemIndex ? { ...x, quantity: x.quantity - 1 } : x)); }}
+                                  onClick={(e) => { e.stopPropagation(); setSelectedProducts((arr) => cartItem.quantity <= quantityStep ? arr.filter((_, index) => index !== cartItemIndex) : arr.map((x, index) => index === cartItemIndex ? { ...x, quantity: x.quantity - quantityStep } : x)); }}
                                 >−</button>
                                 <span className="text-xs font-bold text-white min-w-[16px] text-center">{cartItem.quantity}</span>
                                 <button
                                   className="w-6 h-6 flex items-center justify-center text-white hover:bg-[#1447B4] font-bold text-sm disabled:opacity-40"
                                   disabled={atMax}
-                                  onClick={(e) => { e.stopPropagation(); if (!atMax) setSelectedProducts((arr) => arr.map((x, index) => index === cartItemIndex ? { ...x, quantity: x.quantity + 1 } : x)); }}
+                                  onClick={(e) => { e.stopPropagation(); if (!atMax) setSelectedProducts((arr) => arr.map((x, index) => index === cartItemIndex ? { ...x, quantity: x.quantity + quantityStep } : x)); }}
                                 >+</button>
                               </div>
-                            ) : !outOfStock && (
+                            ) : canAdd && (
                               <div className="w-6 h-6 rounded-full bg-[#1A56DB] flex items-center justify-center shadow-sm flex-shrink-0" onClick={(e) => e.stopPropagation()}>
                                 <Plus className="w-3.5 h-3.5 text-white" />
                               </div>
                             )}
                           </div>
                         </div>
-                        {!p.isCombo && (
+                        {!p.isCombo && posProductMode !== "preorder" && (
                           <button
                             type="button"
                             aria-label={`Manage batches for ${p.name}`}
@@ -6819,7 +6872,7 @@ export default function Orders() {
                       </PopoverContent>
                     </Popover>
                     <p className="text-[11px] text-orange-700 mt-1.5">
-                      Select a date after today. No time slot is selected for direct orders.
+                      Select a date after today. Preorder stock is not reserved when the order is placed; no time slot is selected.
                     </p>
                   </div>
                 </div>
@@ -6988,9 +7041,10 @@ export default function Orders() {
                       const sharedStockKg = Number(
                         subHubProducts.find((product) => String(product._id) === p.productId)?.quantity,
                       ) || 0;
-                      const atMax = bulkWeightKg
+                    const atMax = posProductMode !== "preorder" && (bulkWeightKg
                         ? selectedBulkKg + bulkWeightKg > sharedStockKg + 1e-9
-                        : p.quantity >= stock;
+                        : p.quantity >= stock);
+                    const quantityStep = p.preorderWholeFishByKg === true ? 0.5 : 1;
                       const gramStep = Math.floor(Number(p.bulkWeightStepGrams));
                       const canAdjustBulkWeight = Number.isFinite(gramStep) && gramStep > 0;
                       return (
@@ -7001,9 +7055,9 @@ export default function Orders() {
                               <p className="text-[11px] text-gray-400">₹{Number(p.price).toLocaleString("en-IN")}{bulkWeightKg ? " / pack" : p.unit ? ` / ${p.unit}` : ""}</p>
                             </div>
                             <div className="flex items-center bg-white rounded-md border border-gray-200 overflow-hidden flex-shrink-0">
-                              <button onClick={() => setSelectedProducts((arr) => p.quantity <= 1 ? arr.filter((_, index) => index !== cartIndex) : arr.map((item, index) => index === cartIndex ? { ...item, quantity: item.quantity - 1 } : item))} className="w-6 h-6 flex items-center justify-center text-gray-500 hover:bg-gray-100 font-bold">−</button>
+                              <button onClick={() => setSelectedProducts((arr) => p.quantity <= quantityStep ? arr.filter((_, index) => index !== cartIndex) : arr.map((item, index) => index === cartIndex ? { ...item, quantity: item.quantity - quantityStep } : item))} className="w-6 h-6 flex items-center justify-center text-gray-500 hover:bg-gray-100 font-bold">−</button>
                               <span className="text-xs font-bold text-gray-700 min-w-[18px] text-center">{p.quantity}</span>
-                              <button disabled={atMax} onClick={() => { if (!atMax) setSelectedProducts((arr) => arr.map((item, index) => index === cartIndex ? { ...item, quantity: item.quantity + 1 } : item)); }} className="w-6 h-6 flex items-center justify-center text-gray-500 hover:bg-gray-100 font-bold disabled:opacity-30">+</button>
+                              <button disabled={atMax} onClick={() => { if (!atMax) setSelectedProducts((arr) => arr.map((item, index) => index === cartIndex ? { ...item, quantity: item.quantity + quantityStep } : item)); }} className="w-6 h-6 flex items-center justify-center text-gray-500 hover:bg-gray-100 font-bold disabled:opacity-30">+</button>
                             </div>
                             <span className="text-xs font-bold text-[#162B4D] w-12 text-right flex-shrink-0">₹{(Number(p.price) * p.quantity).toLocaleString("en-IN")}</span>
                           </div>

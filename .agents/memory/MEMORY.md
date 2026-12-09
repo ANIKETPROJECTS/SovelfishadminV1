@@ -6,10 +6,10 @@
 - [Wallet deduction per order-type payment path](wallet-deduction-per-order-type.md) — per-order-type payment overrides must derive from wallet-aware `paymentEntries`, not rebuild from `mainPaymentMode` alone.
 - [Two delivery-charge fields on orders](order-delivery-charge-fields.md) — admin orders use `deliveryCharge`, storefront/FTW orders use `slotCharge`; UI must check both, not just one.
 - [Admark media transfer contract](admark-media-sending.md) — use separate APIs for outbound attachments and inbound media-ID downloads; keep the Admark API key server-side.
-- [Product sales modes](product-sales-modes.md) — product sales mode is limited to normal or preorder-only; preorder products may have date/day or combined availability.
+- [Product sales modes](product-sales-modes.md) — products keep normal/preorder-only modes; Admin POS preorders can include eligible products and combos regardless of stock.
 - [Manual product availability](product-availability.md) — keep sellability separate from stock; retain `status` as the compatibility alias for existing clients.
 - [Product weight variants](product-weight-variants.md) — keep each weight as a separate product record with its own price and batches; retain the original record and archive variants.
-- [Whole-fish inventory](whole-fish-inventory.md) — POS gram adjustments are order-specific; customer orders remain limited to configured weights.
+- [Whole-fish inventory](whole-fish-inventory.md) — whole-fish preorders use saved price/kg and do not reserve current fish-count stock.
 - [Single cutting method per order item](order-cutting-method-selection.md) — product catalogs may offer several methods, but an order item can select at most one or none.
 - [Order scheduling rules](product-preorder-slot-rules.md) — preserve preorder slot rules and route POS delivery orders created after 5 PM IST into the next day.
 - [Takeaway customer details](takeaway-order-customer.md) — takeaway orders may be placed without a customer record or customer name; delivery customer requirements stay unchanged.

@@ -419,9 +419,13 @@ router.get("/products", async (req, res) => {
         Boolean(p.variantGroupId || p.netWeight || p.variantLabel || p.weight || p.grossWeight);
       const category = String(p.category ?? "").trim() ||
         (fishInventoryMode !== "standard" ? String(p.name ?? "").trim() : "");
+      const preorderOrderable = typeof p.isAvailable === "boolean"
+        ? p.isAvailable
+        : String(p.status ?? "available").trim().toLowerCase() !== "unavailable";
       return {
         ...p,
         isAvailable: resolveProductAvailability(p),
+        preorderOrderable,
         category,
         unit: isBulkFish
           ? "kg"
@@ -1300,25 +1304,27 @@ router.get("/combos", async (req, res) => {
 
     for (const combo of combos) {
       const includes: any[] = Array.isArray(combo.includes) ? combo.includes : [];
-      if (includes.length === 0) continue;
-
-      // Collect all productIds (support both string and ObjectId storage)
-      const productIds = includes.map((inc: any) => {
+      const includedIds = includes.map((inc: any) => {
         const id = inc.productId;
-        const oid = toId(String(id));
-        return oid;
-      }).filter(Boolean);
+        return toId(String(id));
+      });
+      const productIds = includedIds.filter(Boolean) as any[];
+      const uniqueProductIds = [...new Map(productIds.map((id) => [String(id), id])).values()];
 
-      if (productIds.length === 0) continue;
-
-      const products = await productsCol
-        .find({ _id: { $in: productIds } }, { projection: { quantity: 1 } })
-        .toArray();
+      const products = uniqueProductIds.length > 0
+        ? await productsCol
+            .find({ _id: { $in: uniqueProductIds } }, { projection: { quantity: 1 } })
+            .toArray()
+        : [];
 
       const anyOutOfStock = products.some((p: any) => (Number(p.quantity) || 0) <= 0)
-        || products.length < productIds.length; // some products missing entirely
+        || products.length < uniqueProductIds.length; // some products missing entirely
+      const allComponentsExist = includes.length === 0 ||
+        (includedIds.every(Boolean) && products.length === uniqueProductIds.length);
+      combo.preorderOrderable = allComponentsExist &&
+        (combo.isActive !== false || (includes.length > 0 && anyOutOfStock));
 
-      if (anyOutOfStock && combo.isActive) {
+      if (includes.length > 0 && anyOutOfStock && combo.isActive) {
         toDeactivate.push(combo._id);
         combo.isActive = false;
       }

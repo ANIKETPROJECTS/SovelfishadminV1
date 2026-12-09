@@ -1253,6 +1253,7 @@ type OrderForSync = {
   subHubId?: string;
   subHubName?: string;
   status?: string;
+  orderType?: string;
   createdAt?: Date | string;
   items?: Array<{ productId?: string; name?: string; quantity?: number; unit?: string; inventoryBatchId?: string }>;
 };
@@ -1293,6 +1294,7 @@ function isWithinStatusTransitionDeductionWindow(order: { createdAt?: Date | str
 
 function orderShouldDeduct(order: OrderForSync) {
   if (!order || !order.subHubId) return false;
+  if (String(order.orderType ?? "").trim().toLowerCase() === "preorder") return false;
   const status = String(order.status ?? "").toLowerCase();
   return ACTIVE_STATUSES.has(status);
 }
@@ -1869,7 +1871,7 @@ async function applyDelta(order: OrderForSync, direction: "deduct" | "restore", 
  */
 export async function autoDeductUndedcutedOrders(
   ordersDb: any,
-  orders: Array<{ _id: any; status?: string; subHubId?: string; subHubName?: string; createdAt?: Date | string; items?: any[]; inventoryDeducted?: boolean; isDeleted?: boolean }>
+  orders: Array<{ _id: any; status?: string; orderType?: string; subHubId?: string; subHubName?: string; createdAt?: Date | string; items?: any[]; inventoryDeducted?: boolean; isDeleted?: boolean }>
 ): Promise<void> {
   if (preexistingOrderIds === null) {
     logger.warn("autoDeductUndedcutedOrders: baseline is not initialized — skipping");
@@ -1880,7 +1882,7 @@ export async function autoDeductUndedcutedOrders(
 
   const candidates = orders.filter(
     (o) =>
-      ACTIVE_STATUSES.has(String(o.status ?? "").toLowerCase()) &&
+      orderShouldDeduct(o) &&
       o.inventoryDeducted !== true &&
       (o as any).isDeleted !== true &&
       !preexistingOrderIds!.has(String(o._id))
@@ -1899,6 +1901,7 @@ export async function autoDeductUndedcutedOrders(
           _id: order._id,
           inventoryDeducted: { $ne: true },
           isDeleted: { $ne: true },
+          orderType: { $not: /^preorder$/i },
           status: { $regex: ACTIVE_STATUS_REGEX, $options: "i" },
         },
         { $set: { inventoryDeducted: true } },
@@ -1912,7 +1915,7 @@ export async function autoDeductUndedcutedOrders(
       // read stale qty and each write back qty-5 instead of the correct qty-10.
       const deducted = await withDeductionLock(() =>
         applyDelta(
-          { _id: order._id, subHubId: order.subHubId, subHubName: order.subHubName, status: order.status, items: order.items },
+          { _id: order._id, subHubId: order.subHubId, subHubName: order.subHubName, status: order.status, orderType: order.orderType, items: order.items },
           "deduct",
           "order_placed"
         )
@@ -1966,10 +1969,11 @@ export async function runInventoryBackgroundDeduction(): Promise<void> {
       .find({
         inventoryDeducted: { $ne: true },
         isDeleted: { $ne: true },
+        orderType: { $not: /^preorder$/i },
         status: { $regex: ACTIVE_STATUS_REGEX, $options: "i" },
       })
       .sort({ createdAt: 1 })
-      .project({ _id: 1, subHubId: 1, subHubName: 1, status: 1, createdAt: 1, items: 1 });
+      .project({ _id: 1, subHubId: 1, subHubName: 1, status: 1, orderType: 1, createdAt: 1, items: 1 });
 
     const candidates: any[] = [];
     let protectedExistingCount = 0;

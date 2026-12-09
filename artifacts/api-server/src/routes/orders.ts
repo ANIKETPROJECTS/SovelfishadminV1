@@ -404,14 +404,15 @@ async function validateOrderProductSalesMode(
 ): Promise<string | null> {
   const itemProductIds = items.map((item) => String(item?.productId ?? "").trim());
   if (orderType === "preorder" && itemProductIds.some((id) => !id)) {
-    return "Preorders can only contain saved preorder products.";
+    return "Preorders can only contain saved products or combos.";
   }
   const productIds = Array.from(new Set(itemProductIds.filter(Boolean)));
   if (productIds.length === 0) return null;
   const objectIds = productIds.map(toId);
   if (objectIds.some((id) => !id)) {
-    return orderType === "preorder" ? "Preorders can only contain saved preorder products." : null;
+    return orderType === "preorder" ? "Preorders can only contain saved products or combos." : null;
   }
+  const validObjectIds = objectIds.filter((id): id is NonNullable<typeof id> => id !== null);
   const subHubObjectId = toId(String(subHubId ?? ""));
   if (!subHubObjectId) {
     return orderType === "preorder" ? "A valid sub hub is required for preorder products." : null;
@@ -421,29 +422,45 @@ async function validateOrderProductSalesMode(
     return orderType === "preorder" ? "The selected sub hub has no product database." : null;
   }
   const conn = await getSubHubDbConnection(String(subHub.dbName));
-  const products = await conn.db!.collection("products")
-    .find({ _id: { $in: objectIds } })
-    .project({
-      name: 1,
-      preorderMode: 1,
-      preOrderMode: 1,
-      preorderType: 1,
-      salesMode: 1,
-      sales_mode: 1,
-      productType: 1,
-      preorderOnly: 1,
-      isPreorder: 1,
-      preorder: 1,
-    })
-    .toArray();
+  const [products, combos] = await Promise.all([
+    conn.db!.collection("products")
+      .find({ _id: { $in: validObjectIds } })
+      .project({
+        isArchived: 1,
+        isAvailable: 1,
+        status: 1,
+        name: 1,
+        preorderMode: 1,
+        preOrderMode: 1,
+        preorderType: 1,
+        salesMode: 1,
+        sales_mode: 1,
+        productType: 1,
+        preorderOnly: 1,
+        isPreorder: 1,
+        preorder: 1,
+      })
+      .toArray(),
+    orderType === "preorder"
+      ? conn.db!.collection("combos").find({ _id: { $in: validObjectIds } }).project({ _id: 1, isArchived: 1 }).toArray()
+      : Promise.resolve([]),
+  ]);
   const productsById = new Map(products.map((product: any) => [String(product._id), product]));
+  const comboIds = new Set(combos
+    .filter((combo: any) => combo.isArchived !== true)
+    .map((combo: any) => String(combo._id)));
 
   for (const item of items) {
     const id = String(item?.productId ?? "").trim();
     const product = productsById.get(id);
     if (orderType === "preorder") {
-      if (!product || !isPreorderOnlyProduct(product)) {
-        return "Preorder orders can only contain products marked Preorder Only.";
+      const status = String(product?.status ?? "available").trim().toLowerCase();
+      const preorderOrderable = product && (
+        product.isArchived !== true &&
+        (typeof product.isAvailable === "boolean" ? product.isAvailable : status !== "unavailable")
+      );
+      if ((!product || !preorderOrderable) && !comboIds.has(id)) {
+        return "Preorders can only contain saved products or combos.";
       }
     } else if (product && isPreorderOnlyProduct(product)) {
       return `${String(product.name ?? item?.name ?? "This product")} is preorder-only and cannot be added to a normal order.`;
@@ -1741,13 +1758,17 @@ router.post("/", async (req: ScopedRequest, res) => {
     orderDoc.orderId = await generateOrderId(conn.db);
     const result = await conn.db.collection(COLLECTION).insertOne(orderDoc);
 
-    // Sync inventory (deduct stock for active orders).
+    // Sync inventory for active normal orders. Preorders represent future demand
+    // and must not reserve current stock at creation time.
     // Pre-claim the order with inventoryDeducted=true BEFORE calling applyOrderInventoryOnCreate.
     // This prevents the background deduction job from racing between the insert and the flag
     // being set — without this guard, both the POST handler and the background job could both
     // see inventoryDeducted=false and each deduct independently, causing a double deduction.
     const ORDER_DEDUCT_STATUSES = new Set(["pending", "confirmed", "out_for_delivery", "delivered", "takeaway"]);
-    const shouldDeductOnCreate = ORDER_DEDUCT_STATUSES.has(String(orderDoc.status)) && !!orderDoc.subHubId;
+    const shouldDeductOnCreate =
+      normalizedOrderType !== "preorder" &&
+      ORDER_DEDUCT_STATUSES.has(String(orderDoc.status)) &&
+      !!orderDoc.subHubId;
     if (shouldDeductOnCreate) {
       await conn.db.collection(COLLECTION).updateOne(
         { _id: result.insertedId },
@@ -1762,6 +1783,7 @@ router.post("/", async (req: ScopedRequest, res) => {
         subHubId: orderDoc.subHubId,
         subHubName: orderDoc.subHubName,
         status: orderDoc.status,
+        orderType: normalizedOrderType,
         items: orderDoc.items,
       });
       req.log.info({ orderId: String(result.insertedId), deducted }, "order create: applyOrderInventoryOnCreate returned");
@@ -3893,6 +3915,7 @@ router.post("/:id/restore", async (req: ScopedRequest, res) => {
     // Atomically claim the restore: the filter requires isDeleted: true, so if two
     // requests race (e.g. a double-click) only the first one's update matches —
     // the second gets null back and is rejected instead of re-deducting inventory.
+    const restoredOrderNeedsInventory = String((existing as any).orderType ?? "").toLowerCase() !== "preorder";
     const claimed = await conn.db.collection(COLLECTION).findOneAndUpdate(
       {
         _id: oid,
@@ -3910,7 +3933,7 @@ router.post("/:id/restore", async (req: ScopedRequest, res) => {
           },
         ],
       },
-      { $set: { isDeleted: false, inventoryDeducted: true }, $unset: { deletedAt: "" } },
+      { $set: { isDeleted: false, inventoryDeducted: restoredOrderNeedsInventory }, $unset: { deletedAt: "" } },
       { returnDocument: "before" }
     );
     if (!claimed) {
