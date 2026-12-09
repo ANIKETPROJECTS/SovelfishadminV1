@@ -182,7 +182,7 @@ connectDB()
       }, 30_000);
 
       // Run after the read-only startup baseline is initialized. The fallback
-      // scan has no createdAt age limit but protects every pre-existing order.
+      // scan protects existing orders, with a guarded same-day FTW retry.
       setTimeout(() => {
         runInventoryBackgroundDeduction().catch((e) =>
           logger.error({ err: e }, "bg inventory deduction (startup) failed")

@@ -149,6 +149,62 @@ export function formatBulkPortionRangeLabel(option) {
 }
 
 /**
+ * Older FTW orders may save the selected portion label in `unit` without
+ * storing `bulkWeightKg`. Infer only a weight that matches a configured option.
+ */
+export function inferBulkPortionWeightKg(unitLabel, options, legacyWeights = []) {
+  const text = String(unitLabel ?? "")
+    .toLowerCase()
+    .replace(/[–—−]/g, "-")
+    .replace(/,/g, "")
+    .replace(/\s+/g, "");
+  if (!text) return null;
+
+  const normalizedOptions = normalizeBulkPortionOptions(options, legacyWeights);
+  if (normalizedOptions.length === 0) return null;
+  const compactLabel = (value) => String(value ?? "")
+    .toLowerCase()
+    .replace(/[–—−]/g, "-")
+    .replace(/,/g, "")
+    .replace(/\s+/g, "");
+
+  for (const option of normalizedOptions) {
+    const rangeLabel = compactLabel(formatBulkPortionRangeLabel(option));
+    if (
+      option.minWeightKg != null &&
+      option.maxWeightKg != null &&
+      rangeLabel &&
+      text.includes(rangeLabel)
+    ) {
+      return option.weightKg;
+    }
+  }
+
+  const averageMatch = String(unitLabel ?? "").match(
+    /avg(?:erage)?\.?\s*(\d+(?:\.\d+)?)\s*(kg|g)\b/i,
+  );
+  if (averageMatch) {
+    const value = Number(averageMatch[1]);
+    const weightKg = averageMatch[2].toLowerCase() === "kg" ? value : value / 1000;
+    return normalizedOptions.find((option) => Math.abs(option.weightKg - weightKg) < 0.0005)?.weightKg ?? null;
+  }
+
+  // Do not mistake one endpoint of an unconfigured range for the selected
+  // portion's actual weight.
+  if (/\d+(?:\.\d+)?(?:kg|g)-\d/.test(text)) return null;
+
+  for (const option of normalizedOptions) {
+    const weightLabel = compactLabel(formatBulkPortionWeightLabel(option.weightKg));
+    const escaped = weightLabel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (weightLabel && new RegExp(`(?:^|[^0-9.])${escaped}(?:$|[^a-z0-9])`).test(text)) {
+      return option.weightKg;
+    }
+  }
+
+  return null;
+}
+
+/**
  * Return deductions that have not yet been reversed. New restore movements
  * explicitly reference their deduction movement IDs. Older movements did not
  * have references, so pair those in chronological order for compatibility.

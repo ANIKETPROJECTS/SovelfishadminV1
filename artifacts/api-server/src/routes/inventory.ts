@@ -6,11 +6,12 @@ import { getSubHubDbConnection } from "../db/sub-hub-connections.js";
 import { requireAuth } from "../middlewares/auth.js";
 import { loadScope, type ScopedRequest } from "../middlewares/scope.js";
 import { logger } from "../lib/logger.js";
-import { getInventoryUpdateAction } from "./inventory-update-policy.mjs";
+import { getInventoryUpdateAction, isSameDayFtwOrder } from "./inventory-update-policy.mjs";
 import {
   isValidBulkPortionOptions,
   normalizeBulkPortionOptions,
   getOutstandingDeductionMovements,
+  inferBulkPortionWeightKg,
   inventoryQuantityForOrder,
   planBatchConsumption,
   restoreBatchAllocations,
@@ -1250,11 +1251,15 @@ router.post("/init-product-batches", async (req, res) => {
 // ─── ORDER SYNC HELPERS (used by orders.ts) ───────────────────────────────────
 type OrderForSync = {
   _id: any;
+  orderId?: string;
   subHubId?: string;
   subHubName?: string;
   status?: string;
   orderType?: string;
+  paymentStatus?: string;
   createdAt?: Date | string;
+  isDeleted?: boolean;
+  inventoryDeducted?: boolean;
   items?: Array<{ productId?: string; name?: string; quantity?: number; unit?: string; inventoryBatchId?: string }>;
 };
 
@@ -1297,6 +1302,51 @@ function orderShouldDeduct(order: OrderForSync) {
   if (String(order.orderType ?? "").trim().toLowerCase() === "preorder") return false;
   const status = String(order.status ?? "").toLowerCase();
   return ACTIVE_STATUSES.has(status);
+}
+
+function canRecoverSameDayFtwOrder(order: OrderForSync) {
+  const paymentStatus = String(order.paymentStatus ?? "").trim().toLowerCase();
+  return isSameDayFtwOrder(order) && paymentStatus !== "pending" && paymentStatus !== "failed";
+}
+
+async function hasExistingOrderDeductionMovement(order: OrderForSync): Promise<boolean> {
+  try {
+    const subHubId = String(order.subHubId ?? "").trim();
+    if (!subHubId) return true;
+
+    let subHub = await SubHub.findById(subHubId).catch(() => null);
+    if (!subHub) {
+      const escapedName = subHubId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      subHub = await SubHub.findOne({ name: { $regex: `^${escapedName}$`, $options: "i" } }).catch(() => null);
+    }
+    if (!subHub?.dbName) return true;
+
+    const conn = await getSubHubDbConnection(subHub.dbName);
+    if (!conn.db) return true;
+    const orderRef = String(order.orderId ?? "").trim();
+    const orderRefWithoutHash = orderRef.replace(/^#+/, "");
+    const identityClauses: Record<string, string>[] = [
+      { orderId: String(order._id) },
+    ];
+    if (orderRef) {
+      identityClauses.push({ orderId: orderRef }, { orderRef });
+    }
+    if (orderRefWithoutHash && orderRefWithoutHash !== orderRef) {
+      identityClauses.push({ orderId: orderRefWithoutHash }, { orderRef: orderRefWithoutHash });
+    }
+
+    const movement = await conn.db.collection(MOVEMENTS_COLLECTION).findOne(
+      { type: "order_deduct", $or: identityClauses },
+      { projection: { _id: 1 } },
+    );
+    return Boolean(movement);
+  } catch (err) {
+    logger.warn(
+      { err, orderId: String(order.orderId ?? order._id) },
+      "hasExistingOrderDeductionMovement: could not verify the ledger; refusing automatic recovery",
+    );
+    return true;
+  }
 }
 
 /** Expand raw order items so that any combo productId is replaced by its constituent products.
@@ -1374,9 +1424,23 @@ async function expandOrderItems(
           { projection: { _id: 1, fishInventoryMode: 1, bulkPortionWeightsKg: 1, bulkPortionOptions: 1, unit: 1 } },
         );
         if (productDoc) {
-          const submittedBulkWeightKg = Number(it.bulkWeightKg);
-          const hasBulkWeight = Number.isFinite(submittedBulkWeightKg) && submittedBulkWeightKg > 0;
           const isBulkFish = productDoc.fishInventoryMode === "bulk_portions";
+          const rawBulkWeightKg = (it as any).bulkWeightKg;
+          let submittedBulkWeightKg = Number(rawBulkWeightKg);
+          if (
+            isBulkFish &&
+            (rawBulkWeightKg == null || rawBulkWeightKg === "") &&
+            typeof it.unit === "string"
+          ) {
+            submittedBulkWeightKg = Number(
+              inferBulkPortionWeightKg(
+                it.unit,
+                productDoc.bulkPortionOptions,
+                productDoc.bulkPortionWeightsKg,
+              ),
+            );
+          }
+          const hasBulkWeight = Number.isFinite(submittedBulkWeightKg) && submittedBulkWeightKg > 0;
           if (validateBulkPortions && isBulkFish) {
             const allowedWeights = normalizeBulkPortionOptions(
               productDoc.bulkPortionOptions,
@@ -1880,13 +1944,22 @@ export async function autoDeductUndedcutedOrders(
 
   if (orders.length === 0) return;
 
-  const candidates = orders.filter(
-    (o) =>
-      orderShouldDeduct(o) &&
-      o.inventoryDeducted !== true &&
-      (o as any).isDeleted !== true &&
-      !preexistingOrderIds!.has(String(o._id))
-  );
+  const candidates: typeof orders = [];
+  for (const order of orders) {
+    if (
+      !orderShouldDeduct(order) ||
+      order.inventoryDeducted === true ||
+      order.isDeleted === true
+    ) {
+      continue;
+    }
+
+    if (preexistingOrderIds!.has(String(order._id))) {
+      if (!canRecoverSameDayFtwOrder(order)) continue;
+      if (await hasExistingOrderDeductionMovement(order)) continue;
+    }
+    candidates.push(order);
+  }
   if (candidates.length === 0) return;
   logger.info(
     { candidateCount: candidates.length, scannedCount: orders.length },
@@ -1973,15 +2046,27 @@ export async function runInventoryBackgroundDeduction(): Promise<void> {
         status: { $regex: ACTIVE_STATUS_REGEX, $options: "i" },
       })
       .sort({ createdAt: 1 })
-      .project({ _id: 1, subHubId: 1, subHubName: 1, status: 1, orderType: 1, createdAt: 1, items: 1 });
+      .project({
+        _id: 1,
+        orderId: 1,
+        subHubId: 1,
+        subHubName: 1,
+        status: 1,
+        orderType: 1,
+        paymentStatus: 1,
+        createdAt: 1,
+        items: 1,
+      });
 
     const candidates: any[] = [];
     let protectedExistingCount = 0;
     try {
       for await (const order of cursor) {
         if (preexistingOrderIds.has(String(order._id))) {
-          protectedExistingCount++;
-          continue;
+          if (!canRecoverSameDayFtwOrder(order)) {
+            protectedExistingCount++;
+            continue;
+          }
         }
         candidates.push(order);
         if (candidates.length >= MAX_AUTO_DEDUCTION_BATCH_SIZE) break;
@@ -2007,6 +2092,15 @@ export async function applyOrderInventoryOnDelete(order: OrderForSync, wasDeduct
   if (!wasDeducted) return false;
   if (!order?.subHubId) return false;
   const restored = await withDeductionLock(() => applyDelta(order, "restore", "order_deleted"));
+  return restored > 0;
+}
+
+export async function restoreOrderInventoryDeductions(
+  order: OrderForSync,
+  subReason: string = "inventory_reconciliation",
+) {
+  if (!order?.subHubId) return false;
+  const restored = await withDeductionLock(() => applyDelta(order, "restore", subReason));
   return restored > 0;
 }
 

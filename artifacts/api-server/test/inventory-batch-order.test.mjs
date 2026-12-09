@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   formatBulkPortionRangeLabel,
+  inferBulkPortionWeightKg,
   isValidBulkPortionOptions,
   getOutstandingDeductionMovements,
   inventoryQuantityForOrder,
@@ -32,6 +33,20 @@ test("normalizes a ranged pack to its midpoint while preserving exact legacy wei
     { weightKg: 0.5 },
     { weightKg: 1 },
   ]);
+});
+
+test("recovers only configured bulk weights from legacy storefront unit labels", () => {
+  const rangedOption = [{ minWeightKg: 0.8, maxWeightKg: 0.9 }];
+  const exactOptions = [{ weightKg: 0.5 }, { weightKg: 1 }, { weightKg: 2 }];
+
+  assert.equal(
+    inferBulkPortionWeightKg("800 g–900 g (avg. 850 g)", rangedOption),
+    0.85,
+  );
+  assert.equal(inferBulkPortionWeightKg("1 kg", exactOptions), 1);
+  assert.equal(inferBulkPortionWeightKg("500 g (avg 0.5 kg)", exactOptions), 0.5);
+  assert.equal(inferBulkPortionWeightKg("900 g–1 kg", exactOptions), null);
+  assert.equal(inferBulkPortionWeightKg("750 g", exactOptions), null);
 });
 
 test("preserves per-pack Pieces and Serves through bulk option normalization", () => {

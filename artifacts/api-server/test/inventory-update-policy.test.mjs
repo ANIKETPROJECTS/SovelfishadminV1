@@ -1,6 +1,49 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getInventoryUpdateAction } from "../src/routes/inventory-update-policy.mjs";
+import {
+  getInventoryUpdateAction,
+  isSameDayFtwOrder,
+} from "../src/routes/inventory-update-policy.mjs";
+
+test("allows only same-day FTW orders whose ID and creation dates match in IST", () => {
+  const now = new Date("2026-12-09T15:00:00.000Z");
+
+  assert.equal(
+    isSameDayFtwOrder({
+      orderId: "#FTW202612091",
+      createdAt: new Date("2026-12-09T13:00:00.000Z"),
+    }, now),
+    true,
+  );
+  assert.equal(
+    isSameDayFtwOrder({
+      orderId: "#FTW202612091",
+      createdAt: new Date("2026-12-08T13:00:00.000Z"),
+    }, now),
+    false,
+  );
+  assert.equal(
+    isSameDayFtwOrder({
+      orderId: "#FTW20261210",
+      createdAt: new Date("2026-12-09T13:00:00.000Z"),
+    }, now),
+    false,
+  );
+  assert.equal(
+    isSameDayFtwOrder({
+      orderId: "#FTS202612091",
+      createdAt: new Date("2026-12-09T13:00:00.000Z"),
+    }, now),
+    false,
+  );
+  assert.equal(
+    isSameDayFtwOrder({
+      orderId: "#FTW202612091",
+      createdAt: new Date("2026-12-09T13:00:00.000Z"),
+    }, new Date("2026-12-10T12:00:00.000Z")),
+    false,
+  );
+});
 
 test("restores a deducted baseline order when it transitions from active to cancelled", () => {
   assert.equal(
