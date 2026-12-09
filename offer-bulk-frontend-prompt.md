@@ -1,19 +1,33 @@
-# Frontend implementation prompt: Bulk sections
+# Frontend implementation prompt: Bulk offers
 
 Implement storefront support for the **Bulk** content type in this separate ordering-system project. This storefront is responsible for website orders (FTW orders), so preserve its existing FTW checkout, order persistence, payment, stock, and fulfillment flows. Inspect the current code and data contracts before changing them; do not replace the order model or invent a parallel checkout path.
 
 ## Admin data contract
 
-The admin menu API returns Bulk sections in the existing sections response. A Bulk section has the persisted API type `type: "offer_bulk"` and an `offerItems` array. The admin UI label is **Bulk**; retain `offer_bulk` as the API/database enum:
+The admin manages Bulk in two separate records:
+
+1. A **Bulk section** is a basic menu grouping in the existing sections collection. It has no product or offer configuration. Its persisted `type` is `"offer_bulk"`:
 
 ```json
 {
   "_id": "section-id",
-  "title": "Offer title",
+  "title": "Weekend Bulk Offers",
   "type": "offer_bulk",
   "sortOrder": 1,
+  "isActive": true
+}
+```
+
+2. Each **Bulk offer** is a separate record in the sub-hub’s `bulkOffers` collection. An offer belongs to one Bulk section through `sectionId`, and can contain one or many products:
+
+```json
+{
+  "_id": "bulk-offer-id",
+  "name": "Pomfret Family Deal",
+  "sectionId": "section-id",
+  "sortOrder": 1,
   "isActive": true,
-  "offerItems": [
+  "items": [
     {
       "productId": "product-mongodb-id",
       "priceOverride": 275,
@@ -33,39 +47,41 @@ The admin menu API returns Bulk sections in the existing sections response. A Bu
 }
 ```
 
-- Resolve each `productId` against the existing product catalog data already used by the storefront. The section contains product IDs and section-specific settings, not copies of full product records.
-- `priceOverride` is an optional, non-negative number. `null` means use the product’s normal storefront price-resolution logic. An override applies only inside this Bulk section.
-- `isFree: true` means this product’s product price is zero in this section. It must not change the product’s normal price in other sections or pages.
-- `cuttingOptions` are custom choices for this product in this section only. Each option has a stable `id`, `name`, and extra `price`; `price: 0` means free. These must not replace or modify the product’s original cutting methods.
-- The existing product and section APIs are authenticated/admin-facing in some deployments. Inspect this project’s menu-data source and use its existing public storefront API or server-side integration to expose the same fields. Do not put admin credentials in browser code.
+- The admin offer API endpoints are `GET/POST /api/sub-hubs/{subHubId}/menu/bulk-offers` and `PUT/DELETE /api/sub-hubs/{subHubId}/menu/bulk-offers/{offerId}`. Public storefront code must use the existing public menu-data API or a server-side integration; never put admin credentials in browser code.
+- Resolve each `productId` against the existing product catalog data. The offer stores IDs and offer-specific settings, not full copies of products.
+- `priceOverride` is optional and non-negative. `null` means use normal storefront price resolution. An override applies only inside that offer.
+- `isFree: true` makes this product’s product price zero within this offer only. It must not alter the catalog price or any other offer.
+- `cuttingOptions` are offer-specific choices. Each option has a stable `id`, `name`, and extra `price`; `price: 0` means free. The admin may copy the product’s existing cutting methods as independent starting options. These must not replace or modify original product methods.
+- Existing legacy section records may have an embedded `offerItems` array. The admin API migrates that data into one separate Bulk offer associated with the section. New code must use the separate `bulkOffers` records.
 
 ## Storefront behavior
 
-1. Render active sections with `type: "offer_bulk"` in their configured order and show the title plus all selected products. Label this content type **Bulk**. Support one product or many.
-2. Use the catalog product record for the name, image, unit/weight choices, availability details, and ordinary price. Apply `priceOverride` only while rendering and ordering that product from this section. Do not mutate shared product state or catalog data.
-3. Show `isFree` products as **Free** in this section. Let the customer explicitly select a free product; include it at zero product price only when the cart also contains at least one paid product from the same Bulk section. Do not automatically create repeated free quantities or apply the free flag outside this section.
-4. For each product in the section, show its `cuttingOptions` as choices scoped to that Bulk entry. Follow the storefront’s existing rule for cutting selection (at most one choice per order line, or none). Add the chosen option’s `price` as an extra charge. A free product stays zero-priced, but a separately priced cutting option remains an extra charge.
-5. Keep ordinary product listings, combos, other sections, base prices, and original cutting methods unchanged.
-6. Add selected items to the existing cart and FTW checkout. Use the project’s existing stock/availability and order validation rules; do not create a separate order flow or bypass server-side checks.
-7. Persist an immutable price snapshot in the existing FTW order item structure: the effective product price, whether it was free, and the selected custom cutting option’s ID/name/price (when selected). Also preserve the section reference using the project’s existing field conventions. Inspect the existing FTW order schema first and make the smallest compatible extension; do not re-read current product prices to rewrite an already-created order.
-8. Ensure server-side order totals use the same price snapshot as the cart display, including custom-option fees, and reject a free-only Bulk purchase. Preserve existing tax, delivery, payment, inventory-deduction, and fulfillment behavior.
+1. Render active `"offer_bulk"` sections in their configured order. For each section, find its active Bulk offers by matching the offer’s `sectionId`; show offers in `sortOrder` order. The section is only a container; it has no products of its own.
+2. Show each offer’s name and products. Support multiple distinct offers inside one Bulk section and multiple products inside one offer.
+3. Use catalog records for product name, image, unit/weight choices, availability, and normal price. Apply `priceOverride` only inside the current offer; do not mutate shared product state or catalog data.
+4. Show `isFree` products as **Free** within their offer. Let customers explicitly select a free product; include it at zero product price only when the cart also contains at least one paid product from that same offer. Do not automatically create repeated free quantities or apply the free flag outside the offer.
+5. Show each product’s `cuttingOptions` as choices scoped to that offer. Follow the existing cutting rule (at most one choice per order line, or none). Add a chosen option’s `price` as an extra charge. A free product stays zero-priced, but a separately priced cutting option remains an extra charge.
+6. Keep ordinary product listings, combos, other sections, base prices, and original cutting methods unchanged.
+7. Add selected items to the existing cart and FTW checkout. Use existing stock/availability and order-validation rules; do not create a separate order flow or bypass server-side checks.
+8. Persist an immutable price snapshot in the existing FTW order item structure: effective product price, whether it was free, and selected custom cutting option ID/name/price (when selected). Also preserve the Bulk section and offer references using existing field conventions. Inspect the FTW order schema first and make the smallest compatible extension; do not rewrite existing orders using current catalog prices.
+9. Ensure server-side totals use the same price snapshot as the cart, including custom-option fees, and reject a free-only purchase within each offer. Preserve tax, delivery, payment, inventory deduction, and fulfillment behavior.
 
 ## Validation and compatibility
 
-- Handle missing or deleted product IDs safely: skip invalid entries or show an appropriate unavailable-item message without crashing the whole menu.
-- Treat absent `offerItems` as an empty list. Do not reinterpret existing `"products"` or `"combos"` sections as Bulk.
+- Handle missing/deleted sections, offers, or product IDs safely; do not crash the whole menu.
+- Treat missing offer records as an empty list. Do not reinterpret ordinary `"products"` or `"combos"` sections as Bulk.
 - Do not apply an offer override to a product fetched for another section, even if that same product appears in both places.
 - Preserve existing product IDs, SKU/variant/weight handling, and item quantity semantics. Do not merge distinct weight variants into one product.
 - Keep mobile layout and accessibility usable: product names, free status, price, weight/variant, and custom-option fees must remain clear.
 
 ## Acceptance checks
 
-- An active Bulk section with one product renders correctly.
-- A section with multiple products shows each product’s own override, free flag, and custom options.
-- A blank/null override uses the normal catalog price; a numeric override affects only this section.
-- A free product is zero-priced only in this section and cannot be checked out without a paid item from that same section.
+- A basic active Bulk section can contain multiple separate offers.
+- Each offer renders its products and its own price overrides, free flags, and cutting options.
+- A blank/null override uses the normal catalog price; a numeric override affects only its offer.
+- A free product is zero-priced only in its offer and cannot be checked out without a paid item from that same offer.
 - A selected custom cutting option is stored on the FTW order line with its fee; unselected options add no charge.
 - The FTW order stores the effective price and option snapshot, and existing orders remain unchanged if the catalog is edited later.
 - Existing product, combo, cart, checkout, payment, stock, and fulfillment behavior continues to work.
 
-Before implementation, trace the current menu response, cart item shape, FTW order schema, and server-side total calculation. Reuse those contracts and report any required API response changes separately rather than adding browser-side database access.
+Before implementation, trace the current section and offer menu responses, cart item shape, FTW order schema, and server-side total calculation. Reuse those contracts and report any required API response changes separately rather than adding browser-side database access.

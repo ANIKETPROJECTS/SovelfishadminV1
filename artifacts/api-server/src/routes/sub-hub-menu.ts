@@ -95,6 +95,36 @@ async function validateOfferBulkItems(db: any, value: unknown) {
   return { valid: true as const, items: normalized.items };
 }
 
+async function migrateLegacyBulkOffers(db: any) {
+  const legacySections = await db.collection("sections")
+    .find({ type: "offer_bulk", offerItems: { $exists: true } })
+    .toArray();
+  const now = new Date();
+  for (const section of legacySections) {
+    if (Array.isArray(section.offerItems) && section.offerItems.length > 0) {
+      await db.collection("bulkOffers").updateOne(
+        { _id: section._id },
+        {
+          $setOnInsert: {
+            sectionId: section._id,
+            name: String(section.title ?? "Bulk Offer"),
+            sortOrder: 1,
+            isActive: section.isActive !== false,
+            items: section.offerItems,
+            createdAt: section.createdAt ?? now,
+          },
+          $set: { updatedAt: now },
+        },
+        { upsert: true },
+      );
+    }
+    await db.collection("sections").updateOne(
+      { _id: section._id },
+      { $unset: { offerItems: "" }, $set: { updatedAt: now } },
+    );
+  }
+}
+
 function normalizeCuttingMethodNames(values: any): string[] | null {
   if (!Array.isArray(values)) return null;
   const names = values
@@ -189,11 +219,13 @@ router.get("/stats", async (req, res) => {
     if (!ctx) return;
     const db = ctx.conn.db!;
     await ensureCityAreasInitialized(db);
-    const [products, categories, coupons, combos, carousels, cityAreas, sections, timeslots] = await Promise.all([
+    await migrateLegacyBulkOffers(db);
+    const [products, categories, coupons, combos, bulkOffers, carousels, cityAreas, sections, timeslots] = await Promise.all([
       db.collection("products").countDocuments({ isDailyWholeFish: { $ne: true } }),
       db.collection("categories").countDocuments(),
       db.collection("coupons").countDocuments(),
       db.collection("combos").countDocuments(),
+      db.collection("bulkOffers").countDocuments(),
       db.collection("carousels").countDocuments(),
       db.collection("city_areas").countDocuments(),
       db.collection("sections").countDocuments(),
@@ -217,7 +249,7 @@ router.get("/stats", async (req, res) => {
     } catch (err) {
       req.log.warn({ err }, "Could not count audio recordings for sub hub stats");
     }
-    res.json({ stats: { products, categories, combos, coupons, carousels, bannerVideos, audioRecordings, cityAreas, sections, timeslots, dbName: ctx.sub.dbName } });
+    res.json({ stats: { products, categories, combos, bulkOffers, coupons, carousels, bannerVideos, audioRecordings, cityAreas, sections, timeslots, dbName: ctx.sub.dbName } });
   } catch (err) {
     req.log.error({ err }, "Failed to get sub hub menu stats");
     res.status(500).json({ error: "InternalError", message: "Failed to get stats" });
@@ -1557,6 +1589,7 @@ router.get("/sections", async (req, res) => {
   try {
     const ctx = await getSubHubDb(req.params.id, res, req as ScopedRequest);
     if (!ctx) return;
+    await migrateLegacyBulkOffers(ctx.conn.db);
     const sections = await ctx.conn.db.collection("sections").find({}).sort({ sortOrder: 1 }).toArray();
     res.json({ sections, total: sections.length });
   } catch (err) {
@@ -1572,21 +1605,11 @@ router.post("/sections", async (req, res) => {
     const { title, type, sortOrder, isActive } = req.body;
     if (!title) { res.status(400).json({ error: "ValidationError", message: "Title is required" }); return; }
     const sectionType = String(type ?? "products").trim().toLowerCase();
-    let offerItems: any[] | undefined;
-    if (sectionType === "offer_bulk") {
-      const validation = await validateOfferBulkItems(ctx.conn.db, req.body?.offerItems);
-      if (!validation.valid) {
-        res.status(400).json({ error: "ValidationError", message: validation.error });
-        return;
-      }
-      offerItems = validation.items;
-    }
     const doc = {
       title,
       type: sectionType,
       sortOrder: Number(sortOrder) || 0,
       isActive: isActive !== false,
-      ...(sectionType === "offer_bulk" ? { offerItems } : {}),
       createdAt: new Date(),
       updatedAt: new Date(),
     };
@@ -1634,19 +1657,15 @@ router.put("/sections/:sectionId", async (req, res) => {
     if (isActive !== undefined) update.isActive = isActive;
     update.updatedAt = new Date();
     const updateDoc: any = { $set: update };
-    if (sectionType === "offer_bulk") {
-      if (req.body?.offerItems !== undefined) {
-        const validation = await validateOfferBulkItems(ctx.conn.db, req.body.offerItems);
-        if (!validation.valid) {
-          res.status(400).json({ error: "ValidationError", message: validation.error });
-          return;
-        }
-        update.offerItems = validation.items;
-      } else if (String(existing.type ?? "") !== "offer_bulk") {
-        res.status(400).json({ error: "ValidationError", message: "Bulk product configuration is required." });
+    if (String(existing.type ?? "") === "offer_bulk" && sectionType !== "offer_bulk") {
+      await migrateLegacyBulkOffers(ctx.conn.db);
+      const offerCount = await ctx.conn.db.collection("bulkOffers").countDocuments({ sectionId: oid });
+      if (offerCount > 0) {
+        res.status(409).json({ error: "BulkOffersExist", message: "Delete or move this section’s Bulk offers before changing its content type." });
         return;
       }
-    } else if (String(existing.type ?? "") === "offer_bulk" || type !== undefined) {
+    }
+    if (sectionType !== "offer_bulk" && (String(existing.type ?? "") === "offer_bulk" || type !== undefined)) {
       updateDoc.$unset = { offerItems: "" };
     }
     const result = await ctx.conn.db.collection("sections").findOneAndUpdate({ _id: oid }, updateDoc, { returnDocument: "after" });
@@ -1683,11 +1702,117 @@ router.delete("/sections/:sectionId", async (req, res) => {
     if (!ctx) return;
     const oid = toId(req.params.sectionId);
     if (!oid) { res.status(400).json({ error: "InvalidId", message: "Invalid section ID" }); return; }
+    const section = await ctx.conn.db.collection("sections").findOne({ _id: oid });
+    if (section?.type === "offer_bulk") {
+      await migrateLegacyBulkOffers(ctx.conn.db);
+      const offerCount = await ctx.conn.db.collection("bulkOffers").countDocuments({ sectionId: oid });
+      if (offerCount > 0) {
+        res.status(409).json({ error: "BulkOffersExist", message: "Delete this section’s Bulk offers before deleting the section." });
+        return;
+      }
+    }
     await ctx.conn.db.collection("sections").deleteOne({ _id: oid });
     res.json({ message: "Section deleted" });
   } catch (err) {
     req.log.error({ err }, "Failed to delete section");
     res.status(500).json({ error: "InternalError", message: "Failed to delete section" });
+  }
+});
+
+// ─── BULK OFFERS ──────────────────────────────────────────────────────────────
+router.get("/bulk-offers", async (req, res) => {
+  try {
+    const ctx = await getSubHubDb(req.params.id, res, req as ScopedRequest);
+    if (!ctx) return;
+    await migrateLegacyBulkOffers(ctx.conn.db);
+    const offers = await ctx.conn.db.collection("bulkOffers")
+      .find({})
+      .sort({ sortOrder: 1, name: 1 })
+      .toArray();
+    res.json({ offers, total: offers.length });
+  } catch (err) {
+    req.log.error({ err }, "Failed to get Bulk offers");
+    res.status(500).json({ error: "InternalError", message: "Failed to fetch Bulk offers" });
+  }
+});
+
+router.post("/bulk-offers", async (req, res) => {
+  try {
+    const ctx = await getSubHubDb(req.params.id, res, req as ScopedRequest);
+    if (!ctx) return;
+    const name = String(req.body?.name ?? "").trim();
+    const sectionId = toId(String(req.body?.sectionId ?? ""));
+    if (!name) { res.status(400).json({ error: "ValidationError", message: "Bulk offer name is required." }); return; }
+    if (!sectionId) { res.status(400).json({ error: "ValidationError", message: "Select a Bulk section." }); return; }
+    const section = await ctx.conn.db.collection("sections").findOne({ _id: sectionId, type: "offer_bulk" });
+    if (!section) { res.status(400).json({ error: "ValidationError", message: "Selected section is not a Bulk section." }); return; }
+    const validation = await validateOfferBulkItems(ctx.conn.db, req.body?.items);
+    if (!validation.valid) { res.status(400).json({ error: "ValidationError", message: validation.error }); return; }
+    const now = new Date();
+    const doc = {
+      name,
+      sectionId,
+      sortOrder: Number(req.body?.sortOrder) || 0,
+      isActive: req.body?.isActive !== false,
+      items: validation.items,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const result = await ctx.conn.db.collection("bulkOffers").insertOne(doc);
+    res.status(201).json({ offer: { ...doc, _id: result.insertedId } });
+  } catch (err) {
+    req.log.error({ err }, "Failed to create Bulk offer");
+    res.status(500).json({ error: "InternalError", message: "Failed to create Bulk offer" });
+  }
+});
+
+router.put("/bulk-offers/:offerId", async (req, res) => {
+  try {
+    const ctx = await getSubHubDb(req.params.id, res, req as ScopedRequest);
+    if (!ctx) return;
+    const offerId = toId(req.params.offerId);
+    if (!offerId) { res.status(400).json({ error: "InvalidId", message: "Invalid Bulk offer ID." }); return; }
+    const existing = await ctx.conn.db.collection("bulkOffers").findOne({ _id: offerId });
+    if (!existing) { res.status(404).json({ error: "NotFound", message: "Bulk offer not found." }); return; }
+
+    const name = req.body?.name === undefined ? String(existing.name ?? "") : String(req.body.name ?? "").trim();
+    if (!name) { res.status(400).json({ error: "ValidationError", message: "Bulk offer name is required." }); return; }
+    const sectionId = req.body?.sectionId === undefined
+      ? existing.sectionId
+      : toId(String(req.body.sectionId ?? ""));
+    if (!sectionId) { res.status(400).json({ error: "ValidationError", message: "Select a Bulk section." }); return; }
+    const section = await ctx.conn.db.collection("sections").findOne({ _id: sectionId, type: "offer_bulk" });
+    if (!section) { res.status(400).json({ error: "ValidationError", message: "Selected section is not a Bulk section." }); return; }
+
+    const update: any = { name, sectionId, updatedAt: new Date() };
+    if (req.body?.sortOrder !== undefined) update.sortOrder = Number(req.body.sortOrder) || 0;
+    if (req.body?.isActive !== undefined) update.isActive = req.body.isActive !== false;
+    if (req.body?.items !== undefined) {
+      const validation = await validateOfferBulkItems(ctx.conn.db, req.body.items);
+      if (!validation.valid) { res.status(400).json({ error: "ValidationError", message: validation.error }); return; }
+      update.items = validation.items;
+    }
+
+    const result = await ctx.conn.db.collection("bulkOffers")
+      .findOneAndUpdate({ _id: offerId }, { $set: update }, { returnDocument: "after" });
+    res.json({ offer: result });
+  } catch (err) {
+    req.log.error({ err }, "Failed to update Bulk offer");
+    res.status(500).json({ error: "InternalError", message: "Failed to update Bulk offer" });
+  }
+});
+
+router.delete("/bulk-offers/:offerId", async (req, res) => {
+  try {
+    const ctx = await getSubHubDb(req.params.id, res, req as ScopedRequest);
+    if (!ctx) return;
+    const offerId = toId(req.params.offerId);
+    if (!offerId) { res.status(400).json({ error: "InvalidId", message: "Invalid Bulk offer ID." }); return; }
+    await ctx.conn.db.collection("bulkOffers").deleteOne({ _id: offerId });
+    res.json({ message: "Bulk offer deleted." });
+  } catch (err) {
+    req.log.error({ err }, "Failed to delete Bulk offer");
+    res.status(500).json({ error: "InternalError", message: "Failed to delete Bulk offer" });
   }
 });
 
@@ -2262,6 +2387,7 @@ router.post("/sections/bulk-upsert", async (req, res) => {
     if (!ctx) return;
     const rows: any[] = Array.isArray(req.body.items) ? req.body.items : [];
     if (rows.length === 0) { res.status(400).json({ error: "ValidationError", message: "No items provided" }); return; }
+    await migrateLegacyBulkOffers(ctx.conn.db);
     let created = 0, updated = 0; const errors: string[] = [];
     for (const row of rows) {
       try {
@@ -2269,17 +2395,15 @@ router.post("/sections/bulk-upsert", async (req, res) => {
         if (!fields.title) { errors.push("Skipped: missing title"); continue; }
         const oid = row._id ? toId(String(row._id)) : null;
         const existing = oid ? await ctx.conn.db.collection("sections").findOne({ _id: oid }) : null;
-        if (fields.type === "offer_bulk") {
-          if (!existing || existing.type !== "offer_bulk" || !Array.isArray(existing.offerItems)) {
-            errors.push(`Bulk section "${fields.title}" must be created and configured in the section editor, not imported from a spreadsheet.`);
+        if (existing?.type === "offer_bulk" && fields.type !== "offer_bulk") {
+          const offerCount = await ctx.conn.db.collection("bulkOffers").countDocuments({ sectionId: oid });
+          if (offerCount > 0) {
+            errors.push(`Cannot change Bulk section "${fields.title}" while it still has Bulk offers.`);
             continue;
           }
         }
         if (oid) {
-          const update = existing?.type === "offer_bulk" && fields.type !== "offer_bulk"
-            ? { $set: fields, $unset: { offerItems: "" } }
-            : { $set: fields };
-          await ctx.conn.db.collection("sections").updateOne({ _id: oid }, update);
+          await ctx.conn.db.collection("sections").updateOne({ _id: oid }, { $set: fields, $unset: { offerItems: "" } });
           updated++;
         }
         else { await ctx.conn.db.collection("sections").insertOne({ ...fields, createdAt: new Date() }); created++; }
