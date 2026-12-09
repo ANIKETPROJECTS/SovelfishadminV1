@@ -146,7 +146,7 @@ export function BulkOffersTab({ subHubId }: { subHubId: string }) {
           type="button"
           onClick={openCreate}
           disabled={sections.length === 0}
-          className="h-9 bg-[#1A56DB] hover:bg-[#1447B4]"
+          className="h-9 bg-[#1A56DB] text-white hover:bg-[#1447B4] hover:text-white"
           data-testid="button-add-bulk-offer"
         >
           <Plus className="mr-1.5 h-4 w-4" /> Add Bulk Offer
@@ -600,7 +600,7 @@ function BulkOfferModal({
 
           <DialogFooter className="sticky bottom-0 border-t bg-white pt-3">
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button>
-            <Button type="submit" disabled={saving || sections.length === 0} className="bg-[#1A56DB] hover:bg-[#1447B4]" data-testid="button-save-bulk-offer">
+            <Button type="submit" disabled={saving || sections.length === 0} className="bg-[#1A56DB] text-white hover:bg-[#1447B4] hover:text-white" data-testid="button-save-bulk-offer">
               {saving ? "Saving…" : offer ? "Save Changes" : "Add Bulk Offer"}
             </Button>
           </DialogFooter>
