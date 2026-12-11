@@ -8,6 +8,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { InvoiceModal } from "@/components/InvoiceModal";
+import { orderSource } from "@/lib/order-source";
 import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuCheckboxItem,
 } from "@/components/ui/dropdown-menu";
@@ -275,6 +276,7 @@ function DragScrollbar({ scrollRef }: { scrollRef: React.RefObject<HTMLDivElemen
 function OrdersReport({ from, to, onDownload, downloadRef }: { from: string; to: string; onDownload: (fn: () => void) => void; downloadRef: any }) {
   const [invoiceOrder, setInvoiceOrder] = useState<any | null>(null);
   const [ordSearch, setOrdSearch] = useState("");
+  const [ordSourceFilter, setOrdSourceFilter] = useState("");
   const [ordPayFilter, setOrdPayFilter] = useState<Set<"paid" | "partial" | "unpaid">>(new Set());
   const [ordPayModeFilter, setOrdPayModeFilter] = useState<Set<"cash" | "upi" | "card" | "wallet">>(new Set());
   const [ordStatusFilter, setOrdStatusFilter] = useState<Set<"confirmed" | "out_for_delivery" | "delivered" | "takeaway" | "pending" | "cancelled">>(new Set());
@@ -378,12 +380,13 @@ function orderChannel(o: any): "web" | "pos" | null {
     if (ordPayFilter.size > 0) list = list.filter(o => ordPayFilter.has(normalizePaymentStatus(o.paymentStatus) as any));
     if (ordPayModeFilter.size > 0) list = list.filter(o => Array.from(ordPayModeFilter).some(m => orderMatchesPayMode(o, m)));
     if (ordStatusFilter.size > 0) list = list.filter(o => ordStatusFilter.has(String(o.status || "").toLowerCase() as any));
+    if (ordSourceFilter) list = list.filter(o => orderSource(o).category === ordSourceFilter);
     if (ordSort === "total_desc") list.sort((a, b) => (b.total || 0) - (a.total || 0));
     else if (ordSort === "total_asc") list.sort((a, b) => (a.total || 0) - (b.total || 0));
     else if (ordSort === "customer_az") list.sort((a, b) => (a.customerName || "").localeCompare(b.customerName || ""));
     else if (ordSort === "invoice_az") list.sort((a, b) => (a.invoiceNo || "").localeCompare(b.invoiceNo || ""));
     return list;
-  }, [orders, ordSearch, ordPayFilter, ordPayModeFilter, ordStatusFilter, ordSort]);
+  }, [orders, ordSearch, ordPayFilter, ordPayModeFilter, ordStatusFilter, ordSourceFilter, ordSort]);
 
   const stats = useMemo(() => {
     let cash = 0, upi = 0, card = 0, wallet = 0, totalRev = 0, unpaid = 0, walletUsedTotal = 0;
@@ -463,7 +466,7 @@ function orderChannel(o: any): "web" | "pos" | null {
     if (!filteredOrders.length) return;
     const webOrderCount = filteredOrders.filter(o => orderChannel(o) === "web").length;
     const posOrderCount = filteredOrders.filter(o => orderChannel(o) === "pos").length;
-    const rows: any[] = [["Invoice No","Order Placed","Delivery Date","Customer","Phone","Items & Qty","Total (₹)","Wallet Used (₹)","Bal. Due Cash/UPI (₹)","Due Amount (₹)","Delivery Partner","Payment Mode","Payment Status","Order Status"]];
+    const rows: any[] = [["Invoice No","Order Placed","Delivery Date","Customer","Phone","Items & Qty","Total (₹)","Wallet Used (₹)","Bal. Due Cash/UPI (₹)","Due Amount (₹)","Delivery Partner","Payment Mode","Payment Status","Order Status","Source","Campaign"]];
     for (const o of filteredOrders) {
       const itemsQty = (o.items || []).map((it: any) => `${it.name} × ${it.quantity}`).join(", ");
       const placedDate = o.createdAt ? new Date(o.createdAt).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "—";
@@ -471,7 +474,7 @@ function orderChannel(o: any): "web" | "pos" | null {
       const due = orderDueAmount(o);
       const walletUsed = orderWalletUsed(o);
       const balDueCashUpi = (Number(o.total) || 0) - walletUsed;
-      rows.push([o.invoiceNo, placedDate, delivDate, o.customerName, o.phone, itemsQty, o.total, walletUsed > 0 ? walletUsed : "—", walletUsed > 0 ? balDueCashUpi : "—", due > 0 ? due : "—", o.deliveryPerson || "—", o.paymentMode, paymentStatusDisplayLabel(o.paymentStatus), String(o.status || "").replace(/_/g, " ")]);
+      rows.push([o.invoiceNo, placedDate, delivDate, o.customerName, o.phone, itemsQty, o.total, walletUsed > 0 ? walletUsed : "—", walletUsed > 0 ? balDueCashUpi : "—", due > 0 ? due : "—", o.deliveryPerson || "—", o.paymentMode, paymentStatusDisplayLabel(o.paymentStatus), String(o.status || "").replace(/_/g, " "), orderSource(o).source, orderSource(o).campaign]);
     }
     rows.push([]);
     rows.push(["SUMMARY", "", "", "", "", "", "", "", "", "", "", "", "", ""]);
@@ -486,7 +489,7 @@ function orderChannel(o: any): "web" | "pos" | null {
     rows.push(["Unpaid Dues", stats.unpaid]);
     rows.push(["Today's Sales (Cash+UPI+Card+Wallet Used+Unpaid)", stats.todaySales]);
     const ws = XLSX.utils.aoa_to_sheet(rows);
-    ws["!cols"] = [{wch:20},{wch:22},{wch:14},{wch:48},{wch:14},{wch:22},{wch:14},{wch:14},{wch:20},{wch:14},{wch:16},{wch:16},{wch:16},{wch:18}];
+    ws["!cols"] = [{wch:20},{wch:22},{wch:14},{wch:48},{wch:14},{wch:22},{wch:14},{wch:14},{wch:20},{wch:14},{wch:16},{wch:16},{wch:16},{wch:18},{wch:16},{wch:24}];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Orders Report");
     XLSX.writeFile(wb, `orders-report-${from}-to-${to}.xlsx`);
@@ -772,6 +775,14 @@ function orderChannel(o: any): "web" | "pos" | null {
             onClear={() => setOrdStatusFilter(new Set())}
           />
 
+          <select aria-label="Order source" value={ordSourceFilter} onChange={e => setOrdSourceFilter(e.target.value)}
+            style={{ height: 32, border: "1px solid #e5e7eb", borderRadius: 8, fontSize: 12, color: "#000", background: "#fff", padding: "0 10px" }}>
+            <option value="">All Sources</option>
+            <option value="meta">Meta</option>
+            <option value="direct">Direct</option>
+            <option value="other">Other</option>
+          </select>
+
           {/* Sort */}
           <div style={{ position: "relative", flexShrink: 0 }}>
             <ArrowUpDown style={{ position: "absolute", left: 8, top: "50%", transform: "translateY(-50%)", width: 12, height: 12, color: "#aaa", pointerEvents: "none" }} />
@@ -813,7 +824,7 @@ function orderChannel(o: any): "web" | "pos" | null {
           <table style={{ width: "max-content", minWidth: 1600, borderCollapse: "collapse", fontSize: 13 }}>
             <thead>
               <tr style={{ background: "#f9fafb", borderBottom: "1px solid #e5e7eb" }}>
-                {["Invoice No","Order Placed","Delivery Date","Customer","Phone","Items & Qty","Total","Wallet Used","Total - Wallet Used","Due Amount","Delivery Partner","Payment Mode","Payment Status","Order Status","Receipt"].map(h => (
+                {["Invoice No","Order Placed","Delivery Date","Customer","Phone","Items & Qty","Total","Wallet Used","Total - Wallet Used","Due Amount","Delivery Partner","Payment Mode","Payment Status","Order Status","Source","Receipt"].map(h => (
                   <th key={h} style={{ padding: "10px 14px", textAlign: "left", fontSize: 11, fontWeight: 600, color: "#555", whiteSpace: "nowrap", textTransform: "uppercase", letterSpacing: "0.04em" }}>{h}</th>
                 ))}
               </tr>
@@ -873,6 +884,10 @@ function orderChannel(o: any): "web" | "pos" | null {
                     </span>
                   </td>
                   <td style={{ padding: "10px 14px", whiteSpace: "nowrap" }}>
+                    {orderSource(o).source || "—"}
+                    {orderSource(o).campaign && <div style={{ fontSize: 11, color: "#888" }}>{orderSource(o).campaign}</div>}
+                  </td>
+                  <td style={{ padding: "10px 14px", whiteSpace: "nowrap" }}>
                     <button
                       onClick={() => setInvoiceOrder(o)}
                       title="View Receipt"
@@ -907,6 +922,7 @@ function orderChannel(o: any): "web" | "pos" | null {
                     <td style={{ ...numCell, ...bg, color: gtWallet > 0 ? "#7c3aed" : "#bbb" }}>{gtWallet > 0 ? formatRupees(gtWallet) : "—"}</td>
                     <td style={{ ...numCell, ...bg, color: gtNetCol > 0 ? "#0369a1" : "#bbb" }}>{gtNetCol > 0 ? formatRupees(gtNetCol) : "—"}</td>
                     <td style={{ ...numCell, ...bg, color: gtDue > 0 ? "#dc2626" : "#16a34a" }}>{gtDue > 0 ? formatRupees(gtDue) : "—"}</td>
+                    <td style={{ ...cellBase, ...bg }}></td>
                     <td style={{ ...cellBase, ...bg }}></td>
                     <td style={{ ...cellBase, ...bg }}></td>
                     <td style={{ ...cellBase, ...bg }}></td>

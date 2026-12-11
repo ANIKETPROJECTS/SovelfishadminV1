@@ -144,6 +144,8 @@ router.get("/day-end/orders", async (req: ScopedRequest, res) => {
       return {
         _id: String(o._id),
         orderId: o.orderId || null,
+        utm_source: o.utm_source ?? o.attribution?.utm_source ?? null,
+        utm_campaign: o.utm_campaign ?? o.attribution?.utm_campaign ?? null,
         invoiceNo: o.orderId || `#${String(o._id).slice(-6).toUpperCase()}`,
         customerName: o.customerName || "—",
         phone: o.phone || o.customerPhone || "—",

@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { InvoiceModal } from "@/components/InvoiceModal";
+import { orderSource } from "@/lib/order-source";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -1295,6 +1296,7 @@ export default function Orders() {
   // Filters
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
+  const [sourceFilter, setSourceFilter] = useState("");
   const [deliveryTypeFilter, setDeliveryTypeFilter] = useState("");
   const [sortField, setSortField] = useState("createdAt");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
@@ -3372,6 +3374,7 @@ export default function Orders() {
       if (activeTab === "all" && dateFrom) params.set("from", dateFrom);
       if (activeTab === "all" && dateTo) params.set("to", dateTo);
       if (subHubFilter) params.set("subHubId", subHubFilter);
+      if (sourceFilter) params.set("source", sourceFilter);
 
       const data = await apiFetch(`/api/orders?${params}`);
       const loadedOrders = data.orders ?? [];
@@ -3489,7 +3492,7 @@ export default function Orders() {
     } catch (err: any) {
       toast({ title: "Error loading orders", description: err.message, variant: "destructive" });
     } finally { setLoading(false); }
-  }, [search, sortField, sortDir, page, activeTab, statusFilter, deliveryTypeFilter, dateFrom, dateTo, subHubFilter, toast]);
+  }, [search, sortField, sortDir, page, activeTab, statusFilter, sourceFilter, deliveryTypeFilter, dateFrom, dateTo, subHubFilter, toast]);
 
   const loadStats = useCallback(async () => {
     try {
@@ -3508,7 +3511,7 @@ export default function Orders() {
   }, []);
 
   useEffect(() => { loadStats(); }, [loadStats]);
-  useEffect(() => { setPage(1); }, [activeTab, search, statusFilter, deliveryTypeFilter, dateFrom, dateTo, sortField, sortDir, subHubFilter]);
+  useEffect(() => { setPage(1); }, [activeTab, search, statusFilter, sourceFilter, deliveryTypeFilter, dateFrom, dateTo, sortField, sortDir, subHubFilter]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
     let active = true;
@@ -4722,12 +4725,12 @@ export default function Orders() {
   };
 
   const clearFilters = () => {
-    setSearch(""); setStatusFilter(""); setDeliveryTypeFilter("");
+    setSearch(""); setStatusFilter(""); setSourceFilter(""); setDeliveryTypeFilter("");
     setDateFrom(""); setDateTo(""); setSortField("createdAt"); setSortDir("desc");
     setSubHubFilter(""); setPayFilter(false); setPayModeFilter("");
   };
 
-  const hasFilters = !!(search || statusFilter || deliveryTypeFilter || dateFrom || dateTo || subHubFilter || payFilter);
+  const hasFilters = !!(search || statusFilter || sourceFilter || deliveryTypeFilter || dateFrom || dateTo || subHubFilter || payFilter);
 
   const totalAll = (statsTotals.total ?? 0) || (
     ACTIVE_STATUSES.reduce((s, k) => s + (statsData[k] ?? 0), 0) +
@@ -4931,6 +4934,18 @@ export default function Orders() {
             </SelectContent>
           </Select>
 
+          <Select value={sourceFilter || "_all"} onValueChange={(v) => setSourceFilter(v === "_all" ? "" : v)}>
+            <SelectTrigger aria-label="Order source" className="h-9 w-36 text-sm text-black rounded-full border-gray-200">
+              <SelectValue placeholder="All Sources" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="_all">All Sources</SelectItem>
+              <SelectItem value="meta">Meta</SelectItem>
+              <SelectItem value="direct">Direct</SelectItem>
+              <SelectItem value="other">Other</SelectItem>
+            </SelectContent>
+          </Select>
+
           {/* Date range picker — only shown on the All Orders tab */}
           {activeTab === "all" && (
             <Popover open={showDatePicker} onOpenChange={setShowDatePicker}>
@@ -5098,6 +5113,7 @@ export default function Orders() {
                   <tr className="bg-gray-50/80 border-b border-gray-100 text-xs font-semibold text-gray-400 uppercase tracking-wide">
                     <th className="px-4 py-3 text-left">Invoice #</th>
                     <th className="px-4 py-3 text-left">Customer</th>
+                    <th className="px-4 py-3 text-left">Source</th>
                     <th className="px-4 py-3 text-left">Items</th>
                     <th className="px-4 py-3 text-left">Total</th>
                     <th className="px-4 py-3 text-left">Hub</th>
@@ -5118,6 +5134,10 @@ export default function Orders() {
                         <td className="px-4 py-3">
                           <p className="font-semibold text-[#162B4D] text-sm">{o.customerName || (o.deliveryType === "takeaway" ? "Walk-in customer" : "—")}</p>
                           <p className="text-xs text-gray-400">{o.phone}</p>
+                        </td>
+                        <td className="px-4 py-3">
+                          {orderSource(o).source || "—"}
+                          {orderSource(o).campaign && <p className="text-xs text-gray-500">{orderSource(o).campaign}</p>}
                         </td>
                         <td className="px-4 py-3">
                           <p className="text-[#162B4D] font-medium text-sm">{(o.items ?? []).length} item{(o.items ?? []).length !== 1 ? "s" : ""}</p>
@@ -5170,6 +5190,7 @@ export default function Orders() {
                 <tr className="bg-white border-b border-gray-200 text-xs font-semibold text-black uppercase tracking-wide">
                   {showBatchSelection && <th className="px-2 py-4 text-center">{deliveryProvider === "porter" ? "Merge" : "Batch"}</th>}
                   <th className="px-3 py-4 text-center">Customer</th>
+                  <th className="px-3 py-4 text-center">Source</th>
                   <th className="px-3 py-4 text-center">Items</th>
                   {hasFtwOrdersOnPage && <th className="px-3 py-4 text-left">Notes</th>}
                   <th className="px-3 py-4 text-center">Total</th>
@@ -5228,6 +5249,10 @@ export default function Orders() {
                               : <span className="text-[11px] font-semibold text-red-600">Payment failed · cleaning up</span>}
                           </div>
                         )}
+                      </td>
+                      <td className="px-3 py-4 text-sm text-black">
+                        {orderSource(o).source || "—"}
+                        {orderSource(o).campaign && <p className="text-xs text-gray-500">{orderSource(o).campaign}</p>}
                       </td>
                       <td className="px-3 py-4">
                         {items.length === 0 ? (

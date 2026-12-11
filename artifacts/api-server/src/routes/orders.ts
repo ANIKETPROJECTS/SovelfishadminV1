@@ -800,6 +800,7 @@ router.get("/", async (req: ScopedRequest, res) => {
       deliveryDateFilter = "",
       orderType = "",
       excludePreorders = "",
+      source = "",
     } = req.query as Record<string, string>;
 
     const filter: any = {};
@@ -941,6 +942,22 @@ router.get("/", async (req: ScopedRequest, res) => {
           filter.deliveryDate = tomorrowISO;
         }
       }
+    }
+
+    if (["meta", "direct", "other"].includes(source)) {
+      const normalizedSource = {
+        $toLower: {
+          $trim: {
+            input: { $convert: { input: { $ifNull: ["$utm_source", "$attribution.utm_source", ""] }, to: "string", onError: "", onNull: "" } },
+          },
+        },
+      };
+      const match = source === "meta"
+        ? { $eq: [normalizedSource, "meta"] }
+        : source === "direct"
+          ? { $eq: [normalizedSource, ""] }
+          : { $and: [{ $ne: [normalizedSource, ""] }, { $ne: [normalizedSource, "meta"] }] };
+      filter.$and = [...(filter.$and ?? []), { orderId: { $regex: "^#*FTW", $options: "i" } }, { $expr: match }];
     }
 
     const sortDir = order === "asc" ? 1 : -1;
