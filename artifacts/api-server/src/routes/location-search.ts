@@ -1,6 +1,7 @@
 import { Router, type IRouter } from "express";
 import { requireAuth } from "../middlewares/auth.js";
 import { logger } from "../lib/logger.js";
+import { expandGoogleMapsLink } from "../services/google-maps-link.mjs";
 
 type LocationSearchResult = {
   place_id: string;
@@ -22,6 +23,14 @@ type CachedReverseResult = {
 
 const router: IRouter = Router();
 router.use(requireAuth as any);
+
+router.post("/expand-maps-link", async (req, res) => {
+  try {
+    res.json({ url: await expandGoogleMapsLink(req.body?.url) });
+  } catch {
+    res.status(400).json({ message: "Could not resolve this Google Maps link. Set the pin manually." });
+  }
+});
 
 const resultCache = new Map<string, CachedResult>();
 const reverseResultCache = new Map<string, CachedReverseResult>();

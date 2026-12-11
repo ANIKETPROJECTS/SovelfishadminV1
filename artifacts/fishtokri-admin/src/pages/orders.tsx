@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { InvoiceModal } from "@/components/InvoiceModal";
 import { orderSource } from "@/lib/order-source";
 import { parseWhatsAppOrder } from "@/lib/whatsapp-order-parser.mjs";
+import { parseMapLinkCoordinates } from "@/lib/map-link-coordinates";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -2289,6 +2290,36 @@ export default function Orders() {
     setApplyingPastedOrder(true);
     try {
       const skipped: string[] = [];
+      const mapLinks = [...new Set((pastedOrderText.match(/https?:\/\/[^\s<>"']+/gi) ?? [])
+        .map((url) => url.replace(/[),.;]+$/, ""))
+        .filter((url) => {
+          try {
+            const parsed = new URL(url);
+            return parsed.protocol === "https:" && !parsed.username && !parsed.password && !parsed.port &&
+              ["maps.app.goo.gl", "goo.gl", "www.google.com", "maps.google.com", "www.google.co.in", "maps.google.co.in"].includes(parsed.hostname);
+          } catch { return false; }
+        }))];
+      let mapCoordinates: { latitude: number; longitude: number } | null = null;
+      let unresolvedMapLink = "";
+      if (mapLinks.length === 1) {
+        const mapLink = mapLinks[0];
+        mapCoordinates = parseMapLinkCoordinates(mapLink);
+        if (!mapCoordinates && ["maps.app.goo.gl", "goo.gl"].includes(new URL(mapLink).hostname)) {
+          try {
+            const result = await apiFetch("/api/location-search/expand-maps-link", { method: "POST", body: JSON.stringify({ url: mapLink }) });
+            mapCoordinates = parseMapLinkCoordinates(result.url);
+          } catch {
+            // Preserve the link below so staff can place the pin manually.
+          }
+        }
+        if (!mapCoordinates) {
+          unresolvedMapLink = mapLink;
+          skipped.push("Could not resolve the map link; it was saved in order notes so you can set the pin manually.");
+        }
+      } else if (mapLinks.length > 1) {
+        unresolvedMapLink = mapLinks.join("\n");
+        skipped.push("Multiple map links found; they were saved in order notes for manual pin selection.");
+      }
       const phone = pastedOrder.phones.length === 1 ? pastedOrder.phones[0] : "";
       let customer: any = null;
       if (phone && !chosenCustomer && !customerSearch.trim() && !newCustomer.phone.trim()) {
@@ -2324,19 +2355,30 @@ export default function Orders() {
       } else if (pastedOrder.address) {
         skipped.push("The existing address was left unchanged.");
       }
+      if (mapCoordinates) {
+        if ((orderAddressMode === "new" || Boolean(pastedOrder.address && !newAddress.building.trim() && !newAddress.street.trim())) &&
+            newAddress.latitude === null && newAddress.longitude === null) {
+          setNewAddress((current) => ({ ...current, ...mapCoordinates }));
+        } else {
+          unresolvedMapLink = mapLinks[0] || "";
+          skipped.push("The existing address or pin was left unchanged; review the map link in order notes.");
+        }
+      }
       const existingIds = new Set(selectedProducts.map((item) => String(item.productId)));
       const additions = pastedOrder.items.filter((item) => !existingIds.has(item.productId));
       if (additions.length !== pastedOrder.items.length) skipped.push("Products already in the cart were left unchanged.");
       setSelectedProducts((current) => [...current, ...additions.map(({ line: _line, ...item }) => item)]);
-      if (pastedOrder.cuttingInstructions.length) {
+      if (pastedOrder.cuttingInstructions.length || unresolvedMapLink) {
         setOrderNotes((current) => {
           const existingLines = new Set(current.split(/\r?\n/).map((line) => line.trim().toLowerCase()));
-          const newLines = pastedOrder.cuttingInstructions.filter((line) => !existingLines.has(line.trim().toLowerCase()));
+          const newLines = [...pastedOrder.cuttingInstructions, ...unresolvedMapLink.split("\n").filter(Boolean)]
+            .filter((line) => !existingLines.has(line.trim().toLowerCase()));
           return [current.trim(), ...newLines].filter(Boolean).join("\n");
         });
       }
       setPosRightTab("details");
       setPasteDetailsOpen(false);
+      setPastedOrderText("");
       toast({
         title: "Detected details added — review before placing the order",
         description: [...pastedOrder.warnings, ...skipped].join(" ") || "Check the customer, address, quantities and cutting methods.",
@@ -6263,7 +6305,7 @@ export default function Orders() {
                 <p><strong>Products:</strong> {pastedOrder.items.length ? pastedOrder.items.map((item) => `${item.name} × ${item.quantity} ${item.unit}${item.cuttingMethods.length ? ` (${item.cuttingMethods[0]})` : ""}`).join(", ") : "No safe matches — select manually"}</p>
                 {pastedOrder.cuttingInstructions.length > 0 && <p><strong>Added to order notes:</strong> {pastedOrder.cuttingInstructions.join(" · ")}</p>}
                 {pastedOrder.warnings.map((warning, index) => <p key={index} className="text-amber-800">{warning}</p>)}
-                <p className="text-xs text-gray-500">Check the original message for anything not detected, including delivery instructions and map links.</p>
+                <p className="text-xs text-gray-500">Check the original message for anything not detected. Google Maps links are checked when you fill the POS.</p>
               </div>
             )}
             <DialogFooter>

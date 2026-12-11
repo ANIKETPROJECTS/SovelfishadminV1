@@ -149,7 +149,6 @@ export function parseWhatsAppOrder(text, products, areas = []) {
   }
   if (phones.length > 1) warnings.push("Multiple phone numbers found; select the customer manually.");
   if (areaMatches.length > 1) warnings.push("Multiple delivery areas matched; select the correct area manually.");
-  if (lines.some((line) => /https?:\/\/.*(?:maps|goo\.gl)/i.test(line))) warnings.push("Map link found; verify and set the delivery pin manually.");
   if (cuttingInstructions.length) warnings.push("Cutting instructions will also be added to order notes; review the selected cutting method.");
   return { phones, name, email, pincode, area, address, items, cuttingInstructions, warnings };
 }
