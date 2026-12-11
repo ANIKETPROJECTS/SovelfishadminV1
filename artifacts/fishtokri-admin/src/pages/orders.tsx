@@ -3057,7 +3057,7 @@ export default function Orders() {
       const takeawayWalletAmount = Math.min(Number(takeawayWalletEntry?.amount) || 0, newOrderTotal);
       const takeawayRemaining = Math.max(0, newOrderTotal - takeawayWalletAmount);
       const payload: any = {
-        customerId,
+        customerId: customerId ?? null,
         customerName, phone, email,
         items: cleanItems,
         orderType: posProductMode === "preorder" ? "preorder" : "normal",
@@ -4589,7 +4589,10 @@ export default function Orders() {
       // Always fetch fresh customer data so the wallet balance shown in the edit
       // form reflects the current balance (e.g. after a prior wallet refund).
       apiFetch(`/api/customers/${o.customerId}`)
-        .then((d) => { if (d?.customer) setChosenCustomer(d.customer); })
+        .then((d) => {
+          if (d?.customer) setChosenCustomer((current: any) =>
+            String(current?.id ?? "") === String(o.customerId) ? d.customer : current);
+        })
         .catch(() => {});
     } else {
       setCustomerMode("new");

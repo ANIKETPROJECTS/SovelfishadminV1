@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { deliveryConversionStatus, customerChangeConflict } from "../services/order-edit-identity.mjs";
 import mongoose from "mongoose";
 import crypto from "node:crypto";
 import { getSubHubDbConnection } from "../db/sub-hub-connections.js";
@@ -2737,10 +2738,11 @@ router.put("/:id", async (req: ScopedRequest, res) => {
   try {
     const oid = toId(req.params.id);
     if (!oid) { res.status(400).json({ error: "InvalidId", message: "Invalid order ID" }); return; }
-    const {
+    let {
       status, notes,
       assignedDeliveryPersonId, assignedDeliveryPersonName,
-      customerName, phone, email, address, deliveryArea, cityArea, deliveryAddressDetail,
+      customerId, customerName, phone, email, address, deliveryArea, cityArea, deliveryAddressDetail,
+      createCustomerIfMissing, newCustomerExtras,
       paymentStatus, payments, paidAmount, paymentMode, upiVariant,
       razorpayPaymentId, razorpayOrderId, upiTransactionId, gatewayTransactionId,
       items, deliveryType,
@@ -3013,6 +3015,11 @@ router.put("/:id", async (req: ScopedRequest, res) => {
     if (!prev || !isOrderInScope(req.scope, prev, req)) {
       res.status(404).json({ error: "NotFound", message: "Order not found" }); return;
     }
+    const convertedStatus = deliveryConversionStatus(prev, deliveryType, status);
+    if (convertedStatus !== status) {
+      status = convertedStatus;
+      update.status = status;
+    }
     const ftwPaymentHold = isFtwPaymentOnHold(prev);
     if (nextDayOrder !== undefined) {
       const wantsNextDayOrder = nextDayOrder === true;
@@ -3164,6 +3171,39 @@ router.put("/:id", async (req: ScopedRequest, res) => {
       }
     }
 
+    if (Object.prototype.hasOwnProperty.call(req.body, "customerId") || createCustomerIfMissing === true) {
+      let nextCustomerId = customerId ? String(customerId) : null;
+      let customerToCreate: any = null;
+      const cCol = await getCustomersCollection();
+      if (nextCustomerId) {
+        const customerOid = toId(nextCustomerId);
+        if (!customerOid || !await cCol.findOne({ _id: customerOid }, { projection: { _id: 1 } })) {
+          res.status(400).json({ error: "ValidationError", message: "The selected customer could not be found." }); return;
+        }
+      } else if (createCustomerIfMissing === true && String(customerName ?? "").trim() && (phone || email)) {
+        const normalizedPhone = String(phone ?? "").trim();
+        const normalizedEmail = String(email ?? "").trim().toLowerCase();
+        const existing = normalizedPhone
+          ? await cCol.findOne({ phone: normalizedPhone })
+          : await cCol.findOne({ email: normalizedEmail });
+        if (existing) nextCustomerId = String(existing._id);
+        else customerToCreate = {
+          name: String(customerName).trim(), phone: normalizedPhone, email: normalizedEmail,
+          dateOfBirth: String(newCustomerExtras?.dateOfBirth ?? "").trim(),
+          addresses: deliveryAddressDetail && typeof deliveryAddressDetail === "object" ? [{ label: "Home", ...deliveryAddressDetail }] : [],
+          orders: [], usedCoupons: [], activeCoupons: [], createdAt: new Date(), updatedAt: new Date(),
+        };
+      }
+      const pendingId = customerToCreate ? "__new_customer__" : nextCustomerId;
+      const hasCoupons = Boolean(couponId) || (Array.isArray(couponIds) && couponIds.length > 0) || (Array.isArray(coupons) && coupons.length > 0);
+      const conflict = customerChangeConflict(prev, pendingId, payments, hasCoupons);
+      if (conflict) {
+        res.status(409).json({ error: "CustomerChangeConflict", message: conflict }); return;
+      }
+      if (customerToCreate) nextCustomerId = String((await cCol.insertOne(customerToCreate)).insertedId);
+      update.customerId = nextCustomerId;
+    }
+
     // If the order is being moved OUT of "delivered" back to an earlier
     // active status (e.g. pending / confirmed / out_for_delivery), the
     // previously recorded payment is no longer relevant — clear it so the
@@ -3218,6 +3258,7 @@ router.put("/:id", async (req: ScopedRequest, res) => {
     const resettingPorterForPending =
       String(status ?? "") === "pending" &&
       String(prev.status ?? "") !== "pending" &&
+      String(prev.status ?? "") !== "takeaway" &&
       getDeliveryProvider() === "porter";
     if (forcePorterReset === true && !resettingPorterForPending) {
       res.status(409).json({ error: "PorterJobNotResettable", message: "This order is not eligible for a forced Porter reset." });
@@ -3244,6 +3285,21 @@ router.put("/:id", async (req: ScopedRequest, res) => {
       { returnDocument: "after" }
     );
     if (!result) { res.status(404).json({ error: "NotFound", message: "Order not found" }); return; }
+
+    if (String(prev.customerId ?? "") && String(prev.customerId ?? "") !== String((result as any).customerId ?? "")) {
+      try {
+        const oldCustomerId = toId(prev.customerId);
+        if (oldCustomerId) {
+          const cCol = await getCustomersCollection();
+          await cCol.updateOne(
+            { _id: oldCustomerId },
+            { $pull: { orders: { $or: [{ _id: oid }, { id: String(oid) }, { orderId: String(oid) }] } } as any },
+          );
+        }
+      } catch (error) {
+        req.log.error({ err: error, orderId: String(oid) }, "Failed to remove old customer order reference");
+      }
+    }
 
     const previousStatus = String(prev.status ?? "").trim().toLowerCase();
     const completedStatus = String((result as any).status ?? "").trim().toLowerCase();
