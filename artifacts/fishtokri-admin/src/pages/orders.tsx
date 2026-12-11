@@ -12,6 +12,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { InvoiceModal } from "@/components/InvoiceModal";
 import { orderSource } from "@/lib/order-source";
+import { parseWhatsAppOrder } from "@/lib/whatsapp-order-parser.mjs";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -1549,6 +1550,9 @@ export default function Orders() {
   const [loadingCustomers, setLoadingCustomers] = useState(false);
   const [customerDropdownOpen, setCustomerDropdownOpen] = useState(false);
   const [customerSearch, setCustomerSearch] = useState("");
+  const [pasteDetailsOpen, setPasteDetailsOpen] = useState(false);
+  const [pastedOrderText, setPastedOrderText] = useState("");
+  const [applyingPastedOrder, setApplyingPastedOrder] = useState(false);
   const [chosenCustomer, setChosenCustomer] = useState<any>(null);
   const [newCustomer, setNewCustomer] = useState({ name: "", phone: "", email: "", dateOfBirth: "" });
   const [orderItems, setOrderItems] = useState<{ name: string; price: string; quantity: string; unit: string }[]>([]);
@@ -2270,6 +2274,72 @@ export default function Orders() {
       }));
     return [...products, ...combos];
   }, [subHubProducts, subHubCombos, posProductMode, orderDate]);
+
+  const pastedOrder = useMemo(
+    () => parseWhatsAppOrder(pastedOrderText, productsForMode, subHubCityAreas),
+    [pastedOrderText, productsForMode, subHubCityAreas],
+  );
+
+  const applyPastedOrder = async () => {
+    if (!pastedOrderText.trim()) return;
+    if (!selectedSubHubId || loadingProducts) {
+      toast({ title: "Select a sub-hub and wait for its products to load", variant: "destructive" });
+      return;
+    }
+    setApplyingPastedOrder(true);
+    try {
+      const skipped: string[] = [];
+      const phone = pastedOrder.phones.length === 1 ? pastedOrder.phones[0] : "";
+      let customer: any = null;
+      if (phone && !chosenCustomer && !customerSearch.trim() && !newCustomer.phone.trim()) {
+        const result = await apiFetch(`/api/customers/pos-search?q=${encodeURIComponent(phone)}`);
+        const matches = (result.customers ?? []).filter((entry: any) => String(entry.phone ?? "").replace(/\D/g, "").slice(-10) === phone);
+        if (matches.length === 1) {
+          customer = matches[0];
+          handleSelectCustomer(customer);
+        } else if (matches.length === 0) {
+          setCustomerMode("existing");
+          setCustomerSearch(phone);
+          setNewCustomer((current) => ({ ...current, phone, name: current.name || pastedOrder.name, email: current.email || pastedOrder.email }));
+        } else {
+          skipped.push("Multiple customer records match the phone; select the correct customer manually.");
+        }
+      } else if (phone) {
+        skipped.push("The existing customer selection was left unchanged.");
+      }
+
+      if (!chosenCustomer && !customer && !newCustomer.name.trim()) {
+        setNewCustomer((current) => ({ ...current, name: current.name || pastedOrder.name, email: current.email || pastedOrder.email }));
+      }
+      if (pastedOrder.address && !newAddress.building.trim() && !newAddress.street.trim()) {
+        setOrderAddressMode("new");
+        setNewAddress((current) => ({
+          ...current,
+          name: current.name || customer?.name || pastedOrder.name,
+          phone: current.phone || customer?.phone || phone,
+          building: pastedOrder.address,
+          pincode: current.pincode || pastedOrder.pincode,
+          ...(pastedOrder.area ? { area: pastedOrder.area, cityArea: pastedOrder.area, city: pastedOrder.area } : {}),
+        }));
+      } else if (pastedOrder.address) {
+        skipped.push("The existing address was left unchanged.");
+      }
+      const existingIds = new Set(selectedProducts.map((item) => String(item.productId)));
+      const additions = pastedOrder.items.filter((item) => !existingIds.has(item.productId));
+      if (additions.length !== pastedOrder.items.length) skipped.push("Products already in the cart were left unchanged.");
+      setSelectedProducts((current) => [...current, ...additions.map(({ line: _line, ...item }) => item)]);
+      setPosRightTab("details");
+      setPasteDetailsOpen(false);
+      toast({
+        title: "Detected details added — review before placing the order",
+        description: [...pastedOrder.warnings, ...skipped].join(" ") || "Check the customer, address, quantities and cutting methods.",
+      });
+    } catch (error: any) {
+      toast({ title: "Could not check customer", description: error.message || "No details were applied. Try again.", variant: "destructive" });
+    } finally {
+      setApplyingPastedOrder(false);
+    }
+  };
 
   // A preorder date must be valid for every product already in the cart.
   // Before anything is selected, use the union of preorder product schedules
@@ -6040,6 +6110,9 @@ export default function Orders() {
           <h1 className="text-base font-bold text-white flex-shrink-0">
             {editingOrderId ? "Edit Order" : "New Order"}
           </h1>
+          <button type="button" onClick={() => setPasteDetailsOpen(true)} className="rounded-full border border-white/40 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/15 whitespace-nowrap">
+            Paste details
+          </button>
           {/* Hub selectors */}
           <div className="flex items-center gap-2 flex-1 min-w-0 ml-2">
             <Select value={selectedSuperHubId} onValueChange={(v) => { if (!loadingSuperHubs) setSelectedSuperHubId(v); }}>
@@ -6160,6 +6233,39 @@ export default function Orders() {
             </span>
           )}
         </div>
+
+        <Dialog open={pasteDetailsOpen} onOpenChange={setPasteDetailsOpen}>
+          <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>Paste WhatsApp order details</DialogTitle>
+              <DialogDescription>Review the detected details. Nothing is submitted automatically, and uncertain details must be checked manually.</DialogDescription>
+            </DialogHeader>
+            <Textarea
+              value={pastedOrderText}
+              onChange={(event) => setPastedOrderText(event.target.value)}
+              placeholder="Paste the customer’s WhatsApp message here..."
+              className="min-h-36"
+              aria-label="WhatsApp order text"
+            />
+            {pastedOrderText.trim() && (
+              <div className="space-y-2 rounded-lg border bg-gray-50 p-3 text-sm">
+                <p><strong>Phone:</strong> {pastedOrder.phones.join(", ") || "Not detected"}</p>
+                <p><strong>Name:</strong> {pastedOrder.name || "Not detected"}</p>
+                <p><strong>Address:</strong> {pastedOrder.address || "Not detected"}</p>
+                <p><strong>Pincode:</strong> {pastedOrder.pincode || "Not detected"} · <strong>Area:</strong> {pastedOrder.area || "Select manually"}</p>
+                <p><strong>Products:</strong> {pastedOrder.items.length ? pastedOrder.items.map((item) => `${item.name} × ${item.quantity} ${item.unit}${item.cuttingMethods.length ? ` (${item.cuttingMethods[0]})` : ""}`).join(", ") : "No safe matches — select manually"}</p>
+                {pastedOrder.warnings.map((warning, index) => <p key={index} className="text-amber-800">{warning}</p>)}
+                <p className="text-xs text-gray-500">Check the original message for anything not detected, including delivery instructions and map links.</p>
+              </div>
+            )}
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setPasteDetailsOpen(false)}>Cancel</Button>
+              <Button type="button" onClick={() => void applyPastedOrder()} disabled={!pastedOrderText.trim() || applyingPastedOrder || !selectedSubHubId || loadingProducts} className="bg-[#1A56DB] text-white hover:bg-[#1447B4] hover:text-white">
+                {applyingPastedOrder ? "Checking customer…" : "Fill POS details"}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
 
         {/* ══ MAIN BODY — 3 columns ══ */}
         <div className="flex flex-1 min-h-0 overflow-hidden">
