@@ -15,6 +15,14 @@ test("extracts safe matches and warns about multiple phones and cutting instruct
   assert.equal(parsed.items[0].quantity, 1);
   assert.match(parsed.warnings.join(" "), /Multiple phone/);
   assert.match(parsed.warnings.join(" "), /Cutting instructions/);
+  assert.deepEqual(parsed.cuttingInstructions, ["Clean & vertical cut bombil"]);
+});
+
+test("preserves cutting instructions even when product or method is not matched", () => {
+  const parsed = parseWhatsAppOrder("Clean & vertical cut bombil\nDeveined & clean prawns\nClean & vertical cut bombil", []);
+  assert.deepEqual(parsed.cuttingInstructions, ["Clean & vertical cut bombil", "Deveined & clean prawns"]);
+  const configured = parseWhatsAppOrder("1kg Prawns butterfly", [{ ...products[0], cuttingMethods: ["Butterfly"] }]);
+  assert.deepEqual(configured.cuttingInstructions, ["1kg Prawns butterfly"]);
 });
 
 test("converts grams and refuses ambiguous or insufficient stock matches", () => {

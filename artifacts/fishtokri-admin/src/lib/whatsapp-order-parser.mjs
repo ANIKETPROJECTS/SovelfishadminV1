@@ -31,6 +31,15 @@ export function parseWhatsAppOrder(text, products, areas = []) {
   const address = addressLines.join(", ");
   const items = [];
   const warnings = [];
+  const methodNames = products.flatMap((product) => Array.isArray(product.cuttingMethods) ? product.cuttingMethods : [])
+    .map((method) => normalize(typeof method === "string" ? method : method?.name ?? ""))
+    .filter((method) => method.length >= 3);
+  const cuttingInstructions = [...new Set(lines.filter((line) => {
+    if (/https?:\/\//i.test(line)) return false;
+    if (/\b(?:cut(?:ting|s)?|clean(?:ed|ing)?|de[\s-]?vein(?:ed|ing)?|fillet(?:ed|ing)?|steaks?|curry|descal(?:e|ed|ing)|skin(?:ned|less)?|boneless)\b/i.test(line)) return true;
+    const normalizedLine = ` ${normalize(line)} `;
+    return methodNames.some((method) => new RegExp(`(?:^| )${escapeRegExp(method)}(?: |$)`).test(normalizedLine));
+  }))];
 
   const itemLines = lines.flatMap((line) => line.split(/\s*(?:,|;|\band\b|&)\s*(?=(?:\d+(?:\.\d+)?\s*(?:kg|g|gm|pcs?|pieces?|packs?)\b|[a-z][a-z ]{1,30}\s+\d+(?:\.\d+)?\s*(?:kg|g|gm|pcs?|pieces?|packs?)\b))/i));
   for (const line of itemLines) {
@@ -141,6 +150,6 @@ export function parseWhatsAppOrder(text, products, areas = []) {
   if (phones.length > 1) warnings.push("Multiple phone numbers found; select the customer manually.");
   if (areaMatches.length > 1) warnings.push("Multiple delivery areas matched; select the correct area manually.");
   if (lines.some((line) => /https?:\/\/.*(?:maps|goo\.gl)/i.test(line))) warnings.push("Map link found; verify and set the delivery pin manually.");
-  if (lines.some((line) => /\b(?:cut|clean|devein|fillet|curry|steak)\b/i.test(line))) warnings.push("Cutting instructions found; review and select the appropriate cutting method manually.");
-  return { phones, name, email, pincode, area, address, items, warnings };
+  if (cuttingInstructions.length) warnings.push("Cutting instructions will also be added to order notes; review the selected cutting method.");
+  return { phones, name, email, pincode, area, address, items, cuttingInstructions, warnings };
 }

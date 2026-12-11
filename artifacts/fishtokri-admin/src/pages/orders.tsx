@@ -2328,6 +2328,13 @@ export default function Orders() {
       const additions = pastedOrder.items.filter((item) => !existingIds.has(item.productId));
       if (additions.length !== pastedOrder.items.length) skipped.push("Products already in the cart were left unchanged.");
       setSelectedProducts((current) => [...current, ...additions.map(({ line: _line, ...item }) => item)]);
+      if (pastedOrder.cuttingInstructions.length) {
+        setOrderNotes((current) => {
+          const existingLines = new Set(current.split(/\r?\n/).map((line) => line.trim().toLowerCase()));
+          const newLines = pastedOrder.cuttingInstructions.filter((line) => !existingLines.has(line.trim().toLowerCase()));
+          return [current.trim(), ...newLines].filter(Boolean).join("\n");
+        });
+      }
       setPosRightTab("details");
       setPasteDetailsOpen(false);
       toast({
@@ -6254,6 +6261,7 @@ export default function Orders() {
                 <p><strong>Address:</strong> {pastedOrder.address || "Not detected"}</p>
                 <p><strong>Pincode:</strong> {pastedOrder.pincode || "Not detected"} · <strong>Area:</strong> {pastedOrder.area || "Select manually"}</p>
                 <p><strong>Products:</strong> {pastedOrder.items.length ? pastedOrder.items.map((item) => `${item.name} × ${item.quantity} ${item.unit}${item.cuttingMethods.length ? ` (${item.cuttingMethods[0]})` : ""}`).join(", ") : "No safe matches — select manually"}</p>
+                {pastedOrder.cuttingInstructions.length > 0 && <p><strong>Added to order notes:</strong> {pastedOrder.cuttingInstructions.join(" · ")}</p>}
                 {pastedOrder.warnings.map((warning, index) => <p key={index} className="text-amber-800">{warning}</p>)}
                 <p className="text-xs text-gray-500">Check the original message for anything not detected, including delivery instructions and map links.</p>
               </div>
