@@ -47,7 +47,32 @@ test("selects the configured bulk portion and preserves its inventory fields", (
   assert.equal(item.productId, "prawn");
   assert.equal(parseWhatsAppOrder("1kg prawn", bulk).items[0].productId, "prawn");
   assert.equal(parseWhatsAppOrder("Prawns 2 x 500g", bulk).items[0].quantity, 2);
-  assert.equal(parseWhatsAppOrder("Prawns 750g", bulk).items.length, 0);
+  assert.equal(parseWhatsAppOrder("Prawns 750g", bulk).items[0].bulkWeightKg, 0.75);
+});
+
+test("uses custom bulk weights in kilograms and grams without changing catalog portions", () => {
+  const bulk = [{
+    _id: "prawn", name: "Prawns", fishInventoryMode: "bulk_portions", quantity: 3, fishPricePerKg: 700,
+    bulkSaleOptions: [
+      { weightKg: 0.5, price: 350, availableQuantity: 6 },
+      { weightKg: 1, price: 700, availableQuantity: 3 },
+      { weightKg: 2, price: 1400, availableQuantity: 1 },
+    ],
+  }];
+  for (const [message, expectedWeight, expectedPrice] of [
+    ["1.58 kg prawns", 1.58, 1106], ["2.23kg prawns", 2.23, 1561],
+    ["0.45 kg prawns", 0.45, 315], ["450 grams prawns", 0.45, 315],
+  ]) {
+    const item = parseWhatsAppOrder(message, bulk).items[0];
+    assert.equal(item.bulkWeightKg, expectedWeight);
+    assert.equal(item.price, expectedPrice);
+    assert.equal(item.quantity, 1);
+    assert.equal(item.posWeightOverride, true);
+    assert.ok([0.5, 1, 2].includes(item.bulkSourceWeightKg));
+  }
+  assert.equal(parseWhatsAppOrder("2 x 1.58kg prawns", bulk).items.length, 0);
+  assert.equal(parseWhatsAppOrder("0.0001kg prawns", bulk).items.length, 0);
+  assert.equal(bulk[0].bulkSaleOptions[0].weightKg, 0.5);
 });
 
 test("matches product-first lines, multiple products, and distinct catalog weight variants", () => {

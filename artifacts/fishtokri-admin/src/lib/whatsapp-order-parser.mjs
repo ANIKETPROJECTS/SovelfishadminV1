@@ -80,31 +80,45 @@ export function parseWhatsAppOrder(text, products, areas = []) {
     let itemUnit = String(product.unit ?? "");
     let itemPrice = Number(product.price) || 0;
     if (product.fishInventoryMode === "bulk_portions") {
-      const options = (Array.isArray(product.bulkSaleOptions) ? product.bulkSaleOptions : []).filter((option) =>
-        kg !== null && Math.abs(Number(option.weightKg) - kg) < 0.0005
-      );
-      if (options.length !== 1) {
-        warnings.push(`Select the matching weight option manually for ${line}.`);
+      const options = (Array.isArray(product.bulkSaleOptions) ? product.bulkSaleOptions : [])
+        .filter((option) => Number.isFinite(Number(option.weightKg)) && Number(option.weightKg) > 0);
+      if (kg === null || !(kg > 0) || Math.abs(kg * 1000 - Math.round(kg * 1000)) > 1e-7 || !options.length) {
+        warnings.push(`Check the weight and available portion options for ${line}.`);
         continue;
       }
-      const option = options[0];
-      const weight = Number(option.weightKg);
+      const exactOptions = options.filter((option) => Math.abs(Number(option.weightKg) - kg) < 1e-9);
+      if (exactOptions.length > 1) {
+        warnings.push(`Multiple matching weight options for ${line}; select one manually.`);
+        continue;
+      }
+      const option = exactOptions[0] ?? [...options].sort((a, b) =>
+        Math.abs(Number(a.weightKg) - kg) - Math.abs(Number(b.weightKg) - kg) || Number(a.weightKg) - Number(b.weightKg)
+      )[0];
+      const sourceWeight = Number(option.weightKg);
+      const isOverride = exactOptions.length === 0;
+      const pricePerKg = Number(product.fishPricePerKg) > 0 ? Number(product.fishPricePerKg) : Number(option.price) / sourceWeight;
       const packMatch = line.match(/\b(\d+)\s*(?:x|×)\s*(?=\d)/i);
       quantity = packMatch ? Number(packMatch[1]) : 1;
-      if (!Number.isFinite(Number(option.availableQuantity)) || Number(option.availableQuantity) < quantity || Number(product.quantity) < weight * quantity) {
+      if (!(quantity > 0) || !Number.isFinite(Number(product.quantity)) || Number(product.quantity) + 1e-9 < kg * quantity ||
+          (!isOverride && (!Number.isFinite(Number(option.availableQuantity)) || Number(option.availableQuantity) < quantity))) {
         warnings.push(`Insufficient or unknown available stock for ${line}.`);
         continue;
       }
-      itemName = `${product.name} (${option.weightLabel || `${weight} kg`})`;
+      if (!Number.isFinite(pricePerKg) || pricePerKg <= 0) {
+        warnings.push(`Check the price per kilogram for ${line}.`);
+        continue;
+      }
+      const formattedWeight = kg < 1 ? `${Math.round(kg * 1000)} g` : `${kg} kg`;
+      itemName = `${product.name} (${isOverride ? formattedWeight : option.weightLabel || formattedWeight})`;
       itemUnit = "pack";
-      itemPrice = Number(option.price) || 0;
+      itemPrice = isOverride ? Math.round(kg * pricePerKg) : Number(option.price) || 0;
       itemDetails = {
-        bulkWeightKg: weight,
-        bulkSourceWeightKg: weight,
-        bulkPricePerKg: Number(product.fishPricePerKg) > 0 ? Number(product.fishPricePerKg) : itemPrice / weight,
+        bulkWeightKg: kg,
+        bulkSourceWeightKg: sourceWeight,
+        bulkPricePerKg: pricePerKg,
         bulkBaseName: String(product.name),
         bulkWeightStepGrams: "",
-        posWeightOverride: false,
+        posWeightOverride: isOverride,
       };
     } else if (product.wholeFishInventory === true || product.isCombo) {
       warnings.push(`Select fish batch or combo manually for ${line}.`);
