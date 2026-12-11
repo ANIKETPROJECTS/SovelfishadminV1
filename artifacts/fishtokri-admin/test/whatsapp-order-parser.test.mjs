@@ -22,3 +22,40 @@ test("converts grams and refuses ambiguous or insufficient stock matches", () =>
   assert.equal(parseWhatsAppOrder("10kg prawns", products).items.length, 0);
   assert.equal(parseWhatsAppOrder("1kg prawns", [...products, { ...products[0], _id: "other" }]).items.length, 0);
 });
+
+test("selects the configured bulk portion and preserves its inventory fields", () => {
+  const bulk = [{
+    _id: "prawn", name: "Prawns", fishInventoryMode: "bulk_portions", quantity: 4, fishPricePerKg: 700,
+    bulkSaleOptions: [
+      { weightKg: 0.5, weightLabel: "500 g", price: 350, availableQuantity: 8 },
+      { weightKg: 1, weightLabel: "1 kg", price: 700, availableQuantity: 4 },
+    ],
+  }];
+  const item = parseWhatsAppOrder("1. 1kg Prawns", bulk).items[0];
+  assert.equal(item.bulkWeightKg, 1);
+  assert.equal(item.bulkSourceWeightKg, 1);
+  assert.equal(item.quantity, 1);
+  assert.equal(item.price, 700);
+  assert.equal(item.productId, "prawn");
+  assert.equal(parseWhatsAppOrder("1kg prawn", bulk).items[0].productId, "prawn");
+  assert.equal(parseWhatsAppOrder("Prawns 2 x 500g", bulk).items[0].quantity, 2);
+  assert.equal(parseWhatsAppOrder("Prawns 750g", bulk).items.length, 0);
+});
+
+test("matches product-first lines, multiple products, and distinct catalog weight variants", () => {
+  const variants = [
+    { _id: "small", name: "Prawns", netWeight: "500 g", unit: "pack", quantity: 3, price: 350 },
+    { _id: "large", name: "Prawns", netWeight: "1 kg", unit: "pack", quantity: 2, price: 700 },
+    products[1],
+  ];
+  const result = parseWhatsAppOrder("Prawns 1kg and 500g bombil", variants);
+  assert.deepEqual(result.items.map((item) => [item.productId, item.quantity]), [["large", 1], ["bombil", 0.5]]);
+});
+
+test("does not invent missing quantities or select ambiguous batch stock", () => {
+  const partial = parseWhatsAppOrder("Prawns please", products);
+  assert.equal(partial.items.length, 0);
+  assert.match(partial.warnings.join(" "), /without a clear quantity/);
+  const fish = [{ _id: "fish", name: "Surmai", wholeFishInventory: true, quantity: 2 }];
+  assert.equal(parseWhatsAppOrder("1kg Surmai", fish).items.length, 0);
+});

@@ -1,6 +1,17 @@
 const normalize = (value) => String(value ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().replace(/\s+/g, " ");
 const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const phoneDigits = (value) => String(value ?? "").replace(/\D/g, "").slice(-10);
+const productNamePattern = (name) => {
+  const normalized = normalize(name);
+  const singular = normalized.endsWith("s") && !normalized.endsWith("ss") ? normalized.slice(0, -1) : normalized;
+  return new RegExp(`(?:^| )${escapeRegExp(singular)}(?:s|es)?(?: |$)`);
+};
+const quantityPattern = /(?:^|[\s:()\-])(\d+(?:\.\d+)?|½|half)\s*(kg|kgs|kilograms?|kilos?|g|gm|gms|grams?|pcs?|pieces?|packets?|packs?)\b/i;
+const kgValue = (amount, unit) => /^(?:kg|kgs|kilograms?|kilos?)$/i.test(unit) ? amount : /^(?:g|gm|gms|grams?)$/i.test(unit) ? amount / 1000 : null;
+const weightOf = (value) => {
+  const match = String(value ?? "").match(/(\d+(?:\.\d+)?)\s*(kg|kgs|kilograms?|kilos?|g|gm|gms|grams?)\b/i);
+  return match ? kgValue(Number(match[1]), match[2]) : null;
+};
 
 export function parseWhatsAppOrder(text, products, areas = []) {
   const lines = String(text ?? "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
@@ -21,49 +32,102 @@ export function parseWhatsAppOrder(text, products, areas = []) {
   const items = [];
   const warnings = [];
 
-  for (const line of lines) {
-    const quantityMatch = line.match(/(?:^|\s)(\d+(?:\.\d+)?)\s*(kg|kgs|kilograms?|g|gm|gms|grams?|pcs?|pieces?|packets?|packs?)\b/i);
-    if (!quantityMatch) continue;
+  const itemLines = lines.flatMap((line) => line.split(/\s*(?:,|;|\band\b|&)\s*(?=(?:\d+(?:\.\d+)?\s*(?:kg|g|gm|pcs?|pieces?|packs?)\b|[a-z][a-z ]{1,30}\s+\d+(?:\.\d+)?\s*(?:kg|g|gm|pcs?|pieces?|packs?)\b))/i));
+  for (const line of itemLines) {
+    const quantityMatch = line.match(quantityPattern);
     const normalizedLine = ` ${normalize(line)} `;
-    const matches = products.filter((product) => {
+    let matches = products.filter((product) => {
       const productName = normalize(product.name);
       if (productName.length < 3) return false;
-      return new RegExp(`(?:^| )${escapeRegExp(productName)}(?:s|es)?(?: |$)`).test(normalizedLine);
+      return productNamePattern(productName).test(normalizedLine);
     });
+    if (!quantityMatch) {
+      if (matches.length && !/\b(?:cut|clean|devein|fillet|curry|steak)\b/i.test(line)) warnings.push(`Product mentioned without a clear quantity: ${line}`);
+      continue;
+    }
+    if (!matches.length) {
+      warnings.push(`Review item: ${line} (no catalog match)`);
+      continue;
+    }
+    const unit = quantityMatch[2].toLowerCase();
+    const qty = /^(?:half|½)$/i.test(quantityMatch[1]) ? 0.5 : Number(quantityMatch[1]);
+    const kg = kgValue(qty, unit);
+    if (matches.length > 1 && kg !== null) {
+      const weightMatches = matches.filter((product) => {
+        const weight = weightOf(product.netWeight || product.variantLabel || product.weight);
+        return weight !== null && Math.abs(weight - kg) < 0.0005;
+      });
+      if (weightMatches.length === 1) matches = weightMatches;
+    }
     if (matches.length !== 1) {
-      warnings.push(`Review item: ${line}${matches.length > 1 ? " (multiple catalog matches)" : " (no catalog match)"}`);
+      warnings.push(`Review item: ${line} (multiple catalog matches)`);
       continue;
     }
     const product = matches[0];
-    const unit = quantityMatch[2].toLowerCase();
-    const qty = Number(quantityMatch[1]);
-    const kg = /^(kg|kgs|kilogram|kilograms)$/.test(unit) ? qty : /^(g|gm|gms|gram|grams)$/.test(unit) ? qty / 1000 : null;
     const productUnit = normalize(product.unit);
-    if (product.wholeFishInventory === true || product.fishInventoryMode === "bulk_portions" || product.isCombo) {
-      warnings.push(`Select weight or stock manually for ${line}.`);
+    let quantity;
+    let itemDetails = {};
+    let itemName = String(product.name);
+    let itemUnit = String(product.unit ?? "");
+    let itemPrice = Number(product.price) || 0;
+    if (product.fishInventoryMode === "bulk_portions") {
+      const options = (Array.isArray(product.bulkSaleOptions) ? product.bulkSaleOptions : []).filter((option) =>
+        kg !== null && Math.abs(Number(option.weightKg) - kg) < 0.0005
+      );
+      if (options.length !== 1) {
+        warnings.push(`Select the matching weight option manually for ${line}.`);
+        continue;
+      }
+      const option = options[0];
+      const weight = Number(option.weightKg);
+      const packMatch = line.match(/\b(\d+)\s*(?:x|×)\s*(?=\d)/i);
+      quantity = packMatch ? Number(packMatch[1]) : 1;
+      if (!Number.isFinite(Number(option.availableQuantity)) || Number(option.availableQuantity) < quantity || Number(product.quantity) < weight * quantity) {
+        warnings.push(`Insufficient or unknown available stock for ${line}.`);
+        continue;
+      }
+      itemName = `${product.name} (${option.weightLabel || `${weight} kg`})`;
+      itemUnit = "pack";
+      itemPrice = Number(option.price) || 0;
+      itemDetails = {
+        bulkWeightKg: weight,
+        bulkSourceWeightKg: weight,
+        bulkPricePerKg: Number(product.fishPricePerKg) > 0 ? Number(product.fishPricePerKg) : itemPrice / weight,
+        bulkBaseName: String(product.name),
+        bulkWeightStepGrams: "",
+        posWeightOverride: false,
+      };
+    } else if (product.wholeFishInventory === true || product.isCombo) {
+      warnings.push(`Select fish batch or combo manually for ${line}.`);
       continue;
-    }
+    } else {
     const productKgUnit = /^(kg|kgs|kilogram|kilograms|per kg)$/.test(productUnit);
     const countUnit = /^(pc|pcs|piece|pieces|pack|packs|packet|packets|per piece|per fish)$/.test(productUnit);
-    if ((kg !== null && !productKgUnit) || (kg === null && !countUnit)) {
+    const variantWeight = weightOf(product.netWeight || product.variantLabel || product.weight);
+    if (kg !== null && variantWeight !== null && Math.abs(kg - variantWeight) < 0.0005) {
+      quantity = 1;
+      itemName = product.variantLabel ? `${product.name} (${product.variantLabel})` : String(product.name);
+    } else if ((kg !== null && !productKgUnit) || (kg === null && !countUnit) || (kg !== null && variantWeight !== null && !productKgUnit)) {
       warnings.push(`Check the unit and weight for ${line}; select it manually.`);
       continue;
+    } else {
+      quantity = kg !== null ? kg : qty;
     }
-    const quantity = kg !== null ? kg : qty;
     if (!(quantity > 0) || (kg === null && !Number.isInteger(quantity))) {
       warnings.push(`Check the quantity for ${line}.`);
-      continue;
-    }
-    if (items.some((item) => item.productId === String(product._id))) {
-      warnings.push(`Repeated product requires review: ${line}`);
       continue;
     }
     if (!Number.isFinite(Number(product.quantity)) || Number(product.quantity) < quantity) {
       warnings.push(`Insufficient or unknown available stock for ${line}.`);
       continue;
     }
+    }
+    if (items.some((item) => item.productId === String(product._id))) {
+      warnings.push(`Repeated product requires review: ${line}`);
+      continue;
+    }
     const productName = normalize(product.name);
-    const methodLines = lines.filter((entry) => new RegExp(`(?:^| )${escapeRegExp(productName)}(?:s|es)?(?: |$)`).test(` ${normalize(entry)} `));
+    const methodLines = lines.filter((entry) => productNamePattern(productName).test(` ${normalize(entry)} `));
     const methods = (Array.isArray(product.cuttingMethods) ? product.cuttingMethods : [])
       .map((method) => String(typeof method === "string" ? method : method?.name ?? "").trim())
       .filter((method) => method && methodLines.some((entry) => {
@@ -72,7 +136,7 @@ export function parseWhatsAppOrder(text, products, areas = []) {
       }));
     const uniqueMethods = [...new Set(methods)];
     if (uniqueMethods.length > 1) warnings.push(`Multiple cutting methods mentioned for ${product.name}; choose one manually.`);
-    items.push({ productId: String(product._id), name: String(product.name), unit: String(product.unit ?? ""), price: Number(product.price) || 0, quantity, cuttingMethods: uniqueMethods.length === 1 ? uniqueMethods : [], line });
+    items.push({ productId: String(product._id), name: itemName, unit: itemUnit, price: itemPrice, quantity, cuttingMethods: uniqueMethods.length === 1 ? uniqueMethods : [], ...itemDetails, line });
   }
   if (phones.length > 1) warnings.push("Multiple phone numbers found; select the customer manually.");
   if (areaMatches.length > 1) warnings.push("Multiple delivery areas matched; select the correct area manually.");
