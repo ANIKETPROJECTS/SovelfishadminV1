@@ -198,6 +198,7 @@ function Read-Screen {
               Labels = $labels
               Text = $n.GetAttribute("text")
               Hint = $n.GetAttribute("hint")
+              ContentDescription = $n.GetAttribute("content-desc")
               Editable = (
                 $className -match '(?i)EditText|AutoCompleteTextView|TextInput' -or
                 $n.GetAttribute("editable") -eq "true"
@@ -731,15 +732,20 @@ function Wait-For-GoodsOrReview([double]$timeout) {
 }
 
 function Hide-Kb {
-  $c = (& $adb shell "dumpsys input_method | grep -c mInputShown=true") -join ""
-  if ($c -notmatch '[1-9]') { return }
+  $c = [string]((& $adb shell "dumpsys input_method | grep -c mInputShown=true" 2>$null) -join "")
+  $c = $c.Trim()
+  if ($c -eq "0") { return $true }
+  if ($c -notmatch '^[1-9]\d*$') { return $false }
   & $adb shell input keyevent 4 | Out-Null
   $sw = [Diagnostics.Stopwatch]::StartNew()
   do {
-    $c = (& $adb shell "dumpsys input_method | grep -c mInputShown=true") -join ""
-    if ($c -notmatch '[1-9]') { return }
+    $c = [string]((& $adb shell "dumpsys input_method | grep -c mInputShown=true" 2>$null) -join "")
+    $c = $c.Trim()
+    if ($c -eq "0") { return $true }
     Start-Sleep -Milliseconds 50
   } while ($sw.Elapsed.TotalSeconds -lt 1.5)
+  Write-Diag "The keyboard did not close before the next field lookup."
+  return $false
 }
 
 function Find-EditableFieldAt($scr, [int]$screenX, [int]$screenY) {
@@ -756,6 +762,105 @@ function Find-EditableFieldAt($scr, [int]$screenX, [int]$screenY) {
     }
   }
   return $best
+}
+
+function Get-EditableFields($scr) {
+  $unique = @{}
+  foreach ($node in $scr) {
+    if (-not $node.Editable) { continue }
+    $className = [string]$node.ClassName
+    if (-not [string]::IsNullOrWhiteSpace([string]$node.ResourceId)) {
+      $key = "id|$($node.ResourceId)|$className"
+    } else {
+      $key = "bounds|$className|$($node.X1)|$($node.Y1)|$($node.X2)|$($node.Y2)"
+    }
+    $area = [int64]($node.X2 - $node.X1) * [int64]($node.Y2 - $node.Y1)
+    if (-not $unique.ContainsKey($key)) {
+      $unique[$key] = $node
+      continue
+    }
+    $existing = $unique[$key]
+    $existingArea = [int64]($existing.X2 - $existing.X1) * [int64]($existing.Y2 - $existing.Y1)
+    if ($area -lt $existingArea) { $unique[$key] = $node }
+  }
+  return ,@($unique.Values | Sort-Object Y1, X1)
+}
+
+function Find-EditableFieldByPurpose($fields, [string]$fieldLabel) {
+  $pattern = switch ($fieldLabel) {
+    "Recipient name" { '\bname\b'; break }
+    "Recipient mobile number" { '\b(phone|mobile|contact)\b'; break }
+    "House/address" { '\b(house|address|street|building)\b'; break }
+    default { return [pscustomobject]@{ Field = $null; Ambiguous = $false; MatchCount = 0 } }
+  }
+
+  $matches = @()
+  foreach ($field in $fields) {
+    $descriptor = "{0} {1} {2}" -f [string]$field.Hint, [string]$field.ContentDescription, [string]$field.ResourceId
+    $descriptor = $descriptor -replace '([a-z0-9])([A-Z])', '$1 $2'
+    $descriptor = $descriptor.ToLowerInvariant() -replace '[_:/.-]+', ' '
+    if ($descriptor -match $pattern) { $matches += $field }
+  }
+  if ($matches.Count -eq 1) {
+    return [pscustomobject]@{ Field = $matches[0]; Ambiguous = $false; MatchCount = 1 }
+  }
+  return [pscustomobject]@{
+    Field = $null
+    Ambiguous = $matches.Count -gt 1
+    MatchCount = $matches.Count
+  }
+}
+
+function Find-EditableFieldForStep(
+  $scr,
+  [string]$fieldLabel,
+  $previousField,
+  [string]$previousText,
+  [int]$fieldOrdinal
+) {
+  $fields = @(Get-EditableFields $scr)
+  if ($fields.Count -eq 0) { return $null }
+
+  $semanticMatch = Find-EditableFieldByPurpose $fields $fieldLabel
+  if ($semanticMatch.Ambiguous) {
+    Write-Diag ("More than one visible editable field matched '{0}'." -f $fieldLabel)
+    return $null
+  }
+  if ($semanticMatch.Field) {
+    Write-Diag ("Matched the editable field for '{0}' from its hint or resource ID." -f $fieldLabel)
+    return $semanticMatch.Field
+  }
+
+  # The Porter recipient form has address, name, and phone inputs in that order.
+  # Use this fallback only when the live hierarchy contains exactly those three fields.
+  if ($fields.Count -eq 3 -and $fieldOrdinal -ge 1 -and $fieldOrdinal -le 3) {
+    Write-Diag ("Selected editable field {0} of 3 for '{1}' by form order." -f $fieldOrdinal, $fieldLabel)
+    return $fields[$fieldOrdinal - 1]
+  }
+
+  if ($previousField -and $fields.Count -gt 1) {
+    $previousMatches = @()
+    if (-not [string]::IsNullOrWhiteSpace([string]$previousField.ResourceId)) {
+      $previousMatches = @($fields | Where-Object {
+        $_.ResourceId -eq $previousField.ResourceId -and
+        ([string]::IsNullOrWhiteSpace([string]$previousField.ClassName) -or $_.ClassName -eq $previousField.ClassName)
+      })
+    }
+    if ($previousMatches.Count -ne 1 -and -not [string]::IsNullOrEmpty($previousText)) {
+      $previousMatches = @($fields | Where-Object { [string]$_.Text -ceq $previousText })
+    }
+    if ($previousMatches.Count -eq 1) {
+      for ($i = 0; $i -lt ($fields.Count - 1); $i++) {
+        if ([object]::ReferenceEquals($fields[$i], $previousMatches[0])) {
+          Write-Diag ("Selected the editable field immediately after the previous field for '{0}'." -f $fieldLabel)
+          return $fields[$i + 1]
+        }
+      }
+    }
+  }
+
+  Write-Diag ("Could not uniquely match a visible editable field for '{0}'." -f $fieldLabel)
+  return $null
 }
 
 function Find-FocusedEditableField($scr, [string]$resourceId, [string]$className) {
@@ -778,21 +883,54 @@ function Find-FocusedEditableField($scr, [string]$resourceId, [string]$className
   return ($candidateFields | Sort-Object { [int64]($_.X2 - $_.X1) * [int64]($_.Y2 - $_.Y1) } | Select-Object -First 1)
 }
 
-function Type-Field($x, $y, [string]$fieldLabel, [string]$txt) {
-  $screenX = [int]($x * $sx)
-  $screenY = [int]($y * $sy)
+function Tap-EditableField($field, [string]$fieldLabel) {
+  $screenX = [int]$field.CX
+  $screenY = [int]$field.CY
+  Write-Diag ("Tap the live editable field for '{0}' at screen ({1},{2})." -f $fieldLabel, $screenX, $screenY)
+  $tapTimer = [Diagnostics.Stopwatch]::StartNew()
+  & $adb shell input tap $screenX $screenY | Out-Null
+  if ($tapTimer.Elapsed.TotalMilliseconds -ge 250) {
+    Write-Diag ("ADB editable-field tap completed in {0:N0}ms." -f $tapTimer.Elapsed.TotalMilliseconds)
+  }
+}
+
+function Type-Field(
+  $x,
+  $y,
+  [string]$fieldLabel,
+  [string]$txt,
+  $previousField = $null,
+  [string]$previousText = "",
+  [int]$fieldOrdinal = 0
+) {
   $scr = Read-Screen
-  $field = Find-EditableFieldAt $scr $screenX $screenY
+  if ($fieldOrdinal -ge 2) {
+    $field = Find-EditableFieldForStep $scr $fieldLabel $previousField $previousText $fieldOrdinal
+  } else {
+    $screenX = [int]($x * $sx)
+    $screenY = [int]($y * $sy)
+    $field = Find-EditableFieldAt $scr $screenX $screenY
+  }
   if (-not $field) {
-    Fail ("Could not identify the editable component for '{0}'; no text was entered." -f $fieldLabel)
+    Fail ("Could not uniquely identify the editable component for '{0}'; no text was entered." -f $fieldLabel)
   }
   $fieldResourceId = [string]$field.ResourceId
   $fieldClassName = [string]$field.ClassName
-  Tap-XY $x $y
+  if ($fieldOrdinal -ge 2) {
+    Tap-EditableField $field $fieldLabel
+  } else {
+    Tap-XY $x $y
+  }
   if (-not (Wait-For-Keyboard 3)) { Fail ("The keyboard did not open for '{0}'; no text was entered." -f $fieldLabel) }
   # Paste-FocusedFieldText re-reads and validates the actual focused field.
   Paste-FocusedFieldText $fieldLabel $txt $fieldResourceId $fieldClassName
-  Hide-Kb
+  if (-not (Hide-Kb)) { Fail ("The keyboard did not close after '{0}'; the next field was not entered." -f $fieldLabel) }
+  return [pscustomobject]@{
+    ResourceId = $fieldResourceId
+    ClassName = $fieldClassName
+    Text = $txt
+    X1 = $field.X1; Y1 = $field.Y1; X2 = $field.X2; Y2 = $field.Y2
+  }
 }
 
 # ---------- screenshot colour checks ----------
@@ -905,9 +1043,9 @@ function Fill-MergedStop([int]$index, $stop) {
     Fail ("Could not verify the recipient details page for stop {0}." -f $index)
   }
 
-  Type-Field $HouseX $HouseY "House/address" ([string]$stop.House)
-  Type-Field $NameX $NameY "Recipient name" ([string]$stop.RName)
-  Type-Field $PhoneX $PhoneY "Recipient mobile number" ([string]$stop.RPhone)
+  $houseField = Type-Field $HouseX $HouseY "House/address" ([string]$stop.House)
+  $nameField = Type-Field $NameX $NameY "Recipient name" ([string]$stop.RName) $houseField ([string]$stop.House) 2
+  $null = Type-Field $PhoneX $PhoneY "Recipient mobile number" ([string]$stop.RPhone) $nameField ([string]$stop.RName) 3
   Tap-XY $HomeX $ChipY
   Tap-XY $ConfirmX $ConfirmY
 
@@ -1020,11 +1158,11 @@ if ($selectionState -eq "details") {
   Fail "Could not verify the recipient-details screen after selecting a drop location; customer details were not entered"
 }
 
-# ---------- 3. Details (fixed positions) ----------
+# ---------- 3. Details ----------
 Write-Host "[3] Filling details..."
-Type-Field $HouseX $HouseY "House/address" $House
-Type-Field $NameX $NameY "Recipient name" $RName
-Type-Field $PhoneX $PhoneY "Recipient mobile number" $RPhone
+$houseField = Type-Field $HouseX $HouseY "House/address" $House
+$nameField = Type-Field $NameX $NameY "Recipient name" $RName $houseField $House 2
+$null = Type-Field $PhoneX $PhoneY "Recipient mobile number" $RPhone $nameField $RName 3
 
 if ($UseMyNumber) {
   Write-Host "    ticking Use my mobile number..."
