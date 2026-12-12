@@ -562,6 +562,13 @@ function orderPaymentModeKey(order: any): string {
   return customPaymentModeKey(rawValue);
 }
 
+function isUnpaidCodOrder(order: any): boolean {
+  return Boolean(order) &&
+    !isFtwOrder(order) &&
+    String(order.paymentStatus ?? "").trim().toLowerCase() === "unpaid" &&
+    orderPaymentModeKey(order) === "cod";
+}
+
 /** Does the given mode key involve a UPI leg? */
 function modeHasUpi(modeKey: string): boolean {
   return modeKey === "upi" || modeKey === "wallet+upi";
@@ -3316,9 +3323,16 @@ export default function Orders() {
 
       await apiFetch(`/api/orders/${orderId}`, {
         method: "PUT",
-        body: JSON.stringify({ paymentMode, payments, walletUsed, paymentStatus: "paid" }),
+        body: JSON.stringify({
+          paymentMode,
+          payments,
+          walletUsed,
+          paymentStatus: "paid",
+          paidAmount: total,
+          dueAmount: 0,
+        }),
       });
-      const updates = { paymentMode, payments, walletUsed, paymentStatus: "paid" };
+      const updates = { paymentMode, payments, walletUsed, paymentStatus: "paid", paidAmount: total, dueAmount: 0 };
       setOrders((prev) => prev.map((o) => String(o._id) === orderId ? { ...o, ...updates } : o));
       setSelectedOrder((o: any) => o && String(o._id) === orderId ? { ...o, ...updates } : o);
     } catch (err: any) {
@@ -3326,6 +3340,18 @@ export default function Orders() {
     } finally {
       setChangingPayModeOrderId(null);
     }
+  };
+
+  const markCodOrderPaid = (order: any) => {
+    const orderId = String(order?._id ?? "");
+    const total = effectiveOrderTotal(order);
+    if (!orderId || !isUnpaidCodOrder(order) || total <= 0) return;
+
+    const orderLabel = String(order.orderId ?? "this order");
+    if (!window.confirm(`Confirm that cash of ${formatRupees(total)} was collected for ${orderLabel}. Mark it as paid?`)) {
+      return;
+    }
+    void changePaymentMode(orderId, "cod");
   };
 
   const addUpiVariant = async () => {
@@ -5471,6 +5497,20 @@ export default function Orders() {
                           <p className={`mt-1 text-[10px] font-semibold ${paymentStatusTone(o.paymentStatus)}`}>
                             {paymentStatusLabel(o.paymentStatus)}
                           </p>
+                        )}
+                        {activeTab !== "deleted" && total > 0 && isUnpaidCodOrder(o) && (
+                          <button
+                            type="button"
+                            data-testid={`button-mark-cod-paid-${String(o._id)}`}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              markCodOrderPaid(o);
+                            }}
+                            disabled={changingPayModeOrderId === String(o._id)}
+                            className="mt-1 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 transition-colors hover:border-emerald-300 hover:bg-emerald-100 disabled:cursor-wait disabled:opacity-60"
+                          >
+                            {changingPayModeOrderId === String(o._id) ? "Saving…" : "Mark paid"}
+                          </button>
                         )}
                       </td>
                       <td className="px-3 py-4">

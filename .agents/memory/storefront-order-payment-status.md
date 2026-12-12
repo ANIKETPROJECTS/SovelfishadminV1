@@ -9,3 +9,10 @@ Treat FTN and FTW payment states separately. Keep FTN's existing paid-on-arrival
 **Why:** A blanket assumption that all storefront orders are already paid can unlock FTW fulfillment too early or erase the failure signal needed for inventory recovery.
 
 **How to apply:** When changing FT* payment callbacks, migrations, Admin payment logic, or invoice display, branch by order source instead of applying one payment lifecycle rule to all storefront orders. FTW checkout must write `completed` on successful settlement and retain `failed` until Admin cleanup. Normalize `completed` to Paid at the display/filter layer; normalize `unpaid` to `paid` only when the recorded paid amount covers the positive total and due is zero. When status is paid, derive invoice paid/due amounts from the displayed total rather than stale amount fields. Do not overwrite pending or failed states or hard-delete failed orders first.
+
+## Admin COD collection
+Show a **Mark paid** action for non-FTW COD orders with `paymentStatus: "unpaid"`. Confirm cash collection, record a cash payment, and set `paidAmount` to the order total with no remaining due. Keep FTW payment holds separate.
+
+**Why:** Admins need to record cash collected for COD orders from the order list without changing the payment lifecycle of online FTW orders.
+
+**How to apply:** Require both the unpaid status and COD mode, exclude FTW orders, confirm the collection before updating, and persist the payment entry and paid/due totals together.
