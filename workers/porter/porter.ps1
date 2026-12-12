@@ -173,6 +173,7 @@ if ($StopsFile) {
 
 # Reads every labelled element on the phone screen. Returns an empty list if unreadable.
 function Read-Screen {
+  $screenTimer = [Diagnostics.Stopwatch]::StartNew()
   for ($t = 0; $t -lt 3; $t++) {
     $raw = (& $adb exec-out uiautomator dump /dev/tty 2>$null) -join "`n"
     $s = $raw.IndexOf("<?xml")
@@ -187,36 +188,6 @@ function Read-Screen {
             $x2 = [int]$Matches[3]; $y2 = [int]$Matches[4]
             if ($x2 -le $x1 -or $y2 -le $y1) { continue }
             $cx = [int](($x1 + $x2) / 2); $cy = [int](($y1 + $y2) / 2)
-            $tapX = $cx; $tapY = $cy
-            $hasTapAncestor = $false
-            $maxClickableHeight = [int](500 * $sy)
-            $clickableAncestors = @()
-            $ancestor = $n.ParentNode
-            while ($ancestor -and $ancestor.LocalName -eq "node") {
-              if ($ancestor.GetAttribute("clickable") -eq "true") {
-                $parentBounds = [regex]::Match($ancestor.GetAttribute("bounds"), '\[(\d+),(\d+)\]\[(\d+),(\d+)\]')
-                if ($parentBounds.Success) {
-                  $parentX1 = [int]$parentBounds.Groups[1].Value
-                  $parentY1 = [int]$parentBounds.Groups[2].Value
-                  $parentX2 = [int]$parentBounds.Groups[3].Value
-                  $parentY2 = [int]$parentBounds.Groups[4].Value
-                  $clickableAncestors += [pscustomobject]@{
-                    X1 = $parentX1; Y1 = $parentY1
-                    X2 = $parentX2; Y2 = $parentY2
-                    CX = [int](($parentX1 + $parentX2) / 2)
-                    CY = [int](($parentY1 + $parentY2) / 2)
-                    ClassName = $ancestor.GetAttribute("class")
-                    ResourceId = $ancestor.GetAttribute("resource-id")
-                  }
-                  if (-not $hasTapAncestor -and ($parentY2 - $parentY1) -le $maxClickableHeight) {
-                    $tapX = [int](($parentX1 + $parentX2) / 2)
-                    $tapY = [int](($parentY1 + $parentY2) / 2)
-                    $hasTapAncestor = $true
-                  }
-                }
-              }
-              $ancestor = $ancestor.ParentNode
-            }
             $labels = @()
             foreach ($a in @("text", "content-desc", "hint")) {
               $v = $n.GetAttribute($a)
@@ -235,21 +206,26 @@ function Read-Screen {
               Clickable = $n.GetAttribute("clickable") -eq "true"
               ClassName = $className
               ResourceId = $n.GetAttribute("resource-id")
-              ClickableAncestors = @($clickableAncestors)
+              XmlNode = $n
               X1 = $x1; Y1 = $y1; X2 = $x2; Y2 = $y2
               CX = $cx; CY = $cy
-              TapX = $tapX; TapY = $tapY
+              TapX = $cx; TapY = $cy
             }
           }
         }
-        if ($list.Count -gt 0) { return ,$list }
+        if ($list.Count -gt 0) {
+          if ($screenTimer.Elapsed.TotalMilliseconds -ge 250) {
+            Write-Diag ("UI hierarchy read and parse took {0:N0}ms for {1} nodes." -f $screenTimer.Elapsed.TotalMilliseconds, $list.Count)
+          }
+          return ,$list
+        }
       } catch {
         Write-Diag ("Could not parse the UI hierarchy (attempt {0}/3, error {1})." -f ($t + 1), $_.Exception.GetType().Name)
       }
     }
-    Start-Sleep -Milliseconds 150
+    if ($t -lt 2) { Start-Sleep -Milliseconds 50 }
   }
-  Write-Diag "UI hierarchy was empty or unreadable after 3 attempts."
+  Write-Diag ("UI hierarchy was empty or unreadable after {0:N0}ms." -f $screenTimer.Elapsed.TotalMilliseconds)
   return ,@()
 }
 
@@ -280,6 +256,31 @@ function Find-Node($scr, [string]$text, [string]$mode) {
   return $best
 }
 
+function Get-NodeTapPoint($node) {
+  $tapX = $node.CX
+  $tapY = $node.CY
+  $maxClickableHeight = [int](500 * $sy)
+  $ancestor = $node.XmlNode.ParentNode
+  while ($ancestor -and $ancestor.LocalName -eq "node") {
+    if ($ancestor.GetAttribute("clickable") -eq "true") {
+      $bounds = [regex]::Match($ancestor.GetAttribute("bounds"), '\[(\d+),(\d+)\]\[(\d+),(\d+)\]')
+      if ($bounds.Success) {
+        $x1 = [int]$bounds.Groups[1].Value
+        $y1 = [int]$bounds.Groups[2].Value
+        $x2 = [int]$bounds.Groups[3].Value
+        $y2 = [int]$bounds.Groups[4].Value
+        if (($y2 - $y1) -le $maxClickableHeight) {
+          $tapX = [int](($x1 + $x2) / 2)
+          $tapY = [int](($y1 + $y2) / 2)
+          break
+        }
+      }
+    }
+    $ancestor = $ancestor.ParentNode
+  }
+  return [pscustomobject]@{ X = $tapX; Y = $tapY }
+}
+
 # Waits up to $timeout seconds for a label. Returns the node, or $null if not found.
 function Wait-Find([string]$text, [string]$mode, [double]$timeout) {
   $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -299,22 +300,40 @@ function Wait-Find([string]$text, [string]$mode, [double]$timeout) {
 }
 
 function Tap-Node($n) {
-  $x = if ($null -ne $n.PSObject.Properties["TapX"]) { $n.TapX } else { $n.CX }
-  $y = if ($null -ne $n.PSObject.Properties["TapY"]) { $n.TapY } else { $n.CY }
+  if ($n.XmlNode) {
+    $tapPoint = Get-NodeTapPoint $n
+    $x = $tapPoint.X
+    $y = $tapPoint.Y
+  } else {
+    $x = if ($null -ne $n.PSObject.Properties["TapX"]) { $n.TapX } else { $n.CX }
+    $y = if ($null -ne $n.PSObject.Properties["TapY"]) { $n.TapY } else { $n.CY }
+  }
   Write-Diag ("Tap UI target at screen ({0},{1})." -f $x, $y)
+  $tapTimer = [Diagnostics.Stopwatch]::StartNew()
   & $adb shell input tap $x $y | Out-Null
+  if ($tapTimer.Elapsed.TotalMilliseconds -ge 250) {
+    Write-Diag ("ADB UI tap completed in {0:N0}ms." -f $tapTimer.Elapsed.TotalMilliseconds)
+  }
 }
 function Tap-DropSuggestion($n) {
   $x = [int]$n.TapX
   $y = [int]$n.TapY
   Write-Diag ("Tap UI-selected suggestion component ({0}) at ({1},{2}); component bounds ({3},{4})-({5},{6}), text bounds ({7},{8})-({9},{10})." -f $n.TargetClass, $x, $y, $n.TargetX1, $n.TargetY1, $n.TargetX2, $n.TargetY2, $n.X1, $n.Y1, $n.X2, $n.Y2)
+  $tapTimer = [Diagnostics.Stopwatch]::StartNew()
   & $adb shell input tap $x $y | Out-Null
+  if ($tapTimer.Elapsed.TotalMilliseconds -ge 250) {
+    Write-Diag ("ADB suggestion tap completed in {0:N0}ms." -f $tapTimer.Elapsed.TotalMilliseconds)
+  }
 }
 function Tap-XY($x, $y) {
   $screenX = [int]($x * $sx)
   $screenY = [int]($y * $sy)
   Write-Diag ("Tap fixed screen position ({0},{1})." -f $screenX, $screenY)
+  $tapTimer = [Diagnostics.Stopwatch]::StartNew()
   & $adb shell input tap $screenX $screenY | Out-Null
+  if ($tapTimer.Elapsed.TotalMilliseconds -ge 250) {
+    Write-Diag ("ADB fixed-position tap completed in {0:N0}ms." -f $tapTimer.Elapsed.TotalMilliseconds)
+  }
 }
 
 function Wait-For-Keyboard([double]$timeout) {
@@ -325,7 +344,7 @@ function Wait-For-Keyboard([double]$timeout) {
       Write-Diag ("Keyboard became visible after {0:N2}s." -f $sw.Elapsed.TotalSeconds)
       return $true
     }
-    Start-Sleep -Milliseconds 100
+    Start-Sleep -Milliseconds 50
   } while ($sw.Elapsed.TotalSeconds -lt $timeout)
   Write-Diag ("Keyboard did not become visible within {0}s." -f $timeout)
   return $false
@@ -503,6 +522,31 @@ function Paste-FocusedFieldText(
   }
 }
 
+function Get-ClickableAncestors($node) {
+  $clickableAncestors = @()
+  $ancestor = $node.XmlNode.ParentNode
+  while ($ancestor -and $ancestor.LocalName -eq "node") {
+    if ($ancestor.GetAttribute("clickable") -eq "true") {
+      $bounds = [regex]::Match($ancestor.GetAttribute("bounds"), '\[(\d+),(\d+)\]\[(\d+),(\d+)\]')
+      if ($bounds.Success) {
+        $x1 = [int]$bounds.Groups[1].Value
+        $y1 = [int]$bounds.Groups[2].Value
+        $x2 = [int]$bounds.Groups[3].Value
+        $y2 = [int]$bounds.Groups[4].Value
+        $clickableAncestors += [pscustomobject]@{
+          X1 = $x1; Y1 = $y1; X2 = $x2; Y2 = $y2
+          CX = [int](($x1 + $x2) / 2)
+          CY = [int](($y1 + $y2) / 2)
+          ClassName = $ancestor.GetAttribute("class")
+          ResourceId = $ancestor.GetAttribute("resource-id")
+        }
+      }
+    }
+    $ancestor = $ancestor.ParentNode
+  }
+  return ,$clickableAncestors
+}
+
 function Find-FirstDropSuggestion($scr, [string]$targetLat, [string]$targetLng) {
   $coordinateText = [regex]::Replace("$targetLat,$targetLng", '\s', "")
   $searchField = $null
@@ -538,7 +582,7 @@ function Find-FirstDropSuggestion($scr, [string]$targetLat, [string]$targetLng) 
       $target = $node
       $targetSource = "clickable-node"
     } else {
-      foreach ($parent in $node.ClickableAncestors) {
+      foreach ($parent in (Get-ClickableAncestors $node)) {
         $containsNode = $parent.X1 -le $node.X1 -and $parent.Y1 -le $node.Y1 -and
           $parent.X2 -ge $node.X2 -and $parent.Y2 -ge $node.Y2
         $parentHeight = $parent.Y2 - $parent.Y1
@@ -615,7 +659,7 @@ function Wait-For-FirstDropSuggestion([double]$timeout, [string]$targetLat, [str
         $sawVisibleUnclickableResult = $true
       }
     }
-    Start-Sleep -Milliseconds 100
+    Start-Sleep -Milliseconds 50
   } while ($sw.Elapsed.TotalSeconds -lt $timeout)
   if ($sawVisibleUnclickableResult) {
     Write-Diag "A suggestion-like component was visible, but the UI hierarchy exposed no clickable row; no tap was sent."
@@ -629,15 +673,33 @@ function Wait-For-DropDetails([double]$timeout, [string]$targetLat, [string]$tar
   $markers = @("Receiver", "Save as", "Use my mobile number", "Enter Contact Details", "Confirm and Proceed", "Apartment")
   $sw = [Diagnostics.Stopwatch]::StartNew()
   $searchVisible = $false
+  $searchVisibleSince = $null
   do {
     $scr = Read-Screen
     if ($scr.Count -gt 0) {
       foreach ($marker in $markers) {
         if (Find-Node $scr $marker "contains") { return "details" }
       }
-      if (Screen-HasExactText $scr "$targetLat,$targetLng") { $searchVisible = $true }
+      if (Screen-HasExactText $scr "$targetLat,$targetLng") {
+        $visibleSuggestion = Find-FirstDropSuggestion $scr $targetLat $targetLng
+        if ($visibleSuggestion -and $visibleSuggestion.CanTap) {
+          $searchVisible = $true
+          if ($null -eq $searchVisibleSince) {
+            $searchVisibleSince = $sw.Elapsed.TotalSeconds
+          } elseif (($sw.Elapsed.TotalSeconds - $searchVisibleSince) -ge 0.5) {
+            Write-Diag ("The drop search and selectable result remained visible for {0:N2}s; continuing without waiting for the full timeout." -f $sw.Elapsed.TotalSeconds)
+            return "search"
+          }
+        } else {
+          $searchVisibleSince = $null
+          $searchVisible = $false
+        }
+      } else {
+        $searchVisibleSince = $null
+        $searchVisible = $false
+      }
     }
-    Start-Sleep -Milliseconds 75
+    Start-Sleep -Milliseconds 50
   } while ($sw.Elapsed.TotalSeconds -lt $timeout)
   if ($searchVisible) { return "search" }
   return "unknown"
@@ -788,7 +850,7 @@ function Wait-For-AddStopsScreen([double]$timeout) {
     )) {
       return $scr
     }
-    Start-Sleep -Milliseconds 100
+    Start-Sleep -Milliseconds 50
   } while ($sw.Elapsed.TotalSeconds -lt $timeout)
   return @()
 }
@@ -805,7 +867,7 @@ function Wait-VisibleAddStopsNode([string]$label, [string]$mode, [double]$timeou
       if ($sw.Elapsed.TotalSeconds -lt ($timeout - 0.4)) {
         $scrollX = [int]($W * 0.88)
         & $adb shell input swipe $scrollX ([int]($H * 0.42)) $scrollX ([int]($H * 0.22)) 250 | Out-Null
-        Start-Sleep -Milliseconds 150
+        Start-Sleep -Milliseconds 80
       }
     }
   } while ($sw.Elapsed.TotalSeconds -lt $timeout)
@@ -1079,7 +1141,8 @@ foreach ($n in $scr) {
   }
 }
 if (-not $conf) { Fail "Could not verify the goods screen Confirm button; no bottom-button fallback was tapped" }
-$cy = if ($null -ne $conf.PSObject.Properties["TapY"]) { $conf.TapY } else { $conf.CY }
+$confirmTapPoint = Get-NodeTapPoint $conf
+$cy = $confirmTapPoint.Y
 
 $enabled = $null
 for ($k = 0; $k -lt 4; $k++) {
