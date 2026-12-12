@@ -51,7 +51,7 @@ scripts/
 - The API has **no watch mode** — after editing `api-server/src/`, restart the `Start API` workflow to rebuild and reload.
 - Login requires user accounts seeded in MongoDB (`hub_users` collection).
 
-## Startup verified on Replit (2026-10-21)
+## Startup verified on Replit (2026-12-12)
 
 Both workflows must be running simultaneously:
 
@@ -64,9 +64,9 @@ Both workflows must be running simultaneously:
    ```
 
 2. **artifacts/fishtokri-admin: web** — starts Vite dev server on port 5000 using the artifact-managed workflow. Run `pnpm install` once after importing.
-   Expected output: `VITE v7.x  ready in ...ms`
+   Expected output: `VITE v8.x  ready in ...ms`
 
-Verified: MongoDB connection, API health through the frontend proxy (`/api/healthz` returns `{"status":"ok"}`), and the rendered account-selection screen without browser errors. Authenticated dashboard screens have not been verified.
+Verified: API health through the frontend proxy (`/api/healthz` returns `{"status":"ok"}`) and the rendered account-selection screen without browser errors. MongoDB-backed sign-in and authenticated dashboard screens have not been verified.
 
 The imported lockfile contained firewall-blocked versions of Express's proxy dependency and Orval. Express was updated within version 5 and Orval within version 8; a full frozen-lockfile install now succeeds.
 

@@ -4,12 +4,12 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { validatePayload } from "./payload-validation.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ENV_FILE = path.join(SCRIPT_DIR, ".env");
 const POLL_MS = 1_000;
 const SCRIPT_TIMEOUT_MS = 180_000;
-const SAFE_TEXT = /^[A-Za-z0-9 ,./-]+$/;
 const PORTER_WORKER_PROTOCOL_VERSION = "porter-multistop-v1";
 const PORTER_WORKER_INSTANCE_ID = randomUUID();
 
@@ -42,47 +42,6 @@ function redact(text, payload) {
     }
   }
   return output;
-}
-
-function validateStopPayload(payload) {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-    return "The job did not include a Porter booking payload.";
-  }
-  const lat = Number(payload.Lat);
-  const lng = Number(payload.Lng);
-  if (
-    !Number.isFinite(lat) || lat < -90 || lat > 90 ||
-    !Number.isFinite(lng) || lng < -180 || lng > 180
-  ) return "Missing or invalid delivery coordinates.";
-
-  for (const [label, value, maxLength] of [
-    ["House/address", payload.House, 180],
-    ["Customer name", payload.RName, 80],
-  ]) {
-    const text = String(value ?? "").trim();
-    if (!text || text.length > maxLength || !SAFE_TEXT.test(text)) {
-      return `${label} is missing or contains unsupported characters.`;
-    }
-  }
-  if (!/^\d{10}$/.test(String(payload.RPhone ?? ""))) {
-    return "Customer phone must be exactly 10 digits.";
-  }
-  if (payload.UseMyNumber !== false || payload.SaveAs !== "Home") {
-    return "The job contains an unsupported Porter booking option.";
-  }
-  return "";
-}
-
-function validatePayload(payload) {
-  if (Array.isArray(payload?.Stops)) {
-    if (payload.Stops.length < 2) return "A merged Porter booking needs at least two delivery stops.";
-    for (const [index, stop] of payload.Stops.entries()) {
-      const invalid = validateStopPayload(stop);
-      if (invalid) return `Stop ${index + 1}: ${invalid}`;
-    }
-    return "";
-  }
-  return validateStopPayload(payload);
 }
 
 function payloadDiagnostics(payload) {

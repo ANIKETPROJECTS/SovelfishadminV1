@@ -249,13 +249,31 @@ test("rejects coordinates outside geographic ranges", () => {
   assert.equal(result.errorMessage, "Invalid delivery coordinates.");
 });
 
-test("rejects shell-sensitive name and address characters", () => {
+test("builds and preserves punctuation and Unicode in Porter addresses", () => {
+  const building = "Flat #A-4 @ Lakeside";
+  const street = `O'Reilly $5 & Co; "Near Café" + 10%`;
+  const result = buildPorterPayloadFromOrder({
+    customerName: "Test Customer",
+    phone: "9999999999",
+    deliveryAddressDetail: {
+      latitude: 19.2,
+      longitude: 72.9,
+      building,
+      street,
+    },
+  });
+
+  assert.equal(result.valid, true);
+  assert.equal(result.payload.House, `${building}, ${street}`);
+});
+
+test("continues rejecting unsupported recipient-name characters", () => {
   for (const value of ["Customer & Son", "O'Neil", 'Customer "Name"', "Unit 2; echo bad", "Flat `5`"]) {
     const result = validatePorterPayload({
       Lat: 19.2,
       Lng: 72.9,
-      House: value,
-      RName: "Test Customer",
+      House: "Flat 5",
+      RName: value,
       RPhone: "9999999999",
       UseMyNumber: false,
       SaveAs: "Home",

@@ -5,7 +5,7 @@ The admin app queues accepted delivery orders. This worker runs on your PC, poll
 ## One-time setup
 
 1. Install Node.js 20 or newer on Windows.
-2. Put `launcher.mjs`, `worker.mjs`, `start-launcher.vbs`, `porter.ps1`, and `porter_full.bat` in the Tools folder, for example `C:\Tools`.
+2. Put `launcher.mjs`, `worker.mjs`, `payload-validation.mjs`, `start-launcher.vbs`, `porter.ps1`, and `porter_full.bat` in the Tools folder, for example `C:\Tools`.
 3. Keep the `scrcpy` folder that contains `adb.exe`, for example `C:\Tools\scrcpy-win64-v5.0.1`.
 4. Copy `.env.example` to `.env` in the Tools folder.
 5. Edit `.env`:
@@ -40,7 +40,7 @@ The launcher makes outbound HTTPS requests only. It stays available and starts `
 
 ## Safety and recovery
 
-- The worker validates the payload again and passes each PowerShell parameter as a separate process argument; it does not build a shell command from customer text.
+- The worker validates the payload again and passes each PowerShell parameter as a separate process argument; it does not build a shell command from customer text. Address punctuation and symbols are preserved and pasted as literal text.
 - Worker logs show timestamped UI waits, screen matches, touch coordinates, text-field names (never their values), ADB status, color checks, script exit code, and retry decision. Customer name, phone, address, and delivery coordinates are redacted.
 - **Porter Setup** saves both the scrcpy folder and the Tools folder in the app database until a Master Admin changes or clears them. The worker validates that the scrcpy folder contains `adb.exe` and `scrcpy.exe`, then launches scrcpy with `--max-fps=60 --max-size=1000 --video-bit-rate=2M --video-codec=h264 --video-buffer=0` from a hidden Command Prompt. The phone-mirroring window stays visible so you can confirm the device. **Stop connection** closes the scrcpy window and the worker; the launcher remains running for the next request. The saved ADB pairing remains available.
 - Drop coordinates and recipient details are pasted through the scrcpy window. If a field already contains text, the worker sends a native Ctrl+A shortcut and replaces it with the current order value; empty fields are pasted directly with a native Ctrl+V shortcut. It verifies the exact focused-field value before continuing and clears the Windows clipboard after each paste. The pasted value is also transferred through Android's clipboard, so use this only with the connected trusted phone. The worker selects a location only after verifying the complete coordinates and stops if the selected suggestion or recipient-details screen cannot be confirmed.
@@ -50,7 +50,7 @@ The launcher makes outbound HTTPS requests only. It stays available and starts `
 - The worker uses a one-second idle poll interval. The phone flow uses shorter UI polling intervals and avoids repeated hierarchy reads where one checked screen is sufficient; it keeps the location, text, screen-transition, and final-review checks.
 - To restart an unbooked Porter run, set the order back to **Pending** and accept it again; the previous dispatch state is cleared and a fresh job is queued. The reset is refused while a worker is running or after a booking is marked booked.
 - To merge orders, select at least two pending orders in **Orders** and click **Queue merged Porter booking**. Individual **Accept** is blocked while multiple orders are selected. The orders must share a sub-hub and delivery window and must be delivery orders with valid saved details. The worker adds one stop per selected order, then uses the same vehicle and review flow as a single order.
-- After updating this project, copy both `worker.mjs` and `porter.ps1` into the Windows Tools folder and restart the local Porter worker before using merged bookings. The updated `worker.mjs` is required for safe running-job cancellation and queue pause/resume.
+- After updating this project, copy `worker.mjs`, `payload-validation.mjs`, and `porter.ps1` into the Windows Tools folder and restart the local Porter worker before using bookings. This installs symbol-preserving address validation along with the worker's latest safety and queue-handling updates.
 - If the admin order says **Phone not connected**, reconnect with `adb connect IP:PORT`, make sure the device state is `device`, then click **Retry**.
 - If a merged Porter job fails with the bare message **Missing delivery coordinates**, the phone worker may be reaching an older API that does not understand multi-stop payloads. Publish the latest app/API, keep `CRM_BASE_URL` on the published URL, then retry the existing merged job. That message does not necessarily mean the selected orders lack coordinates.
 - To switch back to Borzo, set the Replit environment variable `DELIVERY_PROVIDER=borzo` and restart the API workflow. The default when unset is `porter`.

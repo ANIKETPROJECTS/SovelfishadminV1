@@ -1,10 +1,14 @@
-const SAFE_TEXT = /^[A-Za-z0-9 ,./-]+$/;
+const SAFE_NAME = /^[A-Za-z0-9 ,./-]+$/;
+const CONTROL_CHARACTERS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/;
 
-function cleanText(value, label, maxLength) {
+function cleanText(value, label, maxLength, { allowSymbols = false } = {}) {
   const text = String(value ?? "").replace(/\s+/g, " ").trim();
   if (!text) return { value: "", error: `${label} is required.` };
   if (text.length > maxLength) return { value: "", error: `${label} is too long.` };
-  if (!SAFE_TEXT.test(text)) {
+  if (CONTROL_CHARACTERS.test(text)) {
+    return { value: "", error: `${label} contains unsupported control characters.` };
+  }
+  if (!allowSymbols && !SAFE_NAME.test(text)) {
     return {
       value: "",
       error: `${label} contains unsupported characters. Use letters, numbers, spaces, commas, hyphens, slashes, and periods.`,
@@ -51,7 +55,7 @@ function validatePorterStop(payload) {
     };
   }
 
-  const house = cleanText(payload.House, "House/address", 180);
+  const house = cleanText(payload.House, "House/address", 180, { allowSymbols: true });
   if (house.error) return { valid: false, errorMessage: house.error };
   const recipientName = cleanText(payload.RName, "Customer name", 80);
   if (recipientName.error) return { valid: false, errorMessage: recipientName.error };

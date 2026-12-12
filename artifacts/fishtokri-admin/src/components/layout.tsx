@@ -433,7 +433,14 @@ export function Layout({ children }: { children: React.ReactNode }) {
             );
           })}
 
-        
+          {/* Desktop-only collapse/expand toggle directly below the nav items */}
+          <button
+            onClick={() => setSidebarOpen((o) => !o)}
+            className="hidden md:flex items-center justify-center py-3 border-t border-[#000035]/15 hover:bg-[#C9DFF1] transition-colors text-[#000035]/65 hover:text-[#000035] w-full"
+            title={sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
+          >
+            {sidebarOpen ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+          </button>
         </nav>
 
         {/* Profile Section */}
@@ -515,14 +522,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
           )}
         </div>
 
-        {/* Desktop-only collapse/expand toggle at the bottom */}
-        <button
-          onClick={() => setSidebarOpen((o) => !o)}
-          className="hidden md:flex items-center justify-center py-3 border-t border-[#000035]/15 hover:bg-[#C9DFF1] transition-colors text-[#000035]/65 hover:text-[#000035] w-full"
-          title={sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
-        >
-          {sidebarOpen ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
-        </button>
       </aside>
 
       {/* Main Content */}

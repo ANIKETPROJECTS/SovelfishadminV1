@@ -50,3 +50,9 @@ Every Pending order must remain selectable for a Porter merge regardless of its 
 **Why:** The user wants the phone workflow faster, but selecting a wrong location or proceeding on a partially loaded screen risks a wrong booking.
 
 **How to apply:** Reduce fixed waits and redundant screen reads first. Keep complete-value checks, location-result verification, screen-transition checks, and the human review stop; do not shorten network-dependent timeouts merely to make the script appear faster.
+
+**Address text rule:** Preserve printable punctuation and Unicode in delivery addresses, including characters such as `@`, `#`, `$`, quotes, and `&`. Keep the address as literal data through API validation, worker validation, and clipboard entry; do not build shell commands from it. Continue rejecting empty, overlong, and control-character values.
+
+**Why:** The user requires valid addresses with symbols to reach Porter instead of failing worker validation.
+
+**How to apply:** Keep address validation consistent across the API, Node worker, and PowerShell script. Pass values through argument arrays or JSON files and paste them as text; update and restart the Windows worker whenever its validation changes.

@@ -154,7 +154,9 @@ if ($StopsFile) {
     if ([double]$stop.Lat -lt -90 -or [double]$stop.Lat -gt 90 -or [double]$stop.Lng -lt -180 -or [double]$stop.Lng -gt 180) {
       Fail "A stop contains coordinates outside the valid geographic range."
     }
-    if ([string]$stop.House -notmatch '^[A-Za-z0-9 ,./-]{1,180}$' -or
+    if ([string]::IsNullOrWhiteSpace([string]$stop.House) -or
+        ([string]$stop.House).Length -gt 180 -or
+        [string]$stop.House -match '[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]' -or
         [string]$stop.RName -notmatch '^[A-Za-z0-9 ,./-]{1,80}$' -or
         [string]$stop.RPhone -notmatch '^\d{10}$' -or
         $stop.UseMyNumber -ne $false -or [string]$stop.SaveAs -ne "Home") {
