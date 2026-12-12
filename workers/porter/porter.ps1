@@ -41,6 +41,10 @@ public static class PorterScrcpyWindow {
   [DllImport("user32.dll")]
   public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
   [DllImport("user32.dll")]
+  public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")]
+  public static extern bool BringWindowToTop(IntPtr hWnd);
+  [DllImport("user32.dll")]
   public static extern bool SetForegroundWindow(IntPtr hWnd);
   [DllImport("user32.dll")]
   public static extern IntPtr GetForegroundWindow();
@@ -353,12 +357,20 @@ function Focus-PorterPhoneWindow {
   if (-not $process) { Fail "The visible scrcpy phone window could not be found; no text was pasted." }
   $process.Refresh()
   $windowHandle = [IntPtr]$process.MainWindowHandle
+  $wasMinimized = [PorterScrcpyWindow]::IsIconic($windowHandle)
   [PorterScrcpyWindow]::ShowWindowAsync($windowHandle, 9) | Out-Null
-  [PorterScrcpyWindow]::SetForegroundWindow($windowHandle) | Out-Null
-  Start-Sleep -Milliseconds 75
-  if ([PorterScrcpyWindow]::GetForegroundWindow() -ne $windowHandle) {
-    Fail "Could not focus the scrcpy phone window; no text was pasted."
+  for ($attempt = 0; $attempt -lt 6; $attempt++) {
+    [PorterScrcpyWindow]::BringWindowToTop($windowHandle) | Out-Null
+    [PorterScrcpyWindow]::SetForegroundWindow($windowHandle) | Out-Null
+    Start-Sleep -Milliseconds (100 + ($attempt * 50))
+    if ([PorterScrcpyWindow]::GetForegroundWindow() -eq $windowHandle) {
+      return [pscustomobject]@{ Handle = $windowHandle; WasMinimized = $wasMinimized }
+    }
   }
+  if ($wasMinimized) {
+    [PorterScrcpyWindow]::ShowWindowAsync($windowHandle, 6) | Out-Null
+  }
+  Fail "Could not focus the scrcpy phone window; no text was pasted."
 }
 
 function Send-ScrcpyCtrlShortcut([ValidateSet("A", "V")][string]$key) {
@@ -378,13 +390,63 @@ function Wait-For-FocusedFieldText(
     $scr = Read-Screen
     $field = Find-FocusedEditableField $scr $resourceId $className
     if ($field -and [string]$field.Text -ceq $expected) {
-      Write-Diag ("Pasted text verified in the focused field after {0:N2}s; contents are not logged." -f $sw.Elapsed.TotalSeconds)
+      Write-Diag ("Expected text verified in the focused field after {0:N2}s; contents are not logged." -f $sw.Elapsed.TotalSeconds)
       return $true
     }
     Start-Sleep -Milliseconds 75
   } while ($sw.Elapsed.TotalSeconds -lt $timeout)
-  Write-Diag ("Pasted text could not be verified in the focused field after {0}s; contents are not logged." -f $timeout)
+  Write-Diag ("Expected text could not be verified in the focused field after {0}s; contents are not logged." -f $timeout)
   return $false
+}
+
+function Clear-FocusedFieldWithAdb(
+  [string]$existingText,
+  [string]$resourceId,
+  [string]$className
+) {
+  if ([string]::IsNullOrEmpty($existingText)) { return $true }
+  if ($existingText.Length -gt 510) { return $false }
+
+  $arguments = @("shell", "input", "keyevent", "KEYCODE_MOVE_END")
+  for ($i = 0; $i -lt ($existingText.Length + 2); $i++) {
+    $arguments += "KEYCODE_DEL"
+  }
+  $null = & $adb @arguments 2>$null
+  if ($LASTEXITCODE -ne 0) { return $false }
+  return Wait-For-FocusedFieldText "" $resourceId $className 1.5
+}
+
+function Send-AndroidTextWithAdb([string]$text) {
+  # Android's input command treats "%s" as a space. Split literal "%s"
+  # sequences across separate commands so every character remains unchanged.
+  $segments = @()
+  $buffer = New-Object System.Text.StringBuilder
+  for ($i = 0; $i -lt $text.Length; $i++) {
+    if ($text[$i] -eq "%" -and ($i + 1) -lt $text.Length -and $text[$i + 1] -eq "s") {
+      if ($buffer.Length -gt 0) {
+        $segments += $buffer.ToString()
+        $null = $buffer.Clear()
+      }
+      $segments += "%"
+      $segments += "s"
+      $i++
+      continue
+    }
+    if ($text[$i] -eq " ") {
+      $null = $buffer.Append("%s")
+    } else {
+      $null = $buffer.Append($text[$i])
+    }
+  }
+  if ($buffer.Length -gt 0) { $segments += $buffer.ToString() }
+
+  foreach ($segment in $segments) {
+    $escapedText = $segment.Replace("'", "'\''")
+    $remoteCommand = "input text '$escapedText'"
+    $null = & $adb shell $remoteCommand 2>$null
+    if ($LASTEXITCODE -ne 0) { return $false }
+  }
+  return ($segments.Count -gt 0)
 }
 
 function Paste-FocusedFieldText(
@@ -402,26 +464,40 @@ function Paste-FocusedFieldText(
   $className = [string]$field.ClassName
   $existingText = [string]$field.Text
   if (-not [string]::IsNullOrEmpty($existingText)) {
-    Write-Diag ("Selecting existing text in field '{0}' ({1} characters) before pasting; contents are not logged." -f $fieldLabel, $existingText.Length)
+    Write-Diag ("Replacing existing text in field '{0}' ({1} characters); contents are not logged." -f $fieldLabel, $existingText.Length)
   } else {
-    Write-Diag ("Field '{0}' is empty; pasting the order value. Text is not logged." -f $fieldLabel)
+    Write-Diag ("Field '{0}' is empty; entering the order value. Text is not logged." -f $fieldLabel)
   }
 
   $pasteVerified = $false
+  $adbFieldReady = Clear-FocusedFieldWithAdb $existingText $resourceId $className
+  if ($adbFieldReady -and (Send-AndroidTextWithAdb $text)) {
+    $pasteVerified = Wait-For-FocusedFieldText $text $resourceId $className 4
+  }
+  if ($pasteVerified) {
+    Write-Diag ("Text entry for '{0}' succeeded through ADB without focusing scrcpy; the host clipboard was unchanged." -f $fieldLabel)
+    return
+  }
+  Write-Diag ("ADB text entry for '{0}' was not verified; using the exact-text clipboard fallback." -f $fieldLabel)
+
+  $pasteVerified = $false
+  $windowState = $null
   try {
     Set-Clipboard -Value $text -ErrorAction Stop
     Start-Sleep -Milliseconds 75
-    Focus-PorterPhoneWindow
-    if (-not [string]::IsNullOrEmpty($existingText)) {
-      Send-ScrcpyCtrlShortcut "A"
-    }
+    $windowState = Focus-PorterPhoneWindow
+    Send-ScrcpyCtrlShortcut "A"
     Send-ScrcpyCtrlShortcut "V"
     $pasteVerified = Wait-For-FocusedFieldText $text $resourceId $className 4
   } catch {
     Clear-PorterHostClipboard
     Fail ("Could not paste into '{0}' using the Windows clipboard." -f $fieldLabel)
+  } finally {
+    Clear-PorterHostClipboard
+    if ($windowState -and $windowState.WasMinimized) {
+      [PorterScrcpyWindow]::ShowWindowAsync($windowState.Handle, 6) | Out-Null
+    }
   }
-  Clear-PorterHostClipboard
   if (-not $pasteVerified) {
     Fail ("Pasted text could not be verified in '{0}'." -f $fieldLabel)
   }
