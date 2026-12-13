@@ -355,6 +355,21 @@ function normalizeOrderCuttingMethods(raw: any): string[] | null {
   return normalized.length <= 1 ? normalized : null;
 }
 
+function normalizeOrderComboIncludes(raw: any): any[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  return raw.map((include: any) => ({
+    ...(include?.productId ? { productId: String(include.productId) } : {}),
+    label: String(include?.label ?? include?.productName ?? include?.name ?? "").trim().slice(0, 160),
+    quantity: Math.max(1, Number(include?.quantity) || 1),
+    cuttingMethods: Array.isArray(include?.cuttingMethods)
+      ? Array.from(new Set(include.cuttingMethods
+          .map((method: any) => String(method ?? "").trim())
+          .filter(Boolean)
+          .map((method: string) => method.slice(0, 80))))
+      : [],
+  })).filter((include: any) => include.productId || include.label);
+}
+
 async function validateOrderCuttingMethods(subHubId: unknown, items: any[]): Promise<string | null> {
   const selectedItems = items.filter((item) => Array.isArray(item.cuttingMethods) && item.cuttingMethods.length > 0);
   if (selectedItems.length === 0) return null;
@@ -2920,6 +2935,9 @@ router.put("/:id", async (req: ScopedRequest, res) => {
           ...(allowPosBulkWeightOverride && it?.posWeightOverride === true ? { posWeightOverride: true } : {}),
         } : {}),
         cuttingMethods: normalizeOrderCuttingMethods(it?.cuttingMethods) ?? [],
+        ...(Array.isArray(it?.comboIncludes)
+          ? { comboIncludes: normalizeOrderComboIncludes(it.comboIncludes) ?? [] }
+          : {}),
         };
       }).filter((it: any) => it.name && it.quantity > 0);
       const computedSubtotal = update.items.reduce(

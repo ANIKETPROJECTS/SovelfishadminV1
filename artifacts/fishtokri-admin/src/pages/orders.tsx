@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { InvoiceModal } from "@/components/InvoiceModal";
 import { orderSource } from "@/lib/order-source";
 import { parseWhatsAppOrder } from "@/lib/whatsapp-order-parser.mjs";
+import { getOrderItemCuttingDetails } from "@/lib/order-item-cutting-details.mjs";
 import { parseMapLinkCoordinates } from "@/lib/map-link-coordinates";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -892,8 +893,8 @@ function buildOrderDetailsCopyText(order: any): string {
     const showWeight = weightLabel && !itemNameIncludesWeight(String(item?.name ?? ""), weightLabel);
     lines.push(`${index + 1}. ${String(item?.name ?? "Item")}${showWeight ? ` (${weightLabel})` : ""}`);
     lines.push(`   ${quantity} × ${formatRupees(unitPrice)} = ${formatRupees(unitPrice * quantity)}`);
-    if (Array.isArray(item?.cuttingMethods) && item.cuttingMethods.length > 0) {
-      lines.push(`   Cutting: ${item.cuttingMethods.join(", ")}`);
+    for (const detail of getOrderItemCuttingDetails(item)) {
+      lines.push(`   Cutting${detail.label ? ` · ${detail.label}` : ""}: ${detail.methods.join(", ")}`);
     }
   });
 
@@ -1626,6 +1627,12 @@ export default function Orders() {
     posWeightOverride?: boolean;
     preorderWholeFishByKg?: boolean;
     cuttingMethods?: string[];
+    comboIncludes?: Array<{
+      productId?: string;
+      label?: string;
+      quantity?: number;
+      cuttingMethods?: string[];
+    }>;
   }[]>([]);
 
   // Coupons / timeslots / scheduling
@@ -2923,6 +2930,16 @@ export default function Orders() {
           ...(p.posWeightOverride ? { posWeightOverride: true } : {}),
         } : {}),
         cuttingMethods: Array.isArray(p.cuttingMethods) ? p.cuttingMethods : [],
+        ...(Array.isArray(p.comboIncludes) ? {
+          comboIncludes: p.comboIncludes.map((include) => ({
+            productId: String(include.productId ?? ""),
+            label: String(include.label ?? ""),
+            quantity: Number(include.quantity) || 1,
+            cuttingMethods: Array.isArray(include.cuttingMethods)
+              ? include.cuttingMethods.map((method) => String(method))
+              : [],
+          })),
+        } : {}),
       }));
     const customItems = orderItems
       .map((it) => ({
@@ -4652,6 +4669,16 @@ export default function Orders() {
         unit: it.unit ?? "",
         quantity: Number(it.quantity) || 0,
         cuttingMethods: Array.isArray(it.cuttingMethods) ? it.cuttingMethods.map((method: any) => String(method)) : [],
+        ...(Array.isArray(it.comboIncludes) ? {
+          comboIncludes: it.comboIncludes.map((include: any) => ({
+            productId: String(include?.productId ?? ""),
+            label: String(include?.label ?? ""),
+            quantity: Number(include?.quantity) || 1,
+            cuttingMethods: Array.isArray(include?.cuttingMethods)
+              ? include.cuttingMethods.map((method: any) => String(method))
+              : [],
+          })),
+        } : {}),
         ...(it.inventoryBatchId ? {
           inventoryBatchId: String(it.inventoryBatchId),
           batchNumber: it.batchNumber,
@@ -5407,18 +5434,34 @@ export default function Orders() {
                           <span className="text-sm text-black">—</span>
                         ) : (
                           <div className="space-y-0.5 max-w-[220px]">
-                            {items.map((it: any, i: number) => (
-                              <p key={i} className="max-w-[220px] break-words text-sm text-black leading-snug" title={`${it.name}${getOrderItemWeightLabel(it) && !itemNameIncludesWeight(String(it.name ?? ""), getOrderItemWeightLabel(it)) ? ` · ${getOrderItemWeightLabel(it)}` : ""} × ${Number(it.quantity) || 1}`}>
-                                <span className="font-medium">{it.name}</span>
-                                {getOrderItemWeightLabel(it) && !itemNameIncludesWeight(String(it.name ?? ""), getOrderItemWeightLabel(it)) && (
-                                  <span className="text-gray-600"> · {getOrderItemWeightLabel(it)}</span>
-                                )}
-                                <span> × {Number(it.quantity) || 1}</span>
-                                {Array.isArray(it.cuttingMethods) && it.cuttingMethods.length > 0 && (
-                                  <span className="block truncate text-[10px] text-gray-500">Cut: {it.cuttingMethods.join(", ")}</span>
-                                )}
-                              </p>
-                            ))}
+                            {items.map((it: any, i: number) => {
+                              const cuttingDetails = getOrderItemCuttingDetails(it);
+                              const itemWeightLabel = getOrderItemWeightLabel(it);
+                              return (
+                                <div
+                                  key={i}
+                                  data-testid={`text-order-item-${String(o._id)}-${i}`}
+                                  className="max-w-[220px] break-words text-sm text-black leading-snug"
+                                >
+                                  <p title={`${it.name}${itemWeightLabel && !itemNameIncludesWeight(String(it.name ?? ""), itemWeightLabel) ? ` · ${itemWeightLabel}` : ""} × ${Number(it.quantity) || 1}`}>
+                                    <span className="font-medium">{it.name}</span>
+                                    {itemWeightLabel && !itemNameIncludesWeight(String(it.name ?? ""), itemWeightLabel) && (
+                                      <span className="text-gray-600"> · {itemWeightLabel}</span>
+                                    )}
+                                    <span> × {Number(it.quantity) || 1}</span>
+                                  </p>
+                                  {cuttingDetails.map((detail, detailIndex) => (
+                                    <span
+                                      key={`${detail.label}-${detailIndex}`}
+                                      data-testid={`text-order-item-cutting-${String(o._id)}-${i}-${detailIndex}`}
+                                      className="block text-[10px] text-gray-600 break-words"
+                                    >
+                                      Cut{detail.label ? ` · ${detail.label}` : ""}: {detail.methods.join(", ")}
+                                    </span>
+                                  ))}
+                                </div>
+                              );
+                            })}
                           </div>
                         )}
                       </td>
@@ -7986,6 +8029,7 @@ export default function Orders() {
                       const lineTotal = Number(item.price) * qty;
                       const weightLabel = getOrderItemWeightLabel(item);
                       const showWeight = weightLabel && !itemNameIncludesWeight(String(item.name ?? ""), weightLabel);
+                      const cuttingDetails = getOrderItemCuttingDetails(item);
                       return (
                         <li key={i} className="flex items-center justify-between gap-3">
                           <div className="min-w-0 flex-1">
@@ -7993,9 +8037,15 @@ export default function Orders() {
                             {showWeight && (
                               <p className="text-sm font-semibold text-[#364F9F] mt-0.5">Weight: {weightLabel}</p>
                             )}
-                            {Array.isArray(item.cuttingMethods) && item.cuttingMethods.length > 0 && (
-                              <p className="text-sm text-[#364F9F] mt-0.5">Cutting: {item.cuttingMethods.join(", ")}</p>
-                            )}
+                            {cuttingDetails.map((detail, detailIndex) => (
+                              <p
+                                key={`${detail.label}-${detailIndex}`}
+                                data-testid={`text-order-item-cutting-detail-${String(selectedOrder._id)}-${i}-${detailIndex}`}
+                                className="text-sm text-[#364F9F] mt-0.5"
+                              >
+                                Cutting{detail.label ? ` · ${detail.label}` : ""}: {detail.methods.join(", ")}
+                              </p>
+                            ))}
                             <p className="text-sm font-medium text-black mt-0.5">{qty} × {formatRupees(Number(item.price))}</p>
                           </div>
                           <span className="font-extrabold text-black text-base whitespace-nowrap">{formatRupees(lineTotal)}</span>
