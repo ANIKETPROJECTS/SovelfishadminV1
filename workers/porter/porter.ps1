@@ -764,14 +764,45 @@ function Find-EditableFieldAt($scr, [int]$screenX, [int]$screenY) {
   return $best
 }
 
+function Normalize-FieldLabel([string]$value) {
+  return ([regex]::Replace($value.ToLowerInvariant(), '[^a-z0-9]+', ' ')).Trim()
+}
+
+function Get-EditableFieldPurposeKey($node) {
+  $descriptor = "{0} {1} {2}" -f [string]$node.Hint, [string]$node.ContentDescription, [string]$node.ResourceId
+  $descriptor = $descriptor -replace '([a-z0-9])([A-Z])', '$1 $2'
+  $descriptor = Normalize-FieldLabel $descriptor
+  if ($descriptor -match '\b(phone|mobile|contact)\b') { return "recipient-mobile" }
+  if ($descriptor -match '\bname\b') { return "recipient-name" }
+  if ($descriptor -match '\b(house|address|street|building)\b') { return "house-address" }
+
+  # Some Porter builds expose the empty-field placeholder in the text attribute
+  # instead of hint/content-desc. Match only known placeholder-shaped text so
+  # customer-entered values are never logged or used as broad label matches.
+  $textLabel = Normalize-FieldLabel ([string]$node.Text)
+  if ($textLabel -match '^(?:(?:receiver|recipient)(?: s)? |your |full )?name$') {
+    return "recipient-name"
+  }
+  if ($textLabel -match '^(?:(?:receiver|recipient)(?: s)? )?(?:mobile|phone|contact)(?: number)?$') {
+    return "recipient-mobile"
+  }
+  if ($textLabel -match '^(?:house|address|house apartment shop)(?: optional)?$') {
+    return "house-address"
+  }
+  return ""
+}
+
 function Get-EditableFields($scr) {
   $unique = @()
   foreach ($node in $scr) {
     if (-not $node.Editable) { continue }
     $area = [int64]($node.X2 - $node.X1) * [int64]($node.Y2 - $node.Y1)
+    $nodePurpose = Get-EditableFieldPurposeKey $node
     $duplicateIndex = -1
     for ($i = 0; $i -lt $unique.Count; $i++) {
       $existing = $unique[$i]
+      $existingPurpose = Get-EditableFieldPurposeKey $existing
+      if ($nodePurpose -and $existingPurpose -and $nodePurpose -ne $existingPurpose) { continue }
       $left = [int][Math]::Max([int]$node.X1, [int]$existing.X1)
       $top = [int][Math]::Max([int]$node.Y1, [int]$existing.Y1)
       $right = [int][Math]::Min([int]$node.X2, [int]$existing.X2)
@@ -781,7 +812,13 @@ function Get-EditableFields($scr) {
       $smallerArea = [Math]::Min([double]$area, [double]$existingArea)
       if ($smallerArea -gt 0 -and ([double]$intersectionArea / $smallerArea) -ge 0.90) {
         $duplicateIndex = $i
-        if ($area -lt $existingArea) { $unique[$i] = $node }
+        if ($nodePurpose -and -not $existingPurpose) {
+          $unique[$i] = $node
+        } elseif (-not $existingPurpose -or -not $nodePurpose) {
+          if ($area -lt $existingArea) { $unique[$i] = $node }
+        } elseif ($area -lt $existingArea) {
+          $unique[$i] = $node
+        }
         break
       }
     }
@@ -791,19 +828,16 @@ function Get-EditableFields($scr) {
 }
 
 function Find-EditableFieldByPurpose($fields, [string]$fieldLabel) {
-  $pattern = switch ($fieldLabel) {
-    "Recipient name" { '\bname\b'; break }
-    "Recipient mobile number" { '\b(phone|mobile|contact)\b'; break }
-    "House/address" { '\b(house|address|street|building)\b'; break }
+  $purposeKey = switch ($fieldLabel) {
+    "Recipient name" { "recipient-name"; break }
+    "Recipient mobile number" { "recipient-mobile"; break }
+    "House/address" { "house-address"; break }
     default { return [pscustomobject]@{ Field = $null; Ambiguous = $false; MatchCount = 0 } }
   }
 
   $matches = @()
   foreach ($field in $fields) {
-    $descriptor = "{0} {1} {2}" -f [string]$field.Hint, [string]$field.ContentDescription, [string]$field.ResourceId
-    $descriptor = $descriptor -replace '([a-z0-9])([A-Z])', '$1 $2'
-    $descriptor = $descriptor.ToLowerInvariant() -replace '[_:/.-]+', ' '
-    if ($descriptor -match $pattern) { $matches += $field }
+    if ((Get-EditableFieldPurposeKey $field) -eq $purposeKey) { $matches += $field }
   }
   if ($matches.Count -eq 1) {
     return [pscustomobject]@{ Field = $matches[0]; Ambiguous = $false; MatchCount = 1 }
