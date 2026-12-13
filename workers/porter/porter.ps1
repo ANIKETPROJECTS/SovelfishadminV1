@@ -15,6 +15,14 @@ param(
 # ===================== SETTINGS =====================
 $WaitSuggest = 1.5        # seconds for the suggestion list to load
 $Timeout = 12             # max seconds to wait for each screen
+# FAST MODE: skips screen reads (each one takes ~2.5s on this phone) that only
+# double-check things. Set to $false to get the old, slower, fully verified flow.
+$FastMode = $true
+$AfterTileDelayMs = 1200  # fast mode: pause after tapping 2 Wheeler before tapping the drop field
+$QuickFields = $true      # type house/name/phone with no screen read per field; all are checked once before Confirm
+$PasteDetails = $true     # paste house/name/phone through scrcpy; $false types them
+$CoordCharDelayMs = 100   # pause after each typed coordinate character (raise to type slower)
+$CoordRetryDelayMs = 100  # delay used when the coordinates have to be retyped
 # Fixed positions on a 1080x2400 screen (used where the screen cannot be read)
 $DropX = 528;    $DropY = 545
 $AddStopPlusX = 950
@@ -66,7 +74,36 @@ public static class PorterScrcpyWindow {
 }
 "@
 }
+if (-not ("PorterWindowHider" -as [type])) {
+  Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class PorterWindowHider {
+  [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr hWnd, int index);
+  [DllImport("user32.dll")] private static extern int SetWindowLong(IntPtr hWnd, int index, int value);
+  [DllImport("user32.dll")] private static extern bool SetLayeredWindowAttributes(IntPtr hWnd, uint key, byte alpha, uint flags);
+
+  private const int GWL_EXSTYLE = -20;
+  private const int WS_EX_TRANSPARENT = 0x20;
+  private const int WS_EX_LAYERED = 0x80000;
+
+  // Returns the old style so that Show can put it back.
+  public static int Hide(IntPtr hWnd) {
+    int old = GetWindowLong(hWnd, GWL_EXSTYLE);
+    SetWindowLong(hWnd, GWL_EXSTYLE, old | WS_EX_LAYERED | WS_EX_TRANSPARENT);
+    SetLayeredWindowAttributes(hWnd, 0, 0, 2);
+    return old;
+  }
+
+  public static void Show(IntPtr hWnd, int oldStyle) {
+    SetLayeredWindowAttributes(hWnd, 0, 255, 2);
+    SetWindowLong(hWnd, GWL_EXSTYLE, oldStyle);
+  }
+}
+"@
+}
 $script:PhoneFlowStarted = $false
+$script:PasteBlocked = $false
 $script:MultiStops = @()
 
 function Protect-DiagnosticText([string]$text) {
@@ -370,7 +407,16 @@ function Clear-PorterHostClipboard {
   }
 }
 
-function Focus-PorterPhoneWindow {
+# Minimizes the window again (only if it started minimized) and gives focus back.
+function Restore-PorterPhoneWindow($state) {
+  if (-not $state -or -not $state.WasMinimized) { return }
+  [PorterScrcpyWindow]::ShowWindowAsync($state.Handle, 6) | Out-Null
+  Start-Sleep -Milliseconds 150
+  [PorterWindowHider]::Show($state.Handle, $state.OldStyle)
+  [PorterScrcpyWindow]::SetForegroundWindow($state.Previous) | Out-Null
+}
+
+function Focus-PorterPhoneWindow([switch]$Optional) {
   $process = Get-Process -Name "scrcpy" -ErrorAction SilentlyContinue |
     Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } |
     Select-Object -First 1
@@ -378,18 +424,20 @@ function Focus-PorterPhoneWindow {
   $process.Refresh()
   $windowHandle = [IntPtr]$process.MainWindowHandle
   $wasMinimized = [PorterScrcpyWindow]::IsIconic($windowHandle)
+  $previousWindow = [PorterScrcpyWindow]::GetForegroundWindow()
+  $oldStyle = if ($wasMinimized) { [PorterWindowHider]::Hide($windowHandle) } else { 0 }
+  $state = [pscustomobject]@{ Handle = $windowHandle; WasMinimized = $wasMinimized; OldStyle = $oldStyle; Previous = $previousWindow }
   [PorterScrcpyWindow]::ShowWindowAsync($windowHandle, 9) | Out-Null
   for ($attempt = 0; $attempt -lt 6; $attempt++) {
     [PorterScrcpyWindow]::BringWindowToTop($windowHandle) | Out-Null
     [PorterScrcpyWindow]::SetForegroundWindow($windowHandle) | Out-Null
     Start-Sleep -Milliseconds (100 + ($attempt * 50))
     if ([PorterScrcpyWindow]::GetForegroundWindow() -eq $windowHandle) {
-      return [pscustomobject]@{ Handle = $windowHandle; WasMinimized = $wasMinimized }
+      return $state
     }
   }
-  if ($wasMinimized) {
-    [PorterScrcpyWindow]::ShowWindowAsync($windowHandle, 6) | Out-Null
-  }
+  Restore-PorterPhoneWindow $state
+  if ($Optional) { return $null }
   Fail "Could not focus the scrcpy phone window; no text was pasted."
 }
 
@@ -410,6 +458,7 @@ function Wait-For-FocusedFieldText(
     $scr = Read-Screen
     $field = Find-FocusedEditableField $scr $resourceId $className
     if ($field -and [string]$field.Text -ceq $expected) {
+      $script:LastVerifiedScreen = $scr
       Write-Diag ("Expected text verified in the focused field after {0:N2}s; contents are not logged." -f $sw.Elapsed.TotalSeconds)
       return $true
     }
@@ -433,6 +482,8 @@ function Clear-FocusedFieldWithAdb(
   }
   $null = & $adb @arguments 2>$null
   if ($LASTEXITCODE -ne 0) { return $false }
+  # Fast mode: the deletes are trusted, so skip the screen read that checks for empty.
+  if ($FastMode) { return $true }
   return Wait-For-FocusedFieldText "" $resourceId $className 1.5
 }
 
@@ -473,16 +524,22 @@ function Paste-FocusedFieldText(
   [string]$fieldLabel,
   [string]$text,
   [string]$resourceId = "",
-  [string]$className = ""
+  [string]$className = "",
+  $KnownScreen = $null
 ) {
-  $scr = Read-Screen
+  if ($KnownScreen -and $KnownScreen.Count -gt 0) { $scr = $KnownScreen } else { $scr = Read-Screen }
   $field = Find-FocusedEditableField $scr $resourceId $className
   if (-not $field) {
     Fail ("Could not identify the focused text field for '{0}'; no text was pasted." -f $fieldLabel)
   }
+  $script:LastPastedField = $field
   $resourceId = [string]$field.ResourceId
   $className = [string]$field.ClassName
   $existingText = [string]$field.Text
+  if ($script:ForcedFocusBounds -and -not [string]::IsNullOrEmpty($existingText)) {
+    $probe = [pscustomobject]@{ Hint = ""; ContentDescription = ""; ResourceId = ""; Text = $existingText }
+    if (Get-EditableFieldPurposeKey $probe) { $existingText = "" }
+  }
   if (-not [string]::IsNullOrEmpty($existingText)) {
     Write-Diag ("Replacing existing text in field '{0}' ({1} characters); contents are not logged." -f $fieldLabel, $existingText.Length)
   } else {
@@ -490,9 +547,24 @@ function Paste-FocusedFieldText(
   }
 
   $pasteVerified = $false
+  if ($script:ForcedFocusBounds -and [string]::IsNullOrEmpty($existingText)) {
+    # The widget may not expose its current text, so clear blindly (names and phone
+    # numbers are short). On a truly empty field this does nothing.
+    $blind = @("shell", "input", "keyevent", "KEYCODE_MOVE_END")
+    for ($i = 0; $i -lt 60; $i++) { $blind += "KEYCODE_DEL" }
+    $null = & $adb @blind 2>$null
+    Write-Diag ("Blind-cleared '{0}' in case it held text the UI dump does not expose." -f $fieldLabel)
+  }
   $adbFieldReady = Clear-FocusedFieldWithAdb $existingText $resourceId $className
   if ($adbFieldReady -and (Send-AndroidTextWithAdb $text)) {
-    $pasteVerified = Wait-For-FocusedFieldText $text $resourceId $className 4
+    if ($FastMode -and $text -cmatch '^[\x20-\x7E]+$') {
+      # Plain ASCII is typed reliably by ADB; skip the extra ~2.5s screen read.
+      Write-Diag ("Fast mode: typed '{0}' with ADB; skipping the verification screen read (plain ASCII text)." -f $fieldLabel)
+      Start-Sleep -Milliseconds 100
+      $pasteVerified = $true
+    } else {
+      $pasteVerified = Wait-For-FocusedFieldText $text $resourceId $className 4
+    }
   }
   if ($pasteVerified) {
     Write-Diag ("Text entry for '{0}' succeeded through ADB without focusing scrcpy; the host clipboard was unchanged." -f $fieldLabel)
@@ -514,12 +586,66 @@ function Paste-FocusedFieldText(
     Fail ("Could not paste into '{0}' using the Windows clipboard." -f $fieldLabel)
   } finally {
     Clear-PorterHostClipboard
-    if ($windowState -and $windowState.WasMinimized) {
-      [PorterScrcpyWindow]::ShowWindowAsync($windowState.Handle, 6) | Out-Null
-    }
+    Restore-PorterPhoneWindow $windowState
   }
   if (-not $pasteVerified) {
     Fail ("Pasted text could not be verified in '{0}'." -f $fieldLabel)
+  }
+}
+
+function Type-CoordinatesSlowly([string]$fieldLabel, [string]$text) {
+  if ($text -notmatch '^[0-9.,-]+$') { Fail "Coordinates contain unexpected characters; nothing was typed." }
+  $delays = @($CoordCharDelayMs, $CoordRetryDelayMs, $CoordRetryDelayMs)
+  for ($attempt = 0; $attempt -lt $delays.Count; $attempt++) {
+    if ($attempt -gt 0) {
+      $clear = @("shell", "input", "keyevent", "KEYCODE_MOVE_END")
+      for ($i = 0; $i -lt 60; $i++) { $clear += "KEYCODE_DEL" }
+      $null = & $adb @clear 2>$null
+      Start-Sleep -Milliseconds 50
+    }
+    Write-Diag ("Entering '{0}' (attempt {1}, {2}ms between characters); the value is not logged." -f $fieldLabel, ($attempt + 1), $delays[$attempt])
+    $sent = $true
+    foreach ($char in $text.ToCharArray()) {
+      $null = & $adb shell input text "$char" 2>$null
+      if ($LASTEXITCODE -ne 0) { $sent = $false; break }
+      Start-Sleep -Milliseconds $delays[$attempt]
+    }
+    Start-Sleep -Milliseconds 300
+    if ($sent -and (Wait-For-FocusedFieldText $text "" "" 4)) { return }
+    Write-Diag "The typed coordinates did not match; clearing and typing again."
+  }
+  Fail ("Coordinates could not be typed correctly into '{0}'." -f $fieldLabel)
+}
+
+function Paste-TextViaClipboard([string]$fieldLabel, [string]$text) {
+  if ($script:PasteBlocked) { return $false }
+  $scrcpy = Get-Process -Name "scrcpy" -ErrorAction SilentlyContinue |
+    Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
+  if (-not $scrcpy) {
+    Write-Diag ("The scrcpy window was not found; '{0}' will be typed instead of pasted." -f $fieldLabel)
+    return $false
+  }
+  $windowState = $null
+  try {
+    Set-Clipboard -Value $text -ErrorAction Stop
+    Start-Sleep -Milliseconds 75
+    $windowState = Focus-PorterPhoneWindow -Optional
+    if (-not $windowState) {
+      $script:PasteBlocked = $true
+      Write-Diag "Windows did not allow focusing scrcpy; entering text directly through ADB for the rest of this run."
+      return $false
+    }
+    Send-ScrcpyCtrlShortcut "A"
+    Send-ScrcpyCtrlShortcut "V"
+    Start-Sleep -Milliseconds 250
+    Write-Diag ("Pasted '{0}' from the clipboard; contents are not logged." -f $fieldLabel)
+    return $true
+  } catch {
+    Write-Diag ("Clipboard paste for '{0}' failed ({1}); it will be typed instead." -f $fieldLabel, $_.Exception.GetType().Name)
+    return $false
+  } finally {
+    Clear-PorterHostClipboard
+    Restore-PorterPhoneWindow $windowState
   }
 }
 
@@ -644,12 +770,12 @@ function Find-FirstDropSuggestion($scr, [string]$targetLat, [string]$targetLng) 
   return $best
 }
 
-function Wait-For-FirstDropSuggestion([double]$timeout, [string]$targetLat, [string]$targetLng) {
+function Wait-For-FirstDropSuggestion([double]$timeout, [string]$targetLat, [string]$targetLng, $KnownScreen = $null) {
   $sw = [Diagnostics.Stopwatch]::StartNew()
   $sawVisibleUnclickableResult = $false
   Write-Diag ("Waiting up to {0}s for a selectable drop-location result." -f $timeout)
   do {
-    $scr = Read-Screen
+    if ($KnownScreen) { $scr = $KnownScreen; $KnownScreen = $null } else { $scr = Read-Screen }
     if ($scr.Count -gt 0) {
       $suggestion = Find-FirstDropSuggestion $scr $targetLat $targetLng
       if ($suggestion) {
@@ -747,6 +873,9 @@ function Hide-Kb {
   Write-Diag "The keyboard did not close before the next field lookup."
   return $false
 }
+
+$script:ForcedFocusBounds = $null
+$script:LastPastedField = $null
 
 function Find-EditableFieldAt($scr, [int]$screenX, [int]$screenY) {
   $best = $null
@@ -910,6 +1039,21 @@ function Find-EditableFieldForStep(
 }
 
 function Find-FocusedEditableField($scr, [string]$resourceId, [string]$className) {
+  if ($script:ForcedFocusBounds) {
+    $b = $script:ForcedFocusBounds
+    $forced = @($scr | Where-Object {
+      $_.Focused -and $_.ClassName -eq $b.ClassName -and $_.ResourceId -eq $b.ResourceId
+    })
+    if ($forced.Count -gt 1) {
+      $exact = @($forced | Where-Object {
+        $_.X1 -eq $b.X1 -and $_.Y1 -eq $b.Y1 -and $_.X2 -eq $b.X2 -and $_.Y2 -eq $b.Y2
+      })
+      if ($exact.Count -gt 0) { $forced = $exact }
+    }
+    if ($forced.Count -gt 0) {
+      return ($forced | Sort-Object { [int64]($_.X2 - $_.X1) * [int64]($_.Y2 - $_.Y1) } | Select-Object -First 1)
+    }
+  }
   $focusedMatches = @($scr | Where-Object { $_.Editable -and $_.Focused })
   $candidateFields = @()
   if (-not [string]::IsNullOrWhiteSpace($resourceId)) {
@@ -949,27 +1093,100 @@ function Type-Field(
   [string]$previousText = "",
   [int]$fieldOrdinal = 0
 ) {
-  $scr = Read-Screen
-  if ($fieldOrdinal -ge 2) {
-    $field = Find-EditableFieldForStep $scr $fieldLabel $previousField $previousText $fieldOrdinal
-  } else {
-    $screenX = [int]($x * $sx)
-    $screenY = [int]($y * $sy)
-    $field = Find-EditableFieldAt $scr $screenX $screenY
+  if ($FastMode -and $QuickFields -and $txt -cmatch '^[\x20-\x7E]+$') {
+    Tap-XY $x $y
+    if (-not (Wait-For-Keyboard 3)) { Fail ("The keyboard did not open for '{0}'; no text was entered." -f $fieldLabel) }
+    if ($fieldLabel -eq "House/address") {
+      if (-not (Send-AndroidTextWithAdb $txt)) { Fail ("ADB could not type '{0}'." -f $fieldLabel) }
+    } elseif (-not ($PasteDetails -and (Paste-TextViaClipboard $fieldLabel $txt))) {
+      $clear = @("shell", "input", "keyevent", "KEYCODE_MOVE_END")
+      for ($i = 0; $i -lt [Math]::Max(30, $txt.Length + 10); $i++) { $clear += "KEYCODE_DEL" }
+      $null = & $adb @clear 2>$null
+      if (-not (Send-AndroidTextWithAdb $txt)) { Fail ("ADB could not type '{0}'." -f $fieldLabel) }
+    }
+    if (-not (Hide-Kb)) { Fail ("The keyboard did not close after '{0}'; the next field was not entered." -f $fieldLabel) }
+    Start-Sleep -Milliseconds 250
+    return [pscustomobject]@{ ResourceId = ""; ClassName = ""; Text = $txt; X1 = 0; Y1 = 0; X2 = 0; Y2 = 0 }
   }
-  if (-not $field) {
+  $field = $null
+  $fastDirect = $false
+  $afterTap = $null
+  if ($FastMode) {
+    if ($fieldOrdinal -lt 2) { $fastDirect = $true }
+  } else {
+    $scr = Read-Screen
+    if ($fieldOrdinal -ge 2) {
+      $field = Find-EditableFieldForStep $scr $fieldLabel $previousField $previousText $fieldOrdinal
+    } else {
+      $screenX = [int]($x * $sx)
+      $screenY = [int]($y * $sy)
+      $field = Find-EditableFieldAt $scr $screenX $screenY
+    }
+  }
+  $usedFixedTap = $false
+  if (-not $field -and $fieldOrdinal -ge 2) {
+    Write-Diag ("No editable node exposed for '{0}'; falling back to its fixed position." -f $fieldLabel)
+    $usedFixedTap = $true
+  } elseif (-not $field -and -not $fastDirect) {
     Fail ("Could not uniquely identify the editable component for '{0}'; no text was entered." -f $fieldLabel)
   }
-  $fieldResourceId = [string]$field.ResourceId
-  $fieldClassName = [string]$field.ClassName
-  if ($fieldOrdinal -ge 2) {
-    Tap-EditableField $field $fieldLabel
-  } else {
+  if ($usedFixedTap -or $fastDirect) {
+    $fieldResourceId = ""
+    $fieldClassName = ""
     Tap-XY $x $y
+  } else {
+    $fieldResourceId = [string]$field.ResourceId
+    $fieldClassName = [string]$field.ClassName
+    if ($fieldOrdinal -ge 2) { Tap-EditableField $field $fieldLabel } else { Tap-XY $x $y }
   }
   if (-not (Wait-For-Keyboard 3)) { Fail ("The keyboard did not open for '{0}'; no text was entered." -f $fieldLabel) }
-  # Paste-FocusedFieldText re-reads and validates the actual focused field.
-  Paste-FocusedFieldText $fieldLabel $txt $fieldResourceId $fieldClassName
+  if ($usedFixedTap) {
+    Start-Sleep -Milliseconds 150
+    $afterTap = Read-Screen
+    $screenArea = [double]$W * [double]$H
+    $notPrevious = {
+      param($n)
+      if ((Get-EditableFieldPurposeKey $n) -eq "house-address") { return $false }
+      if (-not [string]::IsNullOrEmpty($previousText) -and [string]$n.Text -ceq $previousText) { return $false }
+      return $true
+    }
+    $focusedAll = @($afterTap | Where-Object { $_.Focused })
+    $focused = @($focusedAll | Where-Object { $_.Editable -and (& $notPrevious $_) })
+    if ($focused.Count -eq 0) {
+      $focused = @($focusedAll | Where-Object {
+        (& $notPrevious $_) -and
+        (([double]($_.X2 - $_.X1) * [double]($_.Y2 - $_.Y1)) -lt ($screenArea * 0.25))
+      })
+    }
+    if ($focused.Count -eq 0) {
+      foreach ($n in $afterTap) {
+        $isReceiver = $false
+        foreach ($l in $n.Labels) {
+          if ($l -match '(?i)receiver|recipient|mobile number') { $isReceiver = $true }
+        }
+        if ($n.Editable -or $n.Focused -or $isReceiver) {
+          Write-Diag ("  node: class={0} id={1} editable={2} focused={3} focusable={4} bounds=({5},{6})-({7},{8}) textLen={9} hint={10} desc={11}" -f `
+            $n.ClassName, $n.ResourceId, $n.Editable, $n.Focused, $n.XmlNode.GetAttribute("focusable"), $n.X1, $n.Y1, $n.X2, $n.Y2, ([string]$n.Text).Length, $n.Hint, $n.ContentDescription)
+        }
+      }
+      Fail ("After tapping '{0}', no focused input field was found on screen; no text was entered." -f $fieldLabel)
+    }
+    $focusedField = $focused | Sort-Object { [int64]($_.X2 - $_.X1) * [int64]($_.Y2 - $_.Y1) } | Select-Object -First 1
+    Write-Diag ("  focused node: class={0} id={1} editable={2} bounds=({3},{4})-({5},{6}) textLen={7}" -f `
+      $focusedField.ClassName, $focusedField.ResourceId, $focusedField.Editable, $focusedField.X1, $focusedField.Y1, $focusedField.X2, $focusedField.Y2, ([string]$focusedField.Text).Length)
+    $script:ForcedFocusBounds = [pscustomobject]@{ ClassName = $focusedField.ClassName; ResourceId = $focusedField.ResourceId; X1 = $focusedField.X1; Y1 = $focusedField.Y1; X2 = $focusedField.X2; Y2 = $focusedField.Y2 }
+    $fieldResourceId = [string]$focusedField.ResourceId
+    $fieldClassName = [string]$focusedField.ClassName
+    $field = $focusedField
+    Write-Diag ("Fixed-position tap focused a new editable field for '{0}'." -f $fieldLabel)
+  }
+  Paste-FocusedFieldText $fieldLabel $txt $fieldResourceId $fieldClassName $afterTap
+  if (-not $field) {
+    $field = $script:LastPastedField
+    $fieldResourceId = [string]$field.ResourceId
+    $fieldClassName = [string]$field.ClassName
+  }
+  $script:ForcedFocusBounds = $null
   if (-not (Hide-Kb)) { Fail ("The keyboard did not close after '{0}'; the next field was not entered." -f $fieldLabel) }
   return [pscustomobject]@{
     ResourceId = $fieldResourceId
@@ -977,6 +1194,19 @@ function Type-Field(
     Text = $txt
     X1 = $field.X1; Y1 = $field.Y1; X2 = $field.X2; Y2 = $field.Y2
   }
+}
+
+function Assert-DetailsTyped([string]$house, [string]$name, [string]$phone) {
+  if (-not ($FastMode -and $QuickFields)) { return }
+  $scr = Read-Screen
+  $shown = @(foreach ($node in $scr) { foreach ($label in $node.Labels) { [regex]::Replace([string]$label, '\s', "") } })
+  foreach ($item in @(@("House/address", $house), @("Recipient name", $name), @("Recipient mobile number", $phone))) {
+    if (-not $item[1]) { continue }
+    if ($shown -cnotcontains [regex]::Replace($item[1], '\s', "")) {
+      Fail ("'{0}' could not be verified on the details screen; Confirm was not pressed." -f $item[0])
+    }
+  }
+  Write-Diag "House, name and mobile number verified on the details screen."
 }
 
 # ---------- screenshot colour checks ----------
@@ -1039,10 +1269,10 @@ function Wait-For-AddStopsScreen([double]$timeout) {
   return @()
 }
 
-function Wait-VisibleAddStopsNode([string]$label, [string]$mode, [double]$timeout) {
+function Wait-VisibleAddStopsNode([string]$label, [string]$mode, [double]$timeout, $KnownScreen = $null) {
   $sw = [Diagnostics.Stopwatch]::StartNew()
   do {
-    $scr = Read-Screen
+    if ($KnownScreen) { $scr = $KnownScreen; $KnownScreen = $null } else { $scr = Read-Screen }
     if ($scr.Count -gt 0) {
       $node = Find-Node $scr $label $mode
       if ($node -and $node.CX -ge 0 -and $node.CX -le $W -and $node.CY -ge 0 -and $node.CY -lt $H) {
@@ -1058,21 +1288,20 @@ function Wait-VisibleAddStopsNode([string]$label, [string]$mode, [double]$timeou
   return $null
 }
 
-function Fill-MergedStop([int]$index, $stop) {
+function Fill-MergedStop([int]$index, $stop, $KnownScreen = $null) {
   $targetLat = [string]$stop.Lat
   $targetLng = [string]$stop.Lng
   $fieldLabel = "Where is your Stop $index"
   Write-Host ("    entering Porter stop {0} of {1}..." -f $index, $script:MultiStops.Count)
-  $field = Wait-VisibleAddStopsNode $fieldLabel "starts" 6
+  $field = Wait-VisibleAddStopsNode $fieldLabel "starts" 6 $KnownScreen
   if (-not $field) { Fail ("Could not find the entry field for stop {0}." -f $index) }
   Tap-Node $field
   if (-not (Wait-For-Keyboard 4)) { Fail ("The keyboard did not open for stop {0}." -f $index) }
 
   $dropText = "$targetLat,$targetLng"
-  Write-Diag ("Pasting the coordinates for stop {0}; the field value is not logged." -f $index)
-  Paste-FocusedFieldText $fieldLabel $dropText
+  Type-CoordinatesSlowly $fieldLabel $dropText
 
-  $suggestion = Wait-For-FirstDropSuggestion 10 $targetLat $targetLng
+  $suggestion = Wait-For-FirstDropSuggestion 10 $targetLat $targetLng $script:LastVerifiedScreen
   if (-not $suggestion) { Fail ("No selectable address suggestion appeared for stop {0}." -f $index) }
   Tap-DropSuggestion $suggestion
 
@@ -1093,6 +1322,7 @@ function Fill-MergedStop([int]$index, $stop) {
   $nameField = Type-Field $NameX $NameY "Recipient name" ([string]$stop.RName) $houseField ([string]$stop.House) 2
   $null = Type-Field $PhoneX $PhoneY "Recipient mobile number" ([string]$stop.RPhone) $nameField ([string]$stop.RName) 3
   Tap-XY $HomeX $ChipY
+  Assert-DetailsTyped ([string]$stop.House) ([string]$stop.RName) ([string]$stop.RPhone)
   Tap-XY $ConfirmX $ConfirmY
 
   $returnScreen = Wait-For-AddStopsScreen 12
