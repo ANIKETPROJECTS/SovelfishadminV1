@@ -21,7 +21,7 @@ $FastMode = $true
 $AfterTileDelayMs = 1200  # fast mode: pause after tapping 2 Wheeler before tapping the drop field
 $QuickFields = $true      # type house/name/phone with no screen read per field; all are checked once before Confirm
 $PasteDetails = $true     # paste house/name/phone through scrcpy; $false types them
-$CoordCharDelayMs = 100   # pause after each typed coordinate character (raise to type slower)
+$CoordCharDelayMs = 100    # pause after each typed coordinate character (raise to type slower)
 $CoordRetryDelayMs = 100  # delay used when the coordinates have to be retyped
 # Fixed positions on a 1080x2400 screen (used where the screen cannot be read)
 $DropX = 528;    $DropY = 545
@@ -593,16 +593,21 @@ function Paste-FocusedFieldText(
   }
 }
 
+# Types coordinates through ADB one character at a time (no clipboard), then checks
+# that the field holds exactly what was sent. Retypes more slowly if it does not.
 function Type-CoordinatesSlowly([string]$fieldLabel, [string]$text) {
   if ($text -notmatch '^[0-9.,-]+$') { Fail "Coordinates contain unexpected characters; nothing was typed." }
+  # Always typed key by key, never pasted.
   $delays = @($CoordCharDelayMs, $CoordRetryDelayMs, $CoordRetryDelayMs)
   for ($attempt = 0; $attempt -lt $delays.Count; $attempt++) {
+    # The search field starts empty, so only clear before a retype.
     if ($attempt -gt 0) {
       $clear = @("shell", "input", "keyevent", "KEYCODE_MOVE_END")
       for ($i = 0; $i -lt 60; $i++) { $clear += "KEYCODE_DEL" }
       $null = & $adb @clear 2>$null
       Start-Sleep -Milliseconds 50
     }
+
     Write-Diag ("Entering '{0}' (attempt {1}, {2}ms between characters); the value is not logged." -f $fieldLabel, ($attempt + 1), $delays[$attempt])
     $sent = $true
     foreach ($char in $text.ToCharArray()) {
@@ -610,13 +615,15 @@ function Type-CoordinatesSlowly([string]$fieldLabel, [string]$text) {
       if ($LASTEXITCODE -ne 0) { $sent = $false; break }
       Start-Sleep -Milliseconds $delays[$attempt]
     }
-    Start-Sleep -Milliseconds 300
+    Start-Sleep -Milliseconds 300   # give the suggestion list a moment before the shared screen read
     if ($sent -and (Wait-For-FocusedFieldText $text "" "" 4)) { return }
     Write-Diag "The typed coordinates did not match; clearing and typing again."
   }
   Fail ("Coordinates could not be typed correctly into '{0}'." -f $fieldLabel)
 }
 
+# Pastes text with the Windows clipboard and scrcpy (Ctrl+A, Ctrl+V). Returns $true if
+# the keys were sent, $false if it could not be done (the caller then types instead).
 function Paste-TextViaClipboard([string]$fieldLabel, [string]$text) {
   if ($script:PasteBlocked) { return $false }
   $scrcpy = Get-Process -Name "scrcpy" -ErrorAction SilentlyContinue |
@@ -631,7 +638,7 @@ function Paste-TextViaClipboard([string]$fieldLabel, [string]$text) {
     Start-Sleep -Milliseconds 75
     $windowState = Focus-PorterPhoneWindow -Optional
     if (-not $windowState) {
-      $script:PasteBlocked = $true
+      $script:PasteBlocked = $true   # do not retry the focus for every field in this run
       Write-Diag "Windows did not allow focusing scrcpy; entering text directly through ADB for the rest of this run."
       return $false
     }
@@ -1041,18 +1048,12 @@ function Find-EditableFieldForStep(
 function Find-FocusedEditableField($scr, [string]$resourceId, [string]$className) {
   if ($script:ForcedFocusBounds) {
     $b = $script:ForcedFocusBounds
-    $forced = @($scr | Where-Object {
-      $_.Focused -and $_.ClassName -eq $b.ClassName -and $_.ResourceId -eq $b.ResourceId
-    })
+    $forced = @($scr | Where-Object { $_.Focused -and $_.ClassName -eq $b.ClassName -and $_.ResourceId -eq $b.ResourceId })
     if ($forced.Count -gt 1) {
-      $exact = @($forced | Where-Object {
-        $_.X1 -eq $b.X1 -and $_.Y1 -eq $b.Y1 -and $_.X2 -eq $b.X2 -and $_.Y2 -eq $b.Y2
-      })
+      $exact = @($forced | Where-Object { $_.X1 -eq $b.X1 -and $_.Y1 -eq $b.Y1 -and $_.X2 -eq $b.X2 -and $_.Y2 -eq $b.Y2 })
       if ($exact.Count -gt 0) { $forced = $exact }
     }
-    if ($forced.Count -gt 0) {
-      return ($forced | Sort-Object { [int64]($_.X2 - $_.X1) * [int64]($_.Y2 - $_.Y1) } | Select-Object -First 1)
-    }
+    if ($forced.Count -gt 0) { return ($forced | Sort-Object { [int64]($_.X2 - $_.X1) * [int64]($_.Y2 - $_.Y1) } | Select-Object -First 1) }
   }
   $focusedMatches = @($scr | Where-Object { $_.Editable -and $_.Focused })
   $candidateFields = @()
@@ -1096,6 +1097,8 @@ function Type-Field(
   if ($FastMode -and $QuickFields -and $txt -cmatch '^[\x20-\x7E]+$') {
     Tap-XY $x $y
     if (-not (Wait-For-Keyboard 3)) { Fail ("The keyboard did not open for '{0}'; no text was entered." -f $fieldLabel) }
+    # The empty house field is typed straight away through ADB: no window focusing or clearing.
+    # Name and phone are pasted; paste replaces the whole field, so nothing needs clearing.
     if ($fieldLabel -eq "House/address") {
       if (-not (Send-AndroidTextWithAdb $txt)) { Fail ("ADB could not type '{0}'." -f $fieldLabel) }
     } elseif (-not ($PasteDetails -and (Paste-TextViaClipboard $fieldLabel $txt))) {
@@ -1105,13 +1108,14 @@ function Type-Field(
       if (-not (Send-AndroidTextWithAdb $txt)) { Fail ("ADB could not type '{0}'." -f $fieldLabel) }
     }
     if (-not (Hide-Kb)) { Fail ("The keyboard did not close after '{0}'; the next field was not entered." -f $fieldLabel) }
-    Start-Sleep -Milliseconds 250
+    Start-Sleep -Milliseconds 250   # let the form settle before the next fixed-position tap
     return [pscustomobject]@{ ResourceId = ""; ClassName = ""; Text = $txt; X1 = 0; Y1 = 0; X2 = 0; Y2 = 0 }
   }
   $field = $null
   $fastDirect = $false
   $afterTap = $null
   if ($FastMode) {
+    # No screen read before the tap: go straight to the fixed position.
     if ($fieldOrdinal -lt 2) { $fastDirect = $true }
   } else {
     $scr = Read-Screen
@@ -1125,6 +1129,9 @@ function Type-Field(
   }
   $usedFixedTap = $false
   if (-not $field -and $fieldOrdinal -ge 2) {
+    # Porter's Receiver Name / Mobile inputs are not exposed as editable nodes in the
+    # UI dump until focused, so fall back to the fixed position. The focus checks
+    # below make sure nothing is typed unless a different field really got focus.
     Write-Diag ("No editable node exposed for '{0}'; falling back to its fixed position." -f $fieldLabel)
     $usedFixedTap = $true
   } elseif (-not $field -and -not $fastDirect) {
@@ -1137,12 +1144,18 @@ function Type-Field(
   } else {
     $fieldResourceId = [string]$field.ResourceId
     $fieldClassName = [string]$field.ClassName
-    if ($fieldOrdinal -ge 2) { Tap-EditableField $field $fieldLabel } else { Tap-XY $x $y }
+    if ($fieldOrdinal -ge 2) {
+      Tap-EditableField $field $fieldLabel
+    } else {
+      Tap-XY $x $y
+    }
   }
   if (-not (Wait-For-Keyboard 3)) { Fail ("The keyboard did not open for '{0}'; no text was entered." -f $fieldLabel) }
   if ($usedFixedTap) {
     Start-Sleep -Milliseconds 150
     $afterTap = Read-Screen
+    # The keyboard resizes the window and scrolls the form, so the field is no longer
+    # under the tap point. Look for the focused field anywhere on the screen instead.
     $screenArea = [double]$W * [double]$H
     $notPrevious = {
       param($n)
@@ -1155,15 +1168,12 @@ function Type-Field(
     if ($focused.Count -eq 0) {
       $focused = @($focusedAll | Where-Object {
         (& $notPrevious $_) -and
-        (([double]($_.X2 - $_.X1) * [double]($_.Y2 - $_.Y1)) -lt ($screenArea * 0.25))
-      })
+        (([double]($_.X2 - $_.X1) * [double]($_.Y2 - $_.Y1)) -lt ($screenArea * 0.25)) })
     }
     if ($focused.Count -eq 0) {
       foreach ($n in $afterTap) {
         $isReceiver = $false
-        foreach ($l in $n.Labels) {
-          if ($l -match '(?i)receiver|recipient|mobile number') { $isReceiver = $true }
-        }
+        foreach ($l in $n.Labels) { if ($l -match '(?i)receiver|recipient|mobile number') { $isReceiver = $true } }
         if ($n.Editable -or $n.Focused -or $isReceiver) {
           Write-Diag ("  node: class={0} id={1} editable={2} focused={3} focusable={4} bounds=({5},{6})-({7},{8}) textLen={9} hint={10} desc={11}" -f `
             $n.ClassName, $n.ResourceId, $n.Editable, $n.Focused, $n.XmlNode.GetAttribute("focusable"), $n.X1, $n.Y1, $n.X2, $n.Y2, ([string]$n.Text).Length, $n.Hint, $n.ContentDescription)
@@ -1180,6 +1190,7 @@ function Type-Field(
     $field = $focusedField
     Write-Diag ("Fixed-position tap focused a new editable field for '{0}'." -f $fieldLabel)
   }
+  # Paste-FocusedFieldText re-reads and validates the actual focused field.
   Paste-FocusedFieldText $fieldLabel $txt $fieldResourceId $fieldClassName $afterTap
   if (-not $field) {
     $field = $script:LastPastedField
@@ -1196,6 +1207,8 @@ function Type-Field(
   }
 }
 
+# One screen read that checks all typed details before Confirm is pressed.
+# Each value must be the exact text of an element (spaces ignored).
 function Assert-DetailsTyped([string]$house, [string]$name, [string]$phone) {
   if (-not ($FastMode -and $QuickFields)) { return }
   $scr = Read-Screen
@@ -1340,11 +1353,7 @@ function Run-MergedStops {
   if (-not $dropField) { $dropField = Wait-Find "Where is your Drop" "contains" 5 }
   if (-not $dropField) { Fail "Could not find the initial drop field before adding multiple stops." }
   $addButton = Find-Node $initialScreen "Add Stop" "contains"
-  if (-not $addButton) { $addButton = Wait-Find "Add Stop" "contains" 1 }
-  if (-not $addButton) {
-    $initialScreen = Read-Screen
-    $addButton = Find-Node $initialScreen "+" "exact"
-  }
+  if (-not $addButton) { $addButton = Find-Node $initialScreen "+" "exact" }
   if ($addButton) {
     Tap-Node $addButton
   } else {
@@ -1359,20 +1368,16 @@ function Run-MergedStops {
     $fieldLabel = "Where is your Stop $index"
     $field = Find-Node $stopScreen $fieldLabel "starts"
     if (-not $field) {
-      $addButton = Wait-VisibleAddStopsNode "Add Stop" "contains" 5
+      $addButton = Wait-VisibleAddStopsNode "Add Stop" "contains" 5 $stopScreen
       if (-not $addButton) { Fail ("Porter did not provide a field for stop {0}." -f $index) }
       Tap-Node $addButton
-      $stopScreen = Wait-For-AddStopsScreen 6
-      $addedField = Wait-VisibleAddStopsNode $fieldLabel "starts" 6
-      if ($stopScreen.Count -eq 0 -or -not $addedField) {
-        Fail ("Porter did not add the requested stop {0}." -f $index)
-      }
+      $stopScreen = $null   # changed by the tap; Fill-MergedStop waits for the new field
     }
-    $stopScreen = Fill-MergedStop $index $script:MultiStops[$index - 1]
+    $stopScreen = Fill-MergedStop $index $script:MultiStops[$index - 1] $stopScreen
     if ($stopScreen.Count -eq 0) { Fail "Could not verify the Porter stops after saving a recipient." }
   }
 
-  $selectVehicle = Wait-VisibleAddStopsNode "Select Vehicle" "contains" 8
+  $selectVehicle = Wait-VisibleAddStopsNode "Select Vehicle" "contains" 8 $stopScreen
   if (-not $selectVehicle) { Fail "Porter did not show Select Vehicle after all stops were added." }
   Tap-Node $selectVehicle
   Write-Diag "All requested stops were entered; moving to the existing vehicle selection flow."
@@ -1404,15 +1409,24 @@ if ($script:MultiStops.Count -gt 1) {
 } else {
 # ---------- 2. Drop location ----------
 Write-Host "[2] Entering saved drop coordinates (values are not logged)..."
-$drop = Wait-Find "Where is your Drop" "contains" 5
-if ($drop) { Tap-Node $drop } else { Tap-XY $DropX $DropY }
-if (-not (Wait-For-Keyboard 4)) { Fail "The drop search field did not open its keyboard; no booking details were entered" }
+if ($FastMode) {
+  Start-Sleep -Milliseconds $AfterTileDelayMs
+  $kbOpen = $false
+  for ($try = 1; $try -le 4 -and -not $kbOpen; $try++) {
+    Tap-XY $DropX $DropY
+    $kbOpen = Wait-For-Keyboard 1.5
+  }
+  if (-not $kbOpen) { Fail "The drop search field did not open its keyboard; no booking details were entered" }
+} else {
+  $drop = Wait-Find "Where is your Drop" "contains" 5
+  if ($drop) { Tap-Node $drop } else { Tap-XY $DropX $DropY }
+  if (-not (Wait-For-Keyboard 4)) { Fail "The drop search field did not open its keyboard; no booking details were entered" }
+}
 
 $dropText = "$Lat,$Lng"
-Write-Diag "Pasting the drop coordinates; the value is not logged."
-Paste-FocusedFieldText "Where is your Drop" $dropText
+Type-CoordinatesSlowly "Where is your Drop" $dropText
 
-$suggestion = Wait-For-FirstDropSuggestion 10 $Lat $Lng
+$suggestion = Wait-For-FirstDropSuggestion 10 $Lat $Lng $script:LastVerifiedScreen
 if (-not $suggestion) {
   Fail "No drop-location suggestion appeared; customer details were not entered"
 }
@@ -1448,6 +1462,10 @@ if ($UseMyNumber) {
 if ($SaveAs -eq "Home")  { Write-Host "    selecting Home...";  Tap-XY $HomeX  $ChipY }
 if ($SaveAs -eq "Shop")  { Write-Host "    selecting Shop...";  Tap-XY $ShopX  $ChipY }
 if ($SaveAs -eq "Other") { Write-Host "    selecting Other..."; Tap-XY $OtherX $ChipY }
+
+# Checked after the chip taps so they are not held up. With Use my mobile number the
+# phone field has been replaced by your number, so only house and name are checked.
+Assert-DetailsTyped $House $RName $(if ($UseMyNumber) { "" } else { $RPhone })
 
 Write-Host "[4] Pressing the bottom button (Confirm and Proceed)..."
 Tap-XY $ConfirmX $ConfirmY
