@@ -103,7 +103,7 @@ trap {
   exit 1
 }
 
-Write-Diag ("Porter automation started; PowerShell {0}." -f $PSVersionTable.PSVersion)
+Write-Diag ("Porter automation started; PowerShell {0}; recipient-field lookup v3." -f $PSVersionTable.PSVersion)
 if ($WorkerMode) {
   $UseMyNumber = $false
   Write-Diag "Worker mode active: Use my mobile number is forcibly disabled."
