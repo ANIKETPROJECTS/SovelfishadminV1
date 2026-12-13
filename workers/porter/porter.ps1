@@ -765,25 +765,29 @@ function Find-EditableFieldAt($scr, [int]$screenX, [int]$screenY) {
 }
 
 function Get-EditableFields($scr) {
-  $unique = @{}
+  $unique = @()
   foreach ($node in $scr) {
     if (-not $node.Editable) { continue }
-    $className = [string]$node.ClassName
-    if (-not [string]::IsNullOrWhiteSpace([string]$node.ResourceId)) {
-      $key = "id|$($node.ResourceId)|$className"
-    } else {
-      $key = "bounds|$className|$($node.X1)|$($node.Y1)|$($node.X2)|$($node.Y2)"
-    }
     $area = [int64]($node.X2 - $node.X1) * [int64]($node.Y2 - $node.Y1)
-    if (-not $unique.ContainsKey($key)) {
-      $unique[$key] = $node
-      continue
+    $duplicateIndex = -1
+    for ($i = 0; $i -lt $unique.Count; $i++) {
+      $existing = $unique[$i]
+      $left = [int][Math]::Max([int]$node.X1, [int]$existing.X1)
+      $top = [int][Math]::Max([int]$node.Y1, [int]$existing.Y1)
+      $right = [int][Math]::Min([int]$node.X2, [int]$existing.X2)
+      $bottom = [int][Math]::Min([int]$node.Y2, [int]$existing.Y2)
+      $intersectionArea = [int64][Math]::Max(0, $right - $left) * [int64][Math]::Max(0, $bottom - $top)
+      $existingArea = [int64]($existing.X2 - $existing.X1) * [int64]($existing.Y2 - $existing.Y1)
+      $smallerArea = [Math]::Min([double]$area, [double]$existingArea)
+      if ($smallerArea -gt 0 -and ([double]$intersectionArea / $smallerArea) -ge 0.90) {
+        $duplicateIndex = $i
+        if ($area -lt $existingArea) { $unique[$i] = $node }
+        break
+      }
     }
-    $existing = $unique[$key]
-    $existingArea = [int64]($existing.X2 - $existing.X1) * [int64]($existing.Y2 - $existing.Y1)
-    if ($area -lt $existingArea) { $unique[$key] = $node }
+    if ($duplicateIndex -lt 0) { $unique += $node }
   }
-  return ,@($unique.Values | Sort-Object Y1, X1)
+  return ,@($unique | Sort-Object Y1, X1)
 }
 
 function Find-EditableFieldByPurpose($fields, [string]$fieldLabel) {
@@ -831,6 +835,7 @@ function Find-EditableFieldForStep(
     return $semanticMatch.Field
   }
 
+  Write-Diag ("Live accessibility screen has {0} distinct editable fields for '{1}'." -f $fields.Count, $fieldLabel)
   # The Porter recipient form has address, name, and phone inputs in that order.
   # Use this fallback only when the live hierarchy contains exactly those three fields.
   if ($fields.Count -eq 3 -and $fieldOrdinal -ge 1 -and $fieldOrdinal -le 3) {
@@ -848,6 +853,13 @@ function Find-EditableFieldForStep(
     }
     if ($previousMatches.Count -ne 1 -and -not [string]::IsNullOrEmpty($previousText)) {
       $previousMatches = @($fields | Where-Object { [string]$_.Text -ceq $previousText })
+    }
+    if ($previousMatches.Count -ne 1) {
+      $previousMatches = @($fields | Where-Object {
+        $_.ClassName -eq $previousField.ClassName -and
+        [Math]::Abs([int]$_.X1 - [int]$previousField.X1) -le 80 -and
+        [Math]::Abs([int]$_.Y1 - [int]$previousField.Y1) -le 100
+      })
     }
     if ($previousMatches.Count -eq 1) {
       for ($i = 0; $i -lt ($fields.Count - 1); $i++) {
