@@ -800,7 +800,26 @@ function formatRupees(n: number) {
 }
 
 function orderTotal(items: any[]) {
-  return (items ?? []).reduce((s: number, i: any) => s + (Number(i.price) || 0) * (Number(i.quantity) || 1), 0);
+  return (items ?? []).reduce((sum: number, item: any) =>
+    sum + (Number(item.price) || 0) * (Number(item.quantity) || 1) +
+    (Array.isArray(item.addOns)
+      ? item.addOns.reduce((addOnSum: number, addOn: any) =>
+        addOnSum + (Number(addOn.price) || 0) * (Number(addOn.quantity) || 1), 0)
+      : 0), 0);
+}
+
+function orderLineCount(items: any[]) {
+  return (items ?? []).reduce(
+    (count: number, item: any) => count + 1 + (Array.isArray(item?.addOns) ? item.addOns.length : 0),
+    0,
+  );
+}
+
+function orderItemSummary(items: any[]) {
+  return (items ?? []).flatMap((item: any) => [
+    String(item?.name ?? ""),
+    ...(Array.isArray(item?.addOns) ? item.addOns.map((addOn: any) => `+ ${String(addOn?.name ?? "")}`) : []),
+  ]).filter(Boolean).join(", ");
 }
 
 // Returns the final amount payable for an order, honouring any saved
@@ -884,7 +903,7 @@ function buildOrderDetailsCopyText(order: any): string {
   if (deliveryArea) lines.push(`Delivery area: ${deliveryArea}`);
   if (additionalAddress && additionalAddress !== address) lines.push(`Address details: ${additionalAddress}`);
 
-  lines.push("", `ORDER ITEMS (${items.length})`);
+  lines.push("", `ORDER ITEMS (${orderLineCount(items)})`);
   if (items.length === 0) lines.push("No items recorded.");
   items.forEach((item, index) => {
     const quantity = Number(item?.quantity) || 1;
@@ -895,6 +914,12 @@ function buildOrderDetailsCopyText(order: any): string {
     lines.push(`   ${quantity} × ${formatRupees(unitPrice)} = ${formatRupees(unitPrice * quantity)}`);
     for (const detail of getOrderItemCuttingDetails(item)) {
       lines.push(`   Cutting${detail.label ? ` · ${detail.label}` : ""}: ${detail.methods.join(", ")}`);
+    }
+    for (const addOn of Array.isArray(item?.addOns) ? item.addOns : []) {
+      const addOnQuantity = Number(addOn?.quantity) || 1;
+      const addOnPrice = Number(addOn?.price) || 0;
+      lines.push(`   + Add-on: ${String(addOn?.name ?? "Add-on")} (${String(addOn?.weight ?? addOn?.unit ?? "")})`);
+      lines.push(`     ${addOnQuantity} × ${formatRupees(addOnPrice)} = ${formatRupees(addOnPrice * addOnQuantity)}`);
     }
   });
 
@@ -1627,6 +1652,17 @@ export default function Orders() {
     posWeightOverride?: boolean;
     preorderWholeFishByKg?: boolean;
     cuttingMethods?: string[];
+    addOns?: Array<{
+      addOnProductId?: string;
+      isAddOn?: boolean;
+      name: string;
+      description?: string;
+      price: number;
+      quantity: number;
+      unit?: string;
+      weight?: string;
+      imageUrl?: string;
+    }>;
     comboIncludes?: Array<{
       productId?: string;
       label?: string;
@@ -2618,7 +2654,11 @@ export default function Orders() {
   const itemsSubtotal = useMemo(() => {
     const customSum = orderItems.reduce((s, it) => s + (Number(it.price) || 0) * (Number(it.quantity) || 0), 0);
     const productSum = selectedProducts.reduce(
-      (s, p) => s + (Number(p.price) || 0) * (Number(p.quantity) || 0),
+      (s, p) => s + (Number(p.price) || 0) * (Number(p.quantity) || 0) +
+        (Array.isArray(p.addOns)
+          ? p.addOns.reduce((addOnSum, addOn) =>
+            addOnSum + (Number(addOn.price) || 0) * (Number(addOn.quantity) || 0), 0)
+          : 0),
       0,
     );
     return customSum + productSum;
@@ -2626,7 +2666,11 @@ export default function Orders() {
 
   const totalItemCount = useMemo(() => {
     const cust = orderItems.filter((it) => it.name.trim() && Number(it.quantity) > 0).length;
-    return cust + selectedProducts.length;
+    const productsAndAddOns = selectedProducts.reduce(
+      (count, product) => count + 1 + (Array.isArray(product.addOns) ? product.addOns.length : 0),
+      0,
+    );
+    return cust + productsAndAddOns;
   }, [orderItems, selectedProducts]);
 
   const eligibleCoupons = useMemo(() => {
@@ -2940,6 +2984,7 @@ export default function Orders() {
               : [],
           })),
         } : {}),
+        ...(Array.isArray(p.addOns) ? { addOns: p.addOns } : {}),
       }));
     const customItems = orderItems
       .map((it) => ({
@@ -3216,7 +3261,7 @@ export default function Orders() {
         }
       }
 
-      toast({ title: editingOrderId ? "Order updated" : "Order created", description: `${customerName || (isTakeawayOrder ? "Walk-in customer" : "Customer")} · ${formatRupees(cleanItems.reduce((s, i) => s + i.price * i.quantity, 0))}` });
+      toast({ title: editingOrderId ? "Order updated" : "Order created", description: `${customerName || (isTakeawayOrder ? "Walk-in customer" : "Customer")} · ${formatRupees(orderTotal(cleanItems))}` });
       // Play the order alert bell for manually created orders (POS),
       // the same way it fires for orders arriving via polling.
       if (!editingOrderId) playOrderAlertOnce();
@@ -4669,6 +4714,19 @@ export default function Orders() {
         unit: it.unit ?? "",
         quantity: Number(it.quantity) || 0,
         cuttingMethods: Array.isArray(it.cuttingMethods) ? it.cuttingMethods.map((method: any) => String(method)) : [],
+        ...(Array.isArray(it.addOns) ? {
+          addOns: it.addOns.map((addOn: any) => ({
+            addOnProductId: String(addOn?.addOnProductId ?? ""),
+            isAddOn: true,
+            name: String(addOn?.name ?? ""),
+            description: String(addOn?.description ?? ""),
+            price: Number(addOn?.price) || 0,
+            quantity: Number(addOn?.quantity) || 1,
+            unit: String(addOn?.unit ?? addOn?.weight ?? ""),
+            weight: String(addOn?.weight ?? addOn?.unit ?? ""),
+            imageUrl: String(addOn?.imageUrl ?? ""),
+          })),
+        } : {}),
         ...(Array.isArray(it.comboIncludes) ? {
           comboIncludes: it.comboIncludes.map((include: any) => ({
             productId: String(include?.productId ?? ""),
@@ -4778,7 +4836,11 @@ export default function Orders() {
       // expects the original percentage input. Reconstruct it from the saved
       // subtotal and coupon discount so the toggle and value remain equivalent.
       const savedSubtotal = Number(o.subtotal) || (o.items ?? []).reduce(
-        (sum: number, item: any) => sum + (Number(item?.price) || 0) * (Number(item?.quantity) || 1),
+        (sum: number, item: any) => sum + (Number(item?.price) || 0) * (Number(item?.quantity) || 1) +
+          (Array.isArray(item?.addOns)
+            ? item.addOns.reduce((addOnSum: number, addOn: any) =>
+              addOnSum + (Number(addOn?.price) || 0) * (Number(addOn?.quantity) || 1), 0)
+            : 0),
         0,
       );
       const savedCouponDiscount = Math.max(0, (Number(o.discount) || 0) - savedExtraDiscount);
@@ -5315,8 +5377,8 @@ export default function Orders() {
                           {orderSource(o).campaign && <p className="text-xs text-gray-500">{orderSource(o).campaign}</p>}
                         </td>
                         <td className="px-4 py-3">
-                          <p className="text-[#162B4D] font-medium text-sm">{(o.items ?? []).length} item{(o.items ?? []).length !== 1 ? "s" : ""}</p>
-                          <p className="text-xs text-gray-400 truncate max-w-[130px]">{(o.items ?? []).map((i: any) => i.name).join(", ")}</p>
+                          <p className="text-[#162B4D] font-medium text-sm">{orderLineCount(o.items ?? [])} item{orderLineCount(o.items ?? []) !== 1 ? "s" : ""}</p>
+                          <p className="text-xs text-gray-400 truncate max-w-[130px]">{orderItemSummary(o.items ?? [])}</p>
                         </td>
                         <td className="px-4 py-3">
                           <span className="font-bold text-[#162B4D]">{formatRupees(tot)}</span>
@@ -5430,7 +5492,7 @@ export default function Orders() {
                         {orderSource(o).campaign && <p className="text-xs text-gray-500">{orderSource(o).campaign}</p>}
                       </td>
                       <td className="px-3 py-4">
-                        {items.length === 0 ? (
+                       {items.length === 0 ? (
                           <span className="text-sm text-black">—</span>
                         ) : (
                           <div className="space-y-0.5 max-w-[220px]">
@@ -5457,6 +5519,15 @@ export default function Orders() {
                                       className="block text-[10px] text-gray-600 break-words"
                                     >
                                       Cut{detail.label ? ` · ${detail.label}` : ""}: {detail.methods.join(", ")}
+                                    </span>
+                                  ))}
+                                  {(Array.isArray(it.addOns) ? it.addOns : []).map((addOn: any, addOnIndex: number) => (
+                                    <span
+                                      key={`${String(addOn.addOnProductId ?? addOn.name)}-${addOnIndex}`}
+                                      data-testid={`text-order-addon-${String(o._id)}-${i}-${addOnIndex}`}
+                                      className="block break-words pl-2 text-[10px] font-medium text-emerald-700"
+                                    >
+                                      + {addOn.name} × {Number(addOn.quantity) || 1}
                                     </span>
                                   ))}
                                 </div>
@@ -8020,7 +8091,7 @@ export default function Orders() {
                       <span className="text-xs font-bold text-[#364F9F] uppercase tracking-widest">Order Items</span>
                     </div>
                     <span className="text-sm font-bold text-black">
-                      {(selectedOrder.items ?? []).length} item{(selectedOrder.items ?? []).length !== 1 ? "s" : ""}
+                      {orderLineCount(selectedOrder.items ?? [])} item{orderLineCount(selectedOrder.items ?? []) !== 1 ? "s" : ""}
                     </span>
                   </div>
                   <ul className="space-y-4">
@@ -8031,24 +8102,47 @@ export default function Orders() {
                       const showWeight = weightLabel && !itemNameIncludesWeight(String(item.name ?? ""), weightLabel);
                       const cuttingDetails = getOrderItemCuttingDetails(item);
                       return (
-                        <li key={i} className="flex items-center justify-between gap-3">
-                          <div className="min-w-0 flex-1">
-                            <p className="font-bold text-black text-base">{item.name}</p>
-                            {showWeight && (
-                              <p className="text-sm font-semibold text-[#364F9F] mt-0.5">Weight: {weightLabel}</p>
-                            )}
-                            {cuttingDetails.map((detail, detailIndex) => (
-                              <p
-                                key={`${detail.label}-${detailIndex}`}
-                                data-testid={`text-order-item-cutting-detail-${String(selectedOrder._id)}-${i}-${detailIndex}`}
-                                className="text-sm text-[#364F9F] mt-0.5"
-                              >
-                                Cutting{detail.label ? ` · ${detail.label}` : ""}: {detail.methods.join(", ")}
-                              </p>
-                            ))}
-                            <p className="text-sm font-medium text-black mt-0.5">{qty} × {formatRupees(Number(item.price))}</p>
+                        <li key={i} className="space-y-2">
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0 flex-1">
+                              <p className="font-bold text-black text-base">{item.name}</p>
+                              {showWeight && (
+                                <p className="text-sm font-semibold text-[#364F9F] mt-0.5">Weight: {weightLabel}</p>
+                              )}
+                              {cuttingDetails.map((detail, detailIndex) => (
+                                <p
+                                  key={`${detail.label}-${detailIndex}`}
+                                  data-testid={`text-order-item-cutting-detail-${String(selectedOrder._id)}-${i}-${detailIndex}`}
+                                  className="text-sm text-[#364F9F] mt-0.5"
+                                >
+                                  Cutting{detail.label ? ` · ${detail.label}` : ""}: {detail.methods.join(", ")}
+                                </p>
+                              ))}
+                              <p className="text-sm font-medium text-black mt-0.5">{qty} × {formatRupees(Number(item.price))}</p>
+                            </div>
+                            <span className="font-extrabold text-black text-base whitespace-nowrap">{formatRupees(lineTotal)}</span>
                           </div>
-                          <span className="font-extrabold text-black text-base whitespace-nowrap">{formatRupees(lineTotal)}</span>
+                          {(Array.isArray(item.addOns) ? item.addOns : []).map((addOn: any, addOnIndex: number) => {
+                            const addOnQuantity = Number(addOn.quantity) || 1;
+                            return (
+                              <div
+                                key={`${String(addOn.addOnProductId ?? addOn.name)}-${addOnIndex}`}
+                                data-testid={`text-order-addon-detail-${String(selectedOrder._id)}-${i}-${addOnIndex}`}
+                                className="ml-3 flex items-start justify-between gap-3 border-l-2 border-emerald-200 pl-3"
+                              >
+                                <div className="min-w-0">
+                                  <p className="text-sm font-semibold text-emerald-800">Add-on: {addOn.name}</p>
+                                  <p className="text-xs text-gray-600">
+                                    {addOnQuantity} × {formatRupees(Number(addOn.price))}
+                                    {addOn.weight ? ` · ${addOn.weight}` : ""}
+                                  </p>
+                                </div>
+                                <span className="text-sm font-bold text-emerald-800 whitespace-nowrap">
+                                  {formatRupees((Number(addOn.price) || 0) * addOnQuantity)}
+                                </span>
+                              </div>
+                            );
+                          })}
                         </li>
                       );
                     })}

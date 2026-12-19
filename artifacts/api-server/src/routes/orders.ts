@@ -3,6 +3,7 @@ import { deliveryConversionStatus, customerChangeConflict } from "../services/or
 import mongoose from "mongoose";
 import crypto from "node:crypto";
 import { getSubHubDbConnection } from "../db/sub-hub-connections.js";
+import { ensureDefaultAddOnProducts, validateAddOnSelections } from "../services/add-on-products.mjs";
 import { SubHub } from "../db/models/sub-hub.js";
 import { getCustomersConnection } from "../db/customers-connection.js";
 import { syncOrderBankPayments } from "./banking.js";
@@ -82,6 +83,42 @@ function canUsePosBulkWeightOverride(req: ScopedRequest, subHubId: unknown): boo
   const targetSubHubId = String(subHubId ?? "").trim();
   if (!scope || !targetSubHubId || scope.role === "delivery_person") return false;
   return scope.isMaster || scope.subHubIds.includes(targetSubHubId);
+}
+
+async function validateOrderAddOns(subHubId: unknown, items: any[]) {
+  const needsValidation = items.some((item) =>
+    item?.isAddOn === true || item?.addOns !== undefined,
+  );
+  if (!needsValidation) return { items };
+  const targetSubHubId = String(subHubId ?? "").trim();
+  if (!mongoose.isValidObjectId(targetSubHubId)) {
+    return { error: "A valid sub-hub is required for add-on products." };
+  }
+  const subHub = await SubHub.findById(targetSubHubId).select("dbName").lean() as any;
+  if (!subHub?.dbName) return { error: "The selected sub-hub has no product database." };
+  const connection = await getSubHubDbConnection(String(subHub.dbName));
+  const db = connection.db!;
+  await ensureDefaultAddOnProducts(db);
+
+  const parentIds = Array.from(new Set(items
+    .filter((item) => Array.isArray(item?.addOns) && item.addOns.length > 0)
+    .map((item) => String(item?.productId ?? "").trim())
+    .filter((id) => mongoose.isValidObjectId(id))));
+  const addOnIds = Array.from(new Set([
+    ...items.map((item) => String(item?.productId ?? "").trim()),
+    ...items.flatMap((item) => Array.isArray(item?.addOns)
+      ? item.addOns.map((addOn: any) => String(addOn?.addOnProductId ?? "").trim())
+      : []),
+  ].filter((id) => mongoose.isValidObjectId(id))));
+  const [products, addOns] = await Promise.all([
+    parentIds.length
+      ? db.collection("products").find({ _id: { $in: parentIds.map((id) => new mongoose.Types.ObjectId(id)) } }).toArray()
+      : Promise.resolve([]),
+    addOnIds.length
+      ? db.collection("addon_products").find({ _id: { $in: addOnIds.map((id) => new mongoose.Types.ObjectId(id)) } }).toArray()
+      : Promise.resolve([]),
+  ]);
+  return validateAddOnSelections(items, products, addOns);
 }
 
 /** Combines an existing filter with the scope filter. Returns null when the
@@ -1177,9 +1214,27 @@ router.get("/delivery-stats", async (req: ScopedRequest, res) => {
                 input: { $ifNull: ["$items", []] },
                 as: "i",
                 in: {
-                  $multiply: [
-                    { $ifNull: ["$$i.price", 0] },
-                    { $ifNull: ["$$i.quantity", 1] },
+                  $add: [
+                    {
+                      $multiply: [
+                        { $ifNull: ["$$i.price", 0] },
+                        { $ifNull: ["$$i.quantity", 1] },
+                      ],
+                    },
+                    {
+                      $sum: {
+                        $map: {
+                          input: { $ifNull: ["$$i.addOns", []] },
+                          as: "a",
+                          in: {
+                            $multiply: [
+                              { $ifNull: ["$$a.price", 0] },
+                              { $ifNull: ["$$a.quantity", 1] },
+                            ],
+                          },
+                        },
+                      },
+                    },
                   ],
                 },
               },
@@ -1439,7 +1494,7 @@ router.post("/", async (req: ScopedRequest, res) => {
     }
 
     const allowPosBulkWeightOverride = canUsePosBulkWeightOverride(req, subHubId);
-    const cleanItems: any[] = items.map((it: any) => ({
+    let cleanItems: any[] = items.map((it: any) => ({
       productId: it.productId ? String(it.productId) : undefined,
       name: String(it.name ?? "").trim(),
       price: Number(it.price) || 0,
@@ -1461,12 +1516,20 @@ router.post("/", async (req: ScopedRequest, res) => {
       ...(normalizeOrderCuttingMethods(it.cuttingMethods)?.length
         ? { cuttingMethods: normalizeOrderCuttingMethods(it.cuttingMethods) }
         : {}),
+      ...(it.isAddOn === true ? { isAddOn: true } : {}),
+      ...(it.addOns !== undefined ? { addOns: it.addOns } : {}),
     })).filter((it: any) => it.name);
 
     if (cleanItems.length === 0) {
       res.status(400).json({ error: "ValidationError", message: "Items must have a name" });
       return;
     }
+    const addOnValidation = await validateOrderAddOns(subHubId, cleanItems);
+    if (addOnValidation.error) {
+      res.status(400).json({ error: "AddOnValidationError", message: addOnValidation.error });
+      return;
+    }
+    cleanItems = addOnValidation.items;
     const salesModeError = await validateOrderProductSalesMode(subHubId, cleanItems, normalizedOrderType);
     if (salesModeError) {
       res.status(400).json({ error: "ValidationError", message: salesModeError });
@@ -1574,7 +1637,10 @@ router.post("/", async (req: ScopedRequest, res) => {
       }
     }
 
-    const computedSubtotal = cleanItems.reduce((s: number, i: any) => s + i.price * i.quantity, 0);
+    const computedSubtotal = cleanItems.reduce((sum: number, item: any) =>
+      sum + item.price * item.quantity + (Array.isArray(item.addOns)
+        ? item.addOns.reduce((addOnSum: number, addOn: any) => addOnSum + addOn.price * addOn.quantity, 0)
+        : 0), 0);
     const subTotalNum = computedSubtotal;
     const discountNum = Math.max(0, Number(discount) || 0);
     const slotChargeNum = DIRECT_ORDER_ONLY ? 0 : Math.max(0, Number(slotCharge) || 0);
@@ -2938,10 +3004,27 @@ router.put("/:id", async (req: ScopedRequest, res) => {
         ...(Array.isArray(it?.comboIncludes)
           ? { comboIncludes: normalizeOrderComboIncludes(it.comboIncludes) ?? [] }
           : {}),
+        ...(Array.isArray(it?.addOns)
+          ? {
+              addOns: it.addOns.map((addOn: any) => ({
+                addOnProductId: String(addOn?.addOnProductId ?? ""),
+                isAddOn: true,
+                name: String(addOn?.name ?? "").trim(),
+                description: String(addOn?.description ?? "").trim(),
+                price: Math.max(0, Number(addOn?.price) || 0),
+                quantity: Math.max(1, Number(addOn?.quantity) || 1),
+                unit: String(addOn?.unit ?? addOn?.weight ?? "").trim(),
+                weight: String(addOn?.weight ?? addOn?.unit ?? "").trim(),
+                imageUrl: String(addOn?.imageUrl ?? "").trim(),
+              })),
+            }
+          : {}),
         };
       }).filter((it: any) => it.name && it.quantity > 0);
       const computedSubtotal = update.items.reduce(
-        (sum: number, item: any) => sum + item.price * item.quantity,
+        (sum: number, item: any) => sum + item.price * item.quantity + (Array.isArray(item.addOns)
+          ? item.addOns.reduce((addOnSum: number, addOn: any) => addOnSum + addOn.price * addOn.quantity, 0)
+          : 0),
         0,
       );
       update.subtotal = computedSubtotal;
@@ -2988,7 +3071,10 @@ router.put("/:id", async (req: ScopedRequest, res) => {
       let totalNum = total !== undefined ? (Number(total) || 0) : (Number(existing?.total) || 0);
       if (total === undefined && totalNum <= 0 && Array.isArray(existing?.items)) {
         totalNum = existing.items.reduce(
-          (s: number, i: any) => s + (Number(i.price) || 0) * (Number(i.quantity) || 1),
+          (s: number, i: any) => s + (Number(i.price) || 0) * (Number(i.quantity) || 1) + (Array.isArray(i.addOns)
+            ? i.addOns.reduce((addOnSum: number, addOn: any) =>
+              addOnSum + (Number(addOn?.price) || 0) * (Number(addOn?.quantity) || 1), 0)
+            : 0),
           0
         );
         update.total = totalNum;

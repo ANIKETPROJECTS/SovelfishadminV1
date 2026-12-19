@@ -22,6 +22,7 @@ import paymentTypesRouter from "./payment-types";
 import fishCalculatorRouter from "./fish-calculator";
 import liveChatRouter from "./live-chat";
 import razorpayPaymentsRouter from "./razorpay-payments";
+import publicAddOnProductsRouter from "./public-add-on-products.js";
 import locationSearchRouter from "./location-search";
 import orderVoiceNotesRouter from "./order-voice-notes";
 import { porterJobsAdminRouter, porterJobsWorkerRouter } from "./porter-jobs";
@@ -29,6 +30,7 @@ import { porterJobsAdminRouter, porterJobsWorkerRouter } from "./porter-jobs";
 const router: IRouter = Router();
 
 router.use(healthRouter);
+router.use("/public", publicAddOnProductsRouter);
 router.use("/auth", authRouter);
 router.use("/super-hubs", superHubsRouter);
 router.use("/sub-hubs", subHubsRouter);

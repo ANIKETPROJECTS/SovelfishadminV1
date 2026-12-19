@@ -41,6 +41,7 @@ import { uploadImageFile } from "@/lib/image-upload";
 import { BannerVideosTab } from "@/components/BannerVideosTab";
 import { AudioRecordingsTab } from "@/components/AudioRecordingsTab";
 import { BulkOffersTab } from "@/components/bulk-offers-tab";
+import { AddOnProductsTab } from "@/components/add-on-products-tab";
 import { ProductVariantsManager, type ProductVariantsManagerHandle } from "@/components/product-variants-manager";
 import { formatVariantLabelWithUnit, normalizeProductUnit } from "@/lib/product-units";
 import {
@@ -168,7 +169,7 @@ async function apiFetch(path: string, options?: RequestInit) {
   return res.json();
 }
 
-type Tab = "products" | "categories" | "combos" | "bulkOffers" | "coupons" | "carousels" | "audioRecordings" | "sections" | "timeslots" | "cityAreas";
+type Tab = "products" | "addOnProducts" | "categories" | "combos" | "bulkOffers" | "coupons" | "carousels" | "audioRecordings" | "sections" | "timeslots" | "cityAreas";
 type Layout = "list" | "grid";
 
 type BatchForm = {
@@ -211,6 +212,7 @@ function generateNextBatchNumber(productName: string, existingBatches: { batchNu
 // current sub-hub interface while scheduling is disabled.
 const TABS = ([
   { key: "products", label: "Products", icon: Package },
+  { key: "addOnProducts", label: "Add-on Products", icon: ShoppingBag },
   { key: "categories", label: "Categories", icon: Tag },
   { key: "combos", label: "Combos", icon: ShoppingBag },
   { key: "bulkOffers", label: "Bulk Offers", icon: SlidersHorizontal },
@@ -607,6 +609,7 @@ export default function SubHubMenuAdmin() {
 
   const statCards = [
     { label: "Products", value: stats?.products ?? 0, img: iconMenuProducts },
+    { label: "Add-on Products", value: stats?.addOnProducts ?? 0, icon: ShoppingBag },
     { label: "Categories", value: stats?.categories ?? 0, img: iconMenuCategories },
     { label: "Combos", value: stats?.combos ?? 0, img: iconMenuCombos },
     { label: "Bulk Offers", value: stats?.bulkOffers ?? 0, icon: SlidersHorizontal },
@@ -668,7 +671,7 @@ export default function SubHubMenuAdmin() {
         </div>
       )}
 
-      <div className={`grid grid-cols-4 ${TIMESLOT_FEATURE_ENABLED ? "md:grid-cols-8 xl:grid-cols-10" : "md:grid-cols-7 xl:grid-cols-9"} gap-3`}>
+      <div className={`grid grid-cols-4 ${TIMESLOT_FEATURE_ENABLED ? "md:grid-cols-8 xl:grid-cols-11" : "md:grid-cols-7 xl:grid-cols-10"} gap-3`}>
         {loadingStats
           ? Array.from({ length: statCards.length }, (_, i) => i + 1).map((i) => <Skeleton key={i} className="h-24 rounded-xl" />)
           : statCards.map(({ label, value, img, icon: Icon }) => (
@@ -688,6 +691,7 @@ export default function SubHubMenuAdmin() {
       <div className="bg-white rounded-xl border border-gray-100 shadow-sm overflow-hidden" style={{ fontFamily: "Poppins, sans-serif" }}>
         <div className="p-5">
           {!statsError && tab === "products" && <ProductsTab subHubId={subHubId} onSetExcel={setExcelBar} />}
+          {!statsError && tab === "addOnProducts" && <AddOnProductsTab subHubId={subHubId} />}
           {!statsError && tab === "categories" && <CategoriesTab subHubId={subHubId} onRefreshStats={loadStats} onSetExcel={setExcelBar} />}
           {!statsError && tab === "combos" && <CombosTab subHubId={subHubId} onSetExcel={setExcelBar} />}
           {!statsError && tab === "bulkOffers" && <BulkOffersTab subHubId={subHubId} />}

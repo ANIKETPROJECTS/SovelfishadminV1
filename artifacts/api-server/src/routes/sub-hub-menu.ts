@@ -14,6 +14,10 @@ import {
   resolveProductAvailability,
 } from "../services/product-availability.mjs";
 import { normalizeOfferBulkItems } from "../services/offer-bulk-section.mjs";
+import {
+  ensureDefaultAddOnProducts,
+  normalizeAddOnProductPayload,
+} from "../services/add-on-products.mjs";
 import bannerVideosRouter from "./sub-hub-banner-videos.js";
 import audioRecordingsRouter from "./sub-hub-audio-recordings.js";
 import {
@@ -220,7 +224,8 @@ router.get("/stats", async (req, res) => {
     const db = ctx.conn.db!;
     await ensureCityAreasInitialized(db);
     await migrateLegacyBulkOffers(db);
-    const [products, categories, coupons, combos, bulkOffers, carousels, cityAreas, sections, timeslots] = await Promise.all([
+    await ensureDefaultAddOnProducts(db);
+    const [products, categories, coupons, combos, bulkOffers, carousels, cityAreas, sections, timeslots, addOnProducts] = await Promise.all([
       db.collection("products").countDocuments({ isDailyWholeFish: { $ne: true } }),
       db.collection("categories").countDocuments(),
       db.collection("coupons").countDocuments(),
@@ -230,6 +235,7 @@ router.get("/stats", async (req, res) => {
       db.collection("city_areas").countDocuments(),
       db.collection("sections").countDocuments(),
       db.collection("timeslots").countDocuments(),
+      db.collection("addon_products").countDocuments(),
     ]);
     let bannerVideos = 0;
     try {
@@ -249,10 +255,106 @@ router.get("/stats", async (req, res) => {
     } catch (err) {
       req.log.warn({ err }, "Could not count audio recordings for sub hub stats");
     }
-    res.json({ stats: { products, categories, combos, bulkOffers, coupons, carousels, bannerVideos, audioRecordings, cityAreas, sections, timeslots, dbName: ctx.sub.dbName } });
+    res.json({ stats: { products, categories, combos, bulkOffers, coupons, carousels, bannerVideos, audioRecordings, cityAreas, sections, timeslots, addOnProducts, dbName: ctx.sub.dbName } });
   } catch (err) {
     req.log.error({ err }, "Failed to get sub hub menu stats");
     res.status(500).json({ error: "InternalError", message: "Failed to get stats" });
+  }
+});
+
+// ─── ADD-ON PRODUCTS ──────────────────────────────────────────────────────────
+router.get("/add-on-products", async (req, res) => {
+  try {
+    const ctx = await getSubHubDb(req.params.id, res, req as ScopedRequest);
+    if (!ctx) return;
+    const db = ctx.conn.db!;
+    await ensureDefaultAddOnProducts(db);
+    const [addOnProducts, categoryDocs, productCategories] = await Promise.all([
+      db.collection("addon_products").find({}).sort({ sortOrder: 1, name: 1 }).toArray(),
+      db.collection("categories").find({}).project({ name: 1 }).sort({ sortOrder: 1, name: 1 }).toArray(),
+      db.collection("products").distinct("category", { isDailyWholeFish: { $ne: true } }),
+    ]);
+    const categories = Array.from(new Set([
+      ...categoryDocs.map((category: any) => String(category?.name ?? "").trim()),
+      ...productCategories.map((category: any) => String(category ?? "").trim()),
+      ...addOnProducts.flatMap((product: any) => Array.isArray(product.compatibleCategories) ? product.compatibleCategories : []),
+    ].filter(Boolean)));
+    res.json({ addOnProducts, categories });
+  } catch (err) {
+    req.log.error({ err }, "Failed to get add-on products");
+    res.status(500).json({ error: "InternalError", message: "Failed to fetch add-on products" });
+  }
+});
+
+router.post("/add-on-products", async (req, res) => {
+  try {
+    const ctx = await getSubHubDb(req.params.id, res, req as ScopedRequest);
+    if (!ctx) return;
+    const normalized = normalizeAddOnProductPayload(req.body);
+    if (normalized.error) {
+      res.status(400).json({ error: "ValidationError", message: normalized.error });
+      return;
+    }
+    const now = new Date();
+    const doc = { ...normalized.value, createdAt: now, updatedAt: now };
+    const result = await ctx.conn.db!.collection("addon_products").insertOne(doc);
+    res.status(201).json({ addOnProduct: { ...doc, _id: result.insertedId } });
+  } catch (err) {
+    req.log.error({ err }, "Failed to create add-on product");
+    res.status(500).json({ error: "InternalError", message: "Failed to create add-on product" });
+  }
+});
+
+router.put("/add-on-products/:addOnProductId", async (req, res) => {
+  try {
+    const ctx = await getSubHubDb(req.params.id, res, req as ScopedRequest);
+    if (!ctx) return;
+    const productId = toId(req.params.addOnProductId);
+    if (!productId) {
+      res.status(400).json({ error: "InvalidId", message: "Invalid add-on product ID." });
+      return;
+    }
+    const collection = ctx.conn.db!.collection("addon_products");
+    const existing = await collection.findOne({ _id: productId });
+    if (!existing) {
+      res.status(404).json({ error: "NotFound", message: "Add-on product not found." });
+      return;
+    }
+    const normalized = normalizeAddOnProductPayload({ ...existing, ...req.body });
+    if (normalized.error) {
+      res.status(400).json({ error: "ValidationError", message: normalized.error });
+      return;
+    }
+    const result = await collection.findOneAndUpdate(
+      { _id: productId },
+      { $set: { ...normalized.value, updatedAt: new Date() } },
+      { returnDocument: "after" },
+    );
+    res.json({ addOnProduct: result });
+  } catch (err) {
+    req.log.error({ err }, "Failed to update add-on product");
+    res.status(500).json({ error: "InternalError", message: "Failed to update add-on product" });
+  }
+});
+
+router.delete("/add-on-products/:addOnProductId", async (req, res) => {
+  try {
+    const ctx = await getSubHubDb(req.params.id, res, req as ScopedRequest);
+    if (!ctx) return;
+    const productId = toId(req.params.addOnProductId);
+    if (!productId) {
+      res.status(400).json({ error: "InvalidId", message: "Invalid add-on product ID." });
+      return;
+    }
+    const result = await ctx.conn.db!.collection("addon_products").deleteOne({ _id: productId });
+    if (!result.deletedCount) {
+      res.status(404).json({ error: "NotFound", message: "Add-on product not found." });
+      return;
+    }
+    res.json({ message: "Add-on product deleted", addOnProductId: String(productId) });
+  } catch (err) {
+    req.log.error({ err }, "Failed to delete add-on product");
+    res.status(500).json({ error: "InternalError", message: "Failed to delete add-on product" });
   }
 });
 
