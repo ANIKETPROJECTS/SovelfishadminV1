@@ -1317,6 +1317,25 @@ function comboAvailableQuantity(combo: any, products: any[]): number {
   })));
 }
 
+function normalizePosAddOnCategory(value: unknown): string {
+  return String(value ?? "")
+    .normalize("NFKC")
+    .trim()
+    .toLocaleLowerCase("en-IN")
+    .replace(/[\s_-]+/g, " ");
+}
+
+function getPosCompatibleAddOns(product: any, addOnProducts: any[]): any[] {
+  const category = normalizePosAddOnCategory(product?.category);
+  if (!category) return [];
+  return addOnProducts.filter((addOn) =>
+    addOn?.isEnabled !== false &&
+    addOn?.isAvailable !== false &&
+    (Array.isArray(addOn?.compatibleCategories) ? addOn.compatibleCategories : [])
+      .some((compatibleCategory: unknown) => normalizePosAddOnCategory(compatibleCategory) === category),
+  );
+}
+
 // ─── MAIN PAGE ─────────────────────────────────────────────────────────────────
 export default function Orders() {
   const { toast } = useToast();
@@ -1618,6 +1637,9 @@ export default function Orders() {
   const [selectedSubHubId, setSelectedSubHubId] = useState<string>("");
   const [subHubCityAreas, setSubHubCityAreas] = useState<any[]>([]);
   const [subHubProducts, setSubHubProducts] = useState<any[]>([]);
+  const [subHubAddOnProducts, setSubHubAddOnProducts] = useState<any[]>([]);
+  const [loadingPosAddOns, setLoadingPosAddOns] = useState(false);
+  const [posAddOnLoadError, setPosAddOnLoadError] = useState("");
   const [subHubCombos, setSubHubCombos] = useState<any[]>([]);
   const [batchManagerProduct, setBatchManagerProduct] = useState<{
     productId: string;
@@ -2001,6 +2023,7 @@ export default function Orders() {
   useEffect(() => {
     if (!selectedSubHubId) {
       setSubHubProducts([]); setSubHubCombos([]); setCoupons([]); setTimeslots([]);
+      setSubHubAddOnProducts([]);
       setSubHubCityAreas([]);
       setAppliedCouponIds([]); setSelectedTimeslotId("");
       return;
@@ -2027,6 +2050,32 @@ export default function Orders() {
     setSelectedProducts([]);
     setAppliedCouponIds([]); setCouponCode(""); setCouponError("");
     setSelectedTimeslotId("");
+  }, [selectedSubHubId]);
+
+  useEffect(() => {
+    if (!selectedSubHubId) {
+      setSubHubAddOnProducts([]);
+      setPosAddOnLoadError("");
+      setLoadingPosAddOns(false);
+      return;
+    }
+    let active = true;
+    setLoadingPosAddOns(true);
+    setPosAddOnLoadError("");
+    setSubHubAddOnProducts([]);
+    apiFetch(`/api/sub-hubs/${selectedSubHubId}/menu/add-on-products`)
+      .then((d) => {
+        if (active) setSubHubAddOnProducts(Array.isArray(d.addOnProducts) ? d.addOnProducts : []);
+      })
+      .catch((error: any) => {
+        if (!active) return;
+        setSubHubAddOnProducts([]);
+        setPosAddOnLoadError(error?.message || "Could not load add-on products.");
+      })
+      .finally(() => {
+        if (active) setLoadingPosAddOns(false);
+      });
+    return () => { active = false; };
   }, [selectedSubHubId]);
 
   // Area/city charges are managed per sub-hub in MongoDB.
@@ -2215,6 +2264,51 @@ export default function Orders() {
     setSelectedProducts((current) => current.map((item, index) => index === cartIndex
       ? { ...item, bulkWeightStepGrams: rawValue }
       : item));
+  };
+
+  const addPosAddOn = (cartIndex: number, addOn: any) => {
+    const addOnProductId = String(addOn?._id ?? "");
+    if (!addOnProductId) return;
+    setSelectedProducts((current) => current.map((item, index) => {
+      if (index !== cartIndex) return item;
+      const addOns = Array.isArray(item.addOns) ? item.addOns : [];
+      const existing = addOns.find((entry) => String(entry.addOnProductId ?? "") === addOnProductId);
+      if (existing) {
+        return {
+          ...item,
+          addOns: addOns.map((entry) => entry === existing
+            ? { ...entry, quantity: Math.min(99, (Number(entry.quantity) || 1) + 1) }
+            : entry),
+        };
+      }
+      return {
+        ...item,
+        addOns: [...addOns, {
+          addOnProductId,
+          isAddOn: true,
+          name: String(addOn.name ?? ""),
+          description: String(addOn.description ?? ""),
+          price: Number(addOn.price) || 0,
+          quantity: 1,
+          unit: String(addOn.weight ?? ""),
+          weight: String(addOn.weight ?? ""),
+          imageUrl: String(addOn.imageUrl ?? ""),
+        }],
+      };
+    }));
+  };
+
+  const adjustPosAddOnQuantity = (cartIndex: number, addOnProductId: string, delta: number) => {
+    setSelectedProducts((current) => current.map((item, index) => {
+      if (index !== cartIndex) return item;
+      const addOns = Array.isArray(item.addOns) ? item.addOns : [];
+      const updatedAddOns = addOns
+        .map((entry) => String(entry.addOnProductId ?? "") === addOnProductId
+          ? { ...entry, quantity: (Number(entry.quantity) || 1) + delta }
+          : entry)
+        .filter((entry) => Number(entry.quantity) > 0);
+      return { ...item, addOns: updatedAddOns };
+    }));
   };
 
   const isCouponApplicable = useCallback((c: any): boolean => {
@@ -6574,6 +6668,7 @@ export default function Orders() {
                     const inventoryBatchId = p.posInventoryBatchId ? String(p.posInventoryBatchId) : undefined;
                     const bulkWeightKg = Number(p.posBulkWeightKg) > 0 ? Number(p.posBulkWeightKg) : undefined;
                     const displayName = p.posDisplayName ?? (p.variantLabel ? `${p.name} (${p.variantLabel})` : p.name);
+                    const compatibleAddOns = p.isCombo ? [] : getPosCompatibleAddOns(p, subHubAddOnProducts);
                     const cartItemIndex = selectedProducts.findIndex((sp) => {
                       if (sp.productId !== pid) return false;
                       if (inventoryBatchId) return sp.inventoryBatchId === inventoryBatchId;
@@ -6682,6 +6777,14 @@ export default function Orders() {
                         )}
                         <div className="p-2.5 flex flex-col flex-1">
                           <p className="text-sm font-medium text-[#162B4D] leading-snug line-clamp-2 min-h-[2.5rem]">{displayName}</p>
+                          {compatibleAddOns.length > 0 && (
+                            <p
+                              data-testid={`text-pos-addons-available-${pid}`}
+                              className="text-[10px] font-semibold text-emerald-700 leading-4"
+                            >
+                              {compatibleAddOns.length} add-on{compatibleAddOns.length === 1 ? "" : "s"} available
+                            </p>
+                          )}
                           <p className="text-xs text-gray-400 uppercase tracking-wide truncate h-4">
                             {p.posFishWeightKg != null
                               ? `${p.posFishWeightKg} kg · whole fish${p.posIncompleteFishCount > 0 ? ` · ${p.posIncompleteFishCount} need details` : ""}`
@@ -7510,6 +7613,15 @@ export default function Orders() {
                   <span className="text-[11px] font-bold text-[#F05B4E]">{totalItemCount} item{totalItemCount !== 1 ? "s" : ""}</span>
                 )}
               </div>
+              {posAddOnLoadError && (
+                <p
+                  role="alert"
+                  data-testid="status-pos-addon-load-error"
+                  className="mx-3 mt-2 rounded-md border border-red-200 bg-red-50 px-2 py-1.5 text-[10px] text-red-700"
+                >
+                  Add-on options could not be loaded: {posAddOnLoadError}
+                </p>
+              )}
               <div className="flex-1 overflow-y-auto">
                 {selectedProducts.length === 0 ? (
                   <div className="flex flex-col items-center justify-center h-full text-center px-4">
@@ -7523,6 +7635,13 @@ export default function Orders() {
                   <div className="px-3 py-2 space-y-0">
                     {selectedProducts.map((p, cartIndex) => {
                       const lineKey = posCartLineKey(p.productId, p.inventoryBatchId, p.bulkWeightKg);
+                      const cartCatalogProduct = subHubProducts.find((product) => String(product._id) === p.productId);
+                      const compatibleAddOns = p.isCombo ? [] : getPosCompatibleAddOns(cartCatalogProduct, subHubAddOnProducts);
+                      const selectedAddOns = Array.isArray(p.addOns) ? p.addOns : [];
+                      const compatibleAddOnIds = new Set(compatibleAddOns.map((addOn) => String(addOn._id)));
+                      const unavailableSelectedAddOns = loadingPosAddOns ? [] : selectedAddOns.filter((addOn) =>
+                        !compatibleAddOnIds.has(String(addOn.addOnProductId ?? "")),
+                      );
                       const catalogCuttingMethods = subHubProducts.find((product) => String(product._id) === p.productId)?.cuttingMethods;
                       const availableCuttingMethods = Array.from(new Set([
                         ...(Array.isArray(catalogCuttingMethods) ? catalogCuttingMethods : []),
@@ -7594,6 +7713,97 @@ export default function Orders() {
                                   </label>
                                 ))}
                               </div>
+                            </div>
+                          )}
+                          {(loadingPosAddOns || compatibleAddOns.length > 0 || unavailableSelectedAddOns.length > 0) && (
+                            <div
+                              data-testid={`section-pos-addons-${lineKey}`}
+                              className="mt-2 rounded-md border border-emerald-100 bg-emerald-50/50 px-2 py-2"
+                            >
+                              <p className="mb-1.5 text-[10px] font-semibold text-emerald-800">Add-ons · quantity is separate</p>
+                              {loadingPosAddOns ? (
+                                <p className="text-[10px] text-gray-500">Loading compatible add-ons…</p>
+                              ) : (
+                              <div className="space-y-1.5">
+                                {compatibleAddOns.map((addOn) => {
+                                  const addOnId = String(addOn._id);
+                                  const selectedAddOn = selectedAddOns.find((entry) =>
+                                    String(entry.addOnProductId ?? "") === addOnId,
+                                  );
+                                  const addOnQuantity = Number(selectedAddOn?.quantity) || 1;
+                                  return (
+                                    <div
+                                      key={addOnId}
+                                      data-testid={`row-pos-addon-${lineKey}-${addOnId}`}
+                                      className="flex items-center justify-between gap-2 rounded bg-white px-2 py-1.5"
+                                    >
+                                      <div className="min-w-0">
+                                        <p className="truncate text-[10px] font-semibold text-[#162B4D]">{addOn.name}</p>
+                                        <p className="text-[10px] text-gray-500">
+                                          ₹{(Number(addOn.price) || 0).toLocaleString("en-IN")}
+                                          {addOn.weight ? ` · ${addOn.weight}` : ""}
+                                        </p>
+                                      </div>
+                                      {selectedAddOn ? (
+                                        <div className="flex flex-shrink-0 items-center overflow-hidden rounded border border-emerald-200">
+                                          <button
+                                            type="button"
+                                            data-testid={`button-pos-addon-decrease-${lineKey}-${addOnId}`}
+                                            aria-label={`Remove one ${addOn.name}`}
+                                            onClick={() => adjustPosAddOnQuantity(cartIndex, addOnId, -1)}
+                                            className="h-6 w-6 bg-white text-sm font-bold text-gray-600 hover:bg-emerald-50"
+                                          >−</button>
+                                          <span
+                                            data-testid={`text-pos-addon-quantity-${lineKey}-${addOnId}`}
+                                            className="min-w-5 text-center text-[10px] font-bold text-emerald-800"
+                                          >{addOnQuantity}</span>
+                                          <button
+                                            type="button"
+                                            data-testid={`button-pos-addon-increase-${lineKey}-${addOnId}`}
+                                            aria-label={`Add one ${addOn.name}`}
+                                            disabled={addOnQuantity >= 99}
+                                            onClick={() => adjustPosAddOnQuantity(cartIndex, addOnId, 1)}
+                                            className="h-6 w-6 bg-white text-sm font-bold text-gray-600 hover:bg-emerald-50 disabled:opacity-40"
+                                          >+</button>
+                                        </div>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          data-testid={`button-pos-addon-add-${lineKey}-${addOnId}`}
+                                          onClick={() => addPosAddOn(cartIndex, addOn)}
+                                          className="flex-shrink-0 rounded border border-emerald-300 px-2 py-1 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-50"
+                                        >Add</button>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                                {unavailableSelectedAddOns.map((addOn, addOnIndex) => {
+                                  const addOnId = String(addOn.addOnProductId ?? "");
+                                  return (
+                                    <div
+                                      key={`${addOnId || addOn.name}-${addOnIndex}`}
+                                      className="flex items-center justify-between gap-2 rounded border border-amber-200 bg-amber-50 px-2 py-1.5"
+                                    >
+                                      <p className="min-w-0 truncate text-[10px] text-amber-800">
+                                        {addOn.name} is no longer available for this product.
+                                      </p>
+                                      <button
+                                        type="button"
+                                        data-testid={`button-pos-addon-remove-unavailable-${lineKey}-${addOnIndex}`}
+                                        onClick={() => {
+                                          setSelectedProducts((current) => current.map((item, index) =>
+                                            index === cartIndex
+                                              ? { ...item, addOns: (Array.isArray(item.addOns) ? item.addOns : []).filter((_, indexInItem) => indexInItem !== selectedAddOns.indexOf(addOn)) }
+                                              : item,
+                                          ));
+                                        }}
+                                        className="flex-shrink-0 text-[10px] font-semibold text-amber-900 underline"
+                                      >Remove</button>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                              )}
                             </div>
                           )}
                           {bulkWeightKg > 0 && (
