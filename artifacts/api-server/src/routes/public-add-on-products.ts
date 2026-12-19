@@ -3,7 +3,6 @@ import mongoose from "mongoose";
 import { SubHub } from "../db/models/sub-hub.js";
 import { getSubHubDbConnection } from "../db/sub-hub-connections.js";
 import {
-  ensureDefaultAddOnProducts,
   getEligibleAddOnProducts,
   validateAddOnSelections,
 } from "../services/add-on-products.mjs";
@@ -22,8 +21,7 @@ async function getSubHubDatabase(subHubId: unknown, res: any) {
     return null;
   }
   const connection = await getSubHubDbConnection(String(subHub.dbName));
-  await ensureDefaultAddOnProducts(connection.db!);
-  return connection.db!;
+  return { subHubId: id, db: connection.db! };
 }
 
 function parseIds(value: unknown): string[] | null {
@@ -42,12 +40,13 @@ router.get("/sub-hubs/:subHubId/add-on-products", async (req, res) => {
       res.status(400).json({ error: "ValidationError", message: "Provide up to 50 valid main product IDs." });
       return;
     }
+    const subHubDatabase = await getSubHubDatabase(req.params.subHubId, res);
+    if (!subHubDatabase) return;
     if (mainProductIds.length === 0) {
-      res.json({ addOnProducts: [] });
+      res.json({ subHubId: subHubDatabase.subHubId, addOnProducts: [] });
       return;
     }
-    const db = await getSubHubDatabase(req.params.subHubId, res);
-    if (!db) return;
+    const { db, subHubId } = subHubDatabase;
     const productObjectIds = mainProductIds.map((id) => new mongoose.Types.ObjectId(id));
     const [products, addOns] = await Promise.all([
       db.collection("products").find({
@@ -60,14 +59,14 @@ router.get("/sub-hubs/:subHubId/add-on-products", async (req, res) => {
     const eligible = getEligibleAddOnProducts(addOns, products).map((addOn: any) => ({
       id: String(addOn._id),
       name: String(addOn.name ?? ""),
-      description: String(addOn.description ?? ""),
+      description: addOn.description ? String(addOn.description) : null,
       price: Number(addOn.price) || 0,
       weight: String(addOn.weight ?? ""),
-      imageUrl: String(addOn.imageUrl ?? ""),
+      imageUrl: addOn.imageUrl ? String(addOn.imageUrl) : null,
       compatibleCategories: Array.isArray(addOn.compatibleCategories) ? addOn.compatibleCategories : [],
       standalonePurchaseAllowed: false,
     }));
-    res.json({ addOnProducts: eligible });
+    res.json({ subHubId, addOnProducts: eligible });
   } catch (err) {
     req.log.error({ err }, "Failed to get eligible public add-on products");
     res.status(500).json({ error: "InternalError", message: "Could not load eligible add-on products." });
@@ -83,8 +82,9 @@ router.post("/sub-hubs/:subHubId/add-on-products/validate", async (req, res) => 
       res.status(400).json({ error: "ValidationError", message: "Provide 1 to 100 cart items." });
       return;
     }
-    const db = await getSubHubDatabase(req.params.subHubId, res);
-    if (!db) return;
+    const subHubDatabase = await getSubHubDatabase(req.params.subHubId, res);
+    if (!subHubDatabase) return;
+    const { db } = subHubDatabase;
 
     const mainIds = Array.from(new Set(items
       .map((item: any) => String(item?.productId ?? "").trim())
