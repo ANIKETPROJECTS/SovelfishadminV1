@@ -17,7 +17,12 @@ import {
 import { requireAuth } from "../middlewares/auth.js";
 import { loadScope, type ScopedRequest } from "../middlewares/scope.js";
 import { HubUser } from "../db/models/hub-user.js";
-import { sendOrderConfirmed, sendOutForDelivery, sendOrderCancelled } from "../services/whatsapp.js";
+import {
+  sendOrderConfirmed,
+  sendOutForDelivery,
+  sendOrderDelivered,
+  sendOrderCancelled,
+} from "../services/meta-whatsapp-order-notifications.js";
 import {
   createBorzoBatchOrder,
   createBorzoOrder,
@@ -2150,14 +2155,7 @@ router.post("/dispatch-by-qr", async (req: ScopedRequest, res) => {
     // "Out for Delivery" from the admin panel.
     (async () => {
       try {
-        let dpPhone = "";
-        try {
-          const dp = await HubUser.findById(String(req.admin.adminId), { phone: 1 }).lean();
-          dpPhone = String((dp as any)?.phone ?? "").trim();
-        } catch (e) {
-          req.log.warn({ err: e }, "[WhatsApp] Could not fetch delivery person phone for QR dispatch");
-        }
-        await sendOutForDelivery(updated, dpPhone, req.log);
+        await sendOutForDelivery(updated, req.log);
       } catch (e) {
         req.log.error({ err: e }, "[WhatsApp] QR out-for-delivery notification error");
       }
@@ -2408,6 +2406,13 @@ router.post("/:id/borzo-refresh", async (req: ScopedRequest, res) => {
           deliveryDeliveredAt: linkedOrder.deliveryDeliveredAt ?? deliveredAt,
           updatedAt: refreshedAt,
         };
+        void sendOrderDelivered(deliveredOrder, req.log).catch((notificationError) => {
+          req.log.error({
+            err: notificationError,
+            appOrderId: linkedOrder.orderId,
+            borzoOrderId,
+          }, "Failed to send delivery-completed WhatsApp notification");
+        });
 
         try {
           const wasDeducted = linkedOrder.inventoryDeducted === true;
@@ -3867,26 +3872,9 @@ router.put("/:id", async (req: ScopedRequest, res) => {
           if (newStatus === "confirmed") {
             await sendOrderConfirmed(orderDoc, req.log);
           } else if (newStatus === "out_for_delivery") {
-            // Look up the delivery person's phone from hub_users.
-            let dpPhone = "";
-            if (orderDoc.assignedDeliveryPersonId) {
-              try {
-                const dp = await HubUser.findById(
-                  orderDoc.assignedDeliveryPersonId,
-                  { phone: 1 }
-                ).lean();
-                dpPhone = String((dp as any)?.phone ?? "").trim();
-              } catch (e) {
-                req.log.warn({ err: e }, "[WhatsApp] Could not fetch delivery person phone");
-              }
-            }
-
-            // Note: WhatsApp out-for-delivery notifications no longer include a
-            // Razorpay payment link (removed per product decision — same template
-            // is used for both COD and UPI orders now), so the payment link is
-            // no longer auto-generated here.
-
-            await sendOutForDelivery(orderDoc, dpPhone, req.log);
+            await sendOutForDelivery(orderDoc, req.log);
+          } else if (newStatus === "delivered") {
+            await sendOrderDelivered(orderDoc, req.log);
           } else if (newStatus === "cancelled") {
             // Merge the cancellationReason from the update body (may not be on result yet).
             const cancelDoc = {
@@ -3900,42 +3888,6 @@ router.put("/:id", async (req: ScopedRequest, res) => {
           req.log.error({ err: e }, "[WhatsApp] Notification error");
         }
       })();
-    }
-
-    // Re-send out-for-delivery WhatsApp when the delivery person is changed
-    // on an order that is already "out_for_delivery" (e.g. express order where
-    // the admin swaps Porter for an in-house person after the initial notification).
-    {
-      const prevAssigned = String(prev.assignedDeliveryPersonId ?? "");
-      const newAssigned = String(update.assignedDeliveryPersonId ?? prevAssigned);
-      const currentStatus = String((result as any).status ?? "");
-      const deliveryPersonChanged =
-        assignedDeliveryPersonId !== undefined && newAssigned !== prevAssigned;
-      const assignedRealPerson = !!newAssigned && newAssigned !== "porter_delivery";
-      const orderIsOfd = currentStatus === "out_for_delivery";
-      // Don't double-fire when status ALSO changed to out_for_delivery in this same request
-      const statusJustBecameOfd =
-        status !== undefined &&
-        String(status) === "out_for_delivery" &&
-        String(prev.status ?? "") !== "out_for_delivery";
-
-      if (deliveryPersonChanged && assignedRealPerson && orderIsOfd && !statusJustBecameOfd) {
-        const orderDoc = result as any;
-        (async () => {
-          try {
-            let dpPhone = "";
-            try {
-              const dp = await HubUser.findById(newAssigned, { phone: 1 }).lean();
-              dpPhone = String((dp as any)?.phone ?? "").trim();
-            } catch (e) {
-              req.log.warn({ err: e }, "[WhatsApp] Could not fetch delivery person phone for re-notification");
-            }
-            await sendOutForDelivery(orderDoc, dpPhone, req.log);
-          } catch (e) {
-            req.log.error({ err: e }, "[WhatsApp] Re-notification error on delivery person change");
-          }
-        })();
-      }
     }
 
     // Sync timeslot order counts to MongoDB after any status change on a slot order.

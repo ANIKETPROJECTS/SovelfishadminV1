@@ -3,6 +3,11 @@ export function buildPaymentTemplateVariables(
   values: { customerName?: unknown; amount?: unknown; orderId?: unknown },
 ): string[];
 
+export function buildOrderTemplateVariables(
+  templateName: "order_confirmed" | "order_out_for_delivery" | "order_delivered" | "order_cancelled",
+  values: { customerName?: unknown; amount?: unknown; orderId?: unknown; items?: unknown },
+): string[];
+
 export function buildMetaWhatsAppTemplatePayload(input: {
   to: string;
   templateName: string;

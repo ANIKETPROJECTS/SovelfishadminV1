@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   buildMetaWhatsAppTemplatePayload,
+  buildOrderTemplateVariables,
   buildPaymentTemplateVariables,
 } from "../src/services/meta-whatsapp-template.mjs";
 
@@ -30,6 +31,31 @@ test("builds a Meta Cloud API body for the payment-success template", () => {
         }],
       },
     },
+  );
+});
+
+test("maps order templates to their approved variable order", () => {
+  const fields = {
+    customerName: "Rahul",
+    orderId: "FSX12345",
+    amount: "₹1,250",
+    items: "Pomfret x1, Tiger Prawns x2",
+  };
+  assert.deepEqual(
+    buildOrderTemplateVariables("order_confirmed", fields),
+    ["Rahul", "FSX12345", "₹1,250", "Pomfret x1, Tiger Prawns x2"],
+  );
+  assert.deepEqual(
+    buildOrderTemplateVariables("order_out_for_delivery", fields),
+    ["Rahul", "FSX12345", "₹1,250"],
+  );
+  assert.deepEqual(
+    buildOrderTemplateVariables("order_delivered", fields),
+    ["Rahul", "FSX12345"],
+  );
+  assert.deepEqual(
+    buildOrderTemplateVariables("order_cancelled", fields),
+    ["Rahul", "FSX12345"],
   );
 });
 

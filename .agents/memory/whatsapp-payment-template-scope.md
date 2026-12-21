@@ -3,8 +3,8 @@ name: WhatsApp payment template scope
 description: User-approved scope for wiring Meta WhatsApp templates into Fresh Stock Xchange.
 ---
 
-For Meta WhatsApp Cloud API integration, wire only `payment_successful` and `payment_failed_retry` until the user asks to integrate the other templates. Leave order confirmation, delivery, and cancellation template behavior unchanged.
+Use the Meta WhatsApp Cloud API for these six operational templates: `payment_successful`, `payment_failed_retry`, `order_confirmed`, `order_out_for_delivery`, `order_delivered`, and `order_cancelled`. Do not assume that unrelated marketing or authentication templates should be sent.
 
-**Why:** The user created all templates but explicitly asked to implement the two payment templates first and handle the others later.
+**Why:** The user initially asked to integrate payment templates first, then explicitly requested the other approved order-status templates as well.
 
-**How to apply:** Keep Meta payment notifications isolated from the existing order-status template senders. Do not change their provider or template names as part of payment-template work.
+**How to apply:** Keep all six transactional template names and their approved variable order exact. Keep marketing and OTP templates out of order-lifecycle changes unless the user separately asks for them.

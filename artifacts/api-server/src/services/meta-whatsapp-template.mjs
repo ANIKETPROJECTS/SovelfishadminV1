@@ -15,6 +15,25 @@ export function buildPaymentTemplateVariables(templateName, { customerName, amou
   throw new TypeError(`Unsupported payment template: ${templateName}`);
 }
 
+export function buildOrderTemplateVariables(templateName, { customerName, amount, orderId, items }) {
+  const name = String(customerName ?? "").trim() || "Customer";
+  const reference = String(orderId ?? "");
+  const orderAmount = String(amount ?? "");
+  const itemSummary = String(items ?? "").trim() || "Items not listed";
+
+  switch (templateName) {
+    case "order_confirmed":
+      return [name, reference, orderAmount, itemSummary];
+    case "order_out_for_delivery":
+      return [name, reference, orderAmount];
+    case "order_delivered":
+    case "order_cancelled":
+      return [name, reference];
+    default:
+      throw new TypeError(`Unsupported order template: ${templateName}`);
+  }
+}
+
 export function buildMetaWhatsAppTemplatePayload({ to, templateName, bodyParameters, languageCode = "en_US" }) {
   if (!to || !templateName || !Array.isArray(bodyParameters)) {
     throw new TypeError("A recipient, template name, and body parameter array are required");

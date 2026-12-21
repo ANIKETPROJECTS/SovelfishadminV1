@@ -19,7 +19,7 @@ import {
   validatePorterMergeSubHub,
 } from "../services/porter-job-payload.mjs";
 import { isFtwPaymentOnHold } from "../services/ftw-order-lifecycle.js";
-import { sendOrderConfirmed } from "../services/whatsapp.js";
+import { sendOrderConfirmed } from "../services/meta-whatsapp-order-notifications.js";
 import { logger, porterLogger } from "../lib/logger.js";
 
 const adminRouter = Router();
