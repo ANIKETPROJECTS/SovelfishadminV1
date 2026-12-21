@@ -3,6 +3,7 @@
 - [Storefront payment lifecycle differs by source](storefront-order-payment-status.md) — Preserve FTN's legacy paid-on-arrival behavior and keep FTW pending/completed/failed states separate.
 - [Read-only sub-resources in edit forms](product-edit-batch-expiry-bug.md) — never round-trip a read-only nested resource (e.g. batches) back to its own update endpoint from a parent edit form.
 - [WhatsApp template param newlines unreliable](whatsapp-template-param-newlines.md) — `\n` in a template variable can get collapsed (e.g. to " | "); number list entries instead of relying on line breaks.
+- [WhatsApp payment template scope](whatsapp-payment-template-scope.md) — wire only the two payment templates until the user asks to add the other order notifications.
 - [Wallet deduction per order-type payment path](wallet-deduction-per-order-type.md) — per-order-type payment overrides must derive from wallet-aware `paymentEntries`, not rebuild from `mainPaymentMode` alone.
 - [Two delivery-charge fields on orders](order-delivery-charge-fields.md) — admin orders use `deliveryCharge`, storefront/FTW orders use `slotCharge`; UI must check both, not just one.
 - [Admark media transfer contract](admark-media-sending.md) — use separate APIs for outbound attachments and inbound media-ID downloads; keep the Admark API key server-side.

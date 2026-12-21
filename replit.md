@@ -32,6 +32,9 @@ The frontend proxies `/api` requests to the API at port 8080 (configured in `vit
 | `CLOUDINARY_API_SECRET` | Optional: Cloudinary image uploads |
 | `QZ_CERTIFICATE` | Optional: QZ Tray print certificate |
 | `QZ_PRIVATE_KEY` | Optional: QZ Tray print signing key |
+| `META_WHATSAPP_ACCESS_TOKEN` | Server-only token for Meta WhatsApp payment templates |
+
+`META_WHATSAPP_PHONE_NUMBER_ID` is a non-secret shared environment variable. The current payment templates use language `en_US`; their Graph API version defaults to `v27.0`.
 
 ## Project structure
 ```

@@ -7,6 +7,7 @@ import {
 } from "./routes/inventory.js";
 import { getSubHubDbConnection } from "./db/sub-hub-connections.js";
 import { runFtwPaymentLifecycleSweep } from "./services/ftw-order-lifecycle.js";
+import { runFtwPaymentWhatsAppSweep } from "./services/ftw-payment-whatsapp.js";
 
 /**
  * Background job: auto-set paymentMode="upi" and upiVariant="RZPAY" on
@@ -166,6 +167,12 @@ connectDB()
       setInterval(() => {
         runFtwPaymentLifecycleSweep().catch((e) =>
           logger.error({ err: e }, "FTW payment lifecycle sweep failed")
+        );
+      }, 5_000);
+      runFtwPaymentWhatsAppSweep().catch(() => {});
+      setInterval(() => {
+        runFtwPaymentWhatsAppSweep().catch((e) =>
+          logger.error({ err: e }, "FTW payment WhatsApp sweep failed")
         );
       }, 5_000);
 

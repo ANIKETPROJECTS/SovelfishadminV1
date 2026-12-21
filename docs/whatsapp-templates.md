@@ -4,6 +4,25 @@ Templates to submit to **Meta Business Manager → WhatsApp Manager → Message 
 
 ---
 
+## Current Meta integration
+
+Only the following two approved templates are currently sent by the API. Other
+order, delivery, and cancellation templates remain out of scope until requested.
+
+| Template | Language | Variables in order | Trigger |
+|---|---|---|---|
+| `payment_successful` | `en_US` | customer name, payment amount, order ID | FTW payment status becomes `completed` |
+| `payment_failed_retry` | `en_US` | customer name, order ID, order amount | FTW payment status becomes `failed`, during its two-minute active grace period |
+
+Messages are sent through Meta WhatsApp Cloud API using the Phone Number ID
+and access token. The WhatsApp Business Account ID is not needed for sending
+these existing templates.
+
+The sections below document older Admark/order-notification templates. They
+are not part of the current Meta payment-template integration.
+
+---
+
 ## Step 0 — Delete the existing template
 
 In Meta Business Manager → WhatsApp Manager → Message Templates, find `welcome_to_fishtokri` and click **Delete**.
@@ -288,7 +307,7 @@ We look forward to serving you again! 🐟
 - [ ] Every `{{n}}` variable has a realistic sample value filled in (Meta rejects templates with `{{1}}` left blank)
 - [ ] `welcome_to_fishtokri` has been deleted from Meta dashboard
 - [ ] Retired templates (`fishtokri_order_confirmed`, `fishtokri_out_for_delivery_cod` / `_cod_new`) deleted from Meta dashboard once confirmed unused
-- [ ] Once approved (usually 24–48 hrs), backend integration can be implemented to fire these automatically on order status changes
+- [ ] The two payment templates above are integrated; the legacy order, delivery, and cancellation templates are not currently wired to Meta Cloud API.
 
 ---
 
