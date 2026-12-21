@@ -15,8 +15,6 @@ module.exports = {
         ORDER_VOICE_NOTES_DIR: "/var/www/SovelfishfrontendV1/uploads/order-voice-notes",
         MONGODB_URI: process.env.MONGODB_URI,
         SESSION_SECRET: process.env.SESSION_SECRET,
-        WABA_API_KEY: process.env.WABA_API_KEY,
-        WABA_PHONE_ID: process.env.WABA_PHONE_ID,
         META_WHATSAPP_ACCESS_TOKEN: process.env.META_WHATSAPP_ACCESS_TOKEN,
         META_WHATSAPP_PHONE_NUMBER_ID: process.env.META_WHATSAPP_PHONE_NUMBER_ID,
         CUSTOMER_EXPORT_PASSWORD: process.env.CUSTOMER_EXPORT_PASSWORD,
