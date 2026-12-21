@@ -190,29 +190,41 @@
   background: #718096;
 }
 
-/* Keep the product picker scrollbar visible; some browsers otherwise hide it
-   shortly after the user starts scrolling. */
+/* The product picker uses its own visible scrollbar so browser settings cannot
+   auto-hide the control. */
 .purchase-product-list {
-  overflow-y: scroll;
-  scrollbar-width: thin;
-  scrollbar-color: #64748b #e2e8f0;
+  scrollbar-width: none;
 }
 
 .purchase-product-list::-webkit-scrollbar {
-  width: 12px;
+  display: none;
 }
 
-.purchase-product-list::-webkit-scrollbar-track {
+.purchase-product-scroll-track {
+  position: absolute;
+  top: 0;
+  right: 3px;
+  bottom: 0;
+  z-index: 2;
+  width: 12px;
   background: #e2e8f0;
   border-radius: 6px;
+  cursor: pointer;
+  touch-action: none;
 }
 
-.purchase-product-list::-webkit-scrollbar-thumb {
+.purchase-product-scroll-thumb {
+  position: absolute;
+  left: 1px;
+  right: 1px;
+  display: block;
+  min-height: 24px;
   background: #64748b;
   border: 2px solid #e2e8f0;
   border-radius: 6px;
+  cursor: grab;
 }
 
-.purchase-product-list::-webkit-scrollbar-thumb:hover {
+.purchase-product-scroll-track:hover .purchase-product-scroll-thumb {
   background: #475569;
 }

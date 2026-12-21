@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useForm } from "react-hook-form";
 import { BookOpen, Building2, Check, ChevronsUpDown, ChevronLeft, ChevronRight, Loader2, Plus, RefreshCw, Search, Trash2, Pencil, IndianRupee, Package, TrendingUp } from "lucide-react";
@@ -123,7 +123,12 @@ export default function PurchaseHistory() {
   const [editing, setEditing] = useState<PurchaseEntry | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [productPickerOpen, setProductPickerOpen] = useState(false);
+  const [productSearchTerm, setProductSearchTerm] = useState("");
+  const [productListMetrics, setProductListMetrics] = useState({ clientHeight: 0, scrollHeight: 0, scrollTop: 0 });
   const [deleteTarget, setDeleteTarget] = useState<PurchaseEntry | null>(null);
+  const productListRef = useRef<HTMLDivElement>(null);
+  const productScrollTrackRef = useRef<HTMLDivElement>(null);
+  const productScrollDragOffset = useRef(0);
 
   const form = useForm<PurchaseFormValues>({
     defaultValues: {
@@ -250,9 +255,88 @@ export default function PurchaseHistory() {
   const productsById = useMemo(() => new Map(products.map((product) => [product.id, product])), [products]);
   const formTotal = useMemo(() => quantityValue * priceValue, [quantityValue, priceValue]);
 
+  const updateProductListMetrics = useCallback(() => {
+    const list = productListRef.current;
+    if (!list) return;
+    setProductListMetrics({
+      clientHeight: list.clientHeight,
+      scrollHeight: list.scrollHeight,
+      scrollTop: list.scrollTop,
+    });
+  }, []);
+
+  const moveProductListScrollThumb = useCallback((clientY: number) => {
+    const list = productListRef.current;
+    const track = productScrollTrackRef.current;
+    if (!list || !track) return;
+    const trackHeight = track.clientHeight;
+    const thumbHeight = Math.max(24, (list.clientHeight / list.scrollHeight) * trackHeight);
+    const maxThumbTop = Math.max(0, trackHeight - thumbHeight);
+    const pointerTop = clientY - track.getBoundingClientRect().top - productScrollDragOffset.current;
+    const thumbTop = Math.min(maxThumbTop, Math.max(0, pointerTop));
+    const maxScrollTop = Math.max(0, list.scrollHeight - list.clientHeight);
+    list.scrollTop = maxThumbTop > 0 ? (thumbTop / maxThumbTop) * maxScrollTop : 0;
+    updateProductListMetrics();
+  }, [updateProductListMetrics]);
+
+  const handleProductScrollTrackPointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+    const list = productListRef.current;
+    const track = productScrollTrackRef.current;
+    if (!list || !track) return;
+    event.preventDefault();
+    track.setPointerCapture(event.pointerId);
+    const thumbHeight = Math.max(24, (list.clientHeight / list.scrollHeight) * track.clientHeight);
+    const trackTop = track.getBoundingClientRect().top;
+    const thumbTop = (list.scrollTop / Math.max(1, list.scrollHeight - list.clientHeight)) * (track.clientHeight - thumbHeight);
+    const pointerOffset = event.clientY - trackTop;
+    productScrollDragOffset.current = event.target === track && (pointerOffset < thumbTop || pointerOffset > thumbTop + thumbHeight)
+      ? thumbHeight / 2
+      : Math.min(pointerOffset - thumbTop, thumbHeight);
+    moveProductListScrollThumb(event.clientY);
+  }, [moveProductListScrollThumb]);
+
+  const handleProductScrollTrackKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
+    const list = productListRef.current;
+    if (!list) return;
+    const page = Math.max(40, list.clientHeight * 0.8);
+    const keyScroll: Record<string, number> = {
+      ArrowDown: list.scrollTop + 40,
+      ArrowUp: list.scrollTop - 40,
+      PageDown: list.scrollTop + page,
+      PageUp: list.scrollTop - page,
+      Home: 0,
+      End: list.scrollHeight,
+    };
+    if (!(event.key in keyScroll)) return;
+    event.preventDefault();
+    list.scrollTop = keyScroll[event.key];
+    updateProductListMetrics();
+  }, [updateProductListMetrics]);
+
+  useEffect(() => {
+    if (!productPickerOpen) {
+      setProductSearchTerm("");
+      return;
+    }
+    const list = productListRef.current;
+    if (!list) return;
+    const update = () => updateProductListMetrics();
+    const resizeObserver = new ResizeObserver(update);
+    const mutationObserver = new MutationObserver(update);
+    resizeObserver.observe(list);
+    mutationObserver.observe(list, { childList: true, subtree: true, attributes: true });
+    const frame = window.requestAnimationFrame(update);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      resizeObserver.disconnect();
+      mutationObserver.disconnect();
+    };
+  }, [productPickerOpen, productSearchTerm, products.length, updateProductListMetrics]);
+
   const openCreate = useCallback(() => {
     setEditing(null);
     setProductPickerOpen(false);
+    setProductSearchTerm("");
     form.reset({
       productId: "",
       purchaseDate: localToday(),
@@ -266,6 +350,7 @@ export default function PurchaseHistory() {
   const openEdit = useCallback((entry: PurchaseEntry) => {
     setEditing(entry);
     setProductPickerOpen(false);
+    setProductSearchTerm("");
     form.reset({
       productId: entry.productId,
       purchaseDate: entry.purchaseDate,
@@ -589,9 +674,16 @@ export default function PurchaseHistory() {
                         <Command>
                           <CommandInput
                             placeholder="Search products…"
+                            value={productSearchTerm}
+                            onValueChange={setProductSearchTerm}
                             data-testid="input-purchase-product-search"
                           />
-                          <CommandList className="purchase-product-list max-h-[184px] overflow-y-scroll overscroll-contain">
+                          <div className="relative">
+                          <CommandList
+                            ref={productListRef}
+                            onScroll={updateProductListMetrics}
+                            className="purchase-product-list max-h-[184px] overflow-y-auto overscroll-contain pr-4"
+                          >
                             <CommandEmpty>No matching products found.</CommandEmpty>
                             <CommandGroup>
                               {products.map((product) => (
@@ -601,6 +693,7 @@ export default function PurchaseHistory() {
                                   onSelect={() => {
                                     field.onChange(product.id);
                                     setProductPickerOpen(false);
+                                    setProductSearchTerm("");
                                   }}
                                   data-testid={`option-purchase-product-${product.id}`}
                                 >
@@ -610,6 +703,39 @@ export default function PurchaseHistory() {
                               ))}
                             </CommandGroup>
                           </CommandList>
+                          {productListMetrics.scrollHeight > productListMetrics.clientHeight && (
+                            <div
+                              ref={productScrollTrackRef}
+                              role="scrollbar"
+                              aria-label="Product list scrollbar"
+                              aria-orientation="vertical"
+                              aria-valuemin={0}
+                              aria-valuemax={Math.max(0, productListMetrics.scrollHeight - productListMetrics.clientHeight)}
+                              aria-valuenow={Math.round(productListMetrics.scrollTop)}
+                              tabIndex={0}
+                              onPointerDown={handleProductScrollTrackPointerDown}
+                              onPointerMove={(event) => {
+                                if (event.currentTarget.hasPointerCapture(event.pointerId)) moveProductListScrollThumb(event.clientY);
+                              }}
+                              onPointerUp={(event) => {
+                                if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+                              }}
+                              onPointerCancel={(event) => {
+                                if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+                              }}
+                              onKeyDown={handleProductScrollTrackKeyDown}
+                              className="purchase-product-scroll-track"
+                            >
+                              <span
+                                className="purchase-product-scroll-thumb"
+                                style={{
+                                  height: `${Math.max(24, (productListMetrics.clientHeight / productListMetrics.scrollHeight) * productListMetrics.clientHeight)}px`,
+                                  top: `${(productListMetrics.scrollTop / Math.max(1, productListMetrics.scrollHeight - productListMetrics.clientHeight)) * Math.max(0, productListMetrics.clientHeight - Math.max(24, (productListMetrics.clientHeight / productListMetrics.scrollHeight) * productListMetrics.clientHeight))}px`,
+                                }}
+                              />
+                            </div>
+                          )}
+                          </div>
                         </Command>
                       </PopoverContent>
                     </Popover>
