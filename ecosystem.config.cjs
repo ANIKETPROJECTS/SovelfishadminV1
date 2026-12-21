@@ -17,6 +17,8 @@ module.exports = {
         SESSION_SECRET: process.env.SESSION_SECRET,
         WABA_API_KEY: process.env.WABA_API_KEY,
         WABA_PHONE_ID: process.env.WABA_PHONE_ID,
+        META_WHATSAPP_ACCESS_TOKEN: process.env.META_WHATSAPP_ACCESS_TOKEN,
+        META_WHATSAPP_PHONE_NUMBER_ID: process.env.META_WHATSAPP_PHONE_NUMBER_ID,
         CUSTOMER_EXPORT_PASSWORD: process.env.CUSTOMER_EXPORT_PASSWORD,
         QZ_PRIVATE_KEY: process.env.QZ_PRIVATE_KEY,
         QZ_CERTIFICATE: process.env.QZ_CERTIFICATE,
