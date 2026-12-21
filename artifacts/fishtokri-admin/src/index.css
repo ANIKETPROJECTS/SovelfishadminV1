@@ -189,3 +189,30 @@
 .der-table-scroll::-webkit-scrollbar-thumb:hover {
   background: #718096;
 }
+
+/* Keep the product picker scrollbar visible; some browsers otherwise hide it
+   shortly after the user starts scrolling. */
+.purchase-product-list {
+  overflow-y: scroll;
+  scrollbar-width: thin;
+  scrollbar-color: #64748b #e2e8f0;
+}
+
+.purchase-product-list::-webkit-scrollbar {
+  width: 12px;
+}
+
+.purchase-product-list::-webkit-scrollbar-track {
+  background: #e2e8f0;
+  border-radius: 6px;
+}
+
+.purchase-product-list::-webkit-scrollbar-thumb {
+  background: #64748b;
+  border: 2px solid #e2e8f0;
+  border-radius: 6px;
+}
+
+.purchase-product-list::-webkit-scrollbar-thumb:hover {
+  background: #475569;
+}

@@ -591,7 +591,7 @@ export default function PurchaseHistory() {
                             placeholder="Search products…"
                             data-testid="input-purchase-product-search"
                           />
-                          <CommandList className="max-h-[184px] overflow-y-auto overscroll-contain">
+                          <CommandList className="purchase-product-list max-h-[184px] overflow-y-scroll overscroll-contain">
                             <CommandEmpty>No matching products found.</CommandEmpty>
                             <CommandGroup>
                               {products.map((product) => (
