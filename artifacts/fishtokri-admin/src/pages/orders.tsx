@@ -1606,6 +1606,8 @@ export default function Orders() {
   const [pasteDetailsOpen, setPasteDetailsOpen] = useState(false);
   const [pastedOrderText, setPastedOrderText] = useState("");
   const [applyingPastedOrder, setApplyingPastedOrder] = useState(false);
+  const [currentInventoryDialogOpen, setCurrentInventoryDialogOpen] = useState(false);
+  const [currentInventoryMessage, setCurrentInventoryMessage] = useState("");
   const [chosenCustomer, setChosenCustomer] = useState<any>(null);
   const [newCustomer, setNewCustomer] = useState({ name: "", phone: "", email: "", dateOfBirth: "" });
   const [orderItems, setOrderItems] = useState<{ name: string; price: string; quantity: string; unit: string }[]>([]);
@@ -2419,6 +2421,140 @@ export default function Orders() {
       }));
     return [...products, ...combos];
   }, [subHubProducts, subHubCombos, posProductMode, orderDate]);
+
+  const currentInventoryRows = useMemo(() => {
+    const rows: Array<{
+      category: string;
+      name: string;
+      price: number;
+      priceUnit: string;
+      quantity: number;
+      quantityUnit: string;
+    }> = [];
+
+    const normalSellableProducts = subHubProducts.filter((product) =>
+      product.isArchived !== true &&
+      (typeof product.isAvailable === "boolean"
+        ? product.isAvailable
+        : !["unavailable", "out_of_stock"].includes(String(product.status ?? "available").toLowerCase())) &&
+      !isPreorderOnlyProduct(product),
+    );
+
+    for (const product of normalSellableProducts) {
+      const category = String(product.category || "").trim() || "Other";
+      const productName = String(product.name || "Product").trim();
+
+      if (product.fishInventoryMode === "bulk_portions") {
+        const options = Array.isArray(product.bulkSaleOptions) ? product.bulkSaleOptions : [];
+        for (const option of options) {
+          const quantity = Math.max(0, Number(option.availableQuantity) || 0);
+          const weightKg = Number(option.weightKg);
+          const price = Number(option.price) || 0;
+          if (quantity <= 0 || !Number.isFinite(weightKg) || weightKg <= 0) continue;
+          const weightLabel = String(option.weightLabel || `${weightKg} kg`);
+          rows.push({
+            category,
+            name: `${productName} (${weightLabel} portion)`,
+            price,
+            priceUnit: "portion",
+            quantity,
+            quantityUnit: `${weightLabel} portions`,
+          });
+        }
+        continue;
+      }
+
+      if (product.wholeFishInventory === true) {
+        const batches = Array.isArray(product.fishBatches) ? product.fishBatches : [];
+        for (const batch of batches) {
+          const quantity = Math.max(0, Number(batch.quantity) || 0);
+          const weightKg = Number(batch.weightKg);
+          if (quantity <= 0 || !Number.isFinite(weightKg) || weightKg <= 0) continue;
+          rows.push({
+            category,
+            name: `${productName} (${weightKg.toLocaleString("en-IN", { maximumFractionDigits: 3 })} kg each)`,
+            price: Number(batch.price) || 0,
+            priceUnit: "fish",
+            quantity,
+            quantityUnit: quantity === 1 ? "fish" : "fish",
+          });
+        }
+        continue;
+      }
+
+      const quantity = Math.max(0, Number(product.quantity) || 0);
+      if (quantity <= 0) continue;
+      const weight = String(product.variantLabel ?? product.netWeight ?? "").trim();
+      const displayName = weight ? `${productName} (${weight})` : productName;
+      const unit = String(product.unit || "unit").trim();
+      rows.push({
+        category,
+        name: displayName,
+        price: Number(product.price) || 0,
+        priceUnit: unit,
+        quantity,
+        quantityUnit: unit,
+      });
+    }
+
+    for (const combo of subHubCombos.filter((item) => item.isArchived !== true && item.isActive !== false)) {
+      const quantity = comboAvailableQuantity(combo, subHubProducts);
+      if (quantity <= 0) continue;
+      rows.push({
+        category: "Combos",
+        name: String(combo.name || "Combo"),
+        price: Number(combo.discountedPrice ?? combo.price) || 0,
+        priceUnit: "combo",
+        quantity,
+        quantityUnit: quantity === 1 ? "combo" : "combos",
+      });
+    }
+
+    return rows.sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name));
+  }, [subHubProducts, subHubCombos]);
+
+  const createCurrentInventoryMessage = useCallback(() => {
+    const selectedHub = subHubs.find((hub) => String(hub.id) === selectedSubHubId);
+    const lines = [
+      "*Fresh Stock Xchange — Available Inventory*",
+      ...(selectedHub?.name ? [`${selectedHub.name} · ${format(new Date(), "dd MMM yyyy, h:mm a")}`] : [format(new Date(), "dd MMM yyyy, h:mm a")]),
+      "",
+    ];
+    if (currentInventoryRows.length === 0) {
+      lines.push("No products are currently in stock.");
+    } else {
+      const grouped = new Map<string, typeof currentInventoryRows>();
+      for (const row of currentInventoryRows) {
+        const group = grouped.get(row.category) ?? [];
+        group.push(row);
+        grouped.set(row.category, group);
+      }
+      for (const [category, rows] of grouped) {
+        lines.push(`*${category}*`);
+        for (const row of rows) {
+          const quantity = Number(row.quantity.toFixed(3)).toLocaleString("en-IN");
+          lines.push(`• ${row.name} — ₹${row.price.toLocaleString("en-IN")} / ${row.priceUnit} — ${quantity} ${row.quantityUnit} available`);
+        }
+        lines.push("");
+      }
+    }
+    lines.push("Order online: https://freshstockxchange.com/");
+    setCurrentInventoryMessage(lines.join("\n"));
+    setCurrentInventoryDialogOpen(true);
+  }, [currentInventoryRows, selectedSubHubId, subHubs]);
+
+  const copyCurrentInventoryMessage = useCallback(async () => {
+    try {
+      await copyTextToClipboard(currentInventoryMessage);
+      toast({ title: "Inventory message copied", description: "Paste it into your WhatsApp group." });
+    } catch (error: any) {
+      toast({
+        title: "Could not copy the inventory message",
+        description: error?.message || "Select and copy the message text manually.",
+        variant: "destructive",
+      });
+    }
+  }, [currentInventoryMessage, toast]);
 
   const pastedOrder = useMemo(
     () => parseWhatsAppOrder(pastedOrderText, productsForMode, subHubCityAreas),
@@ -6568,6 +6704,33 @@ export default function Orders() {
           </DialogContent>
         </Dialog>
 
+        <Dialog open={currentInventoryDialogOpen} onOpenChange={setCurrentInventoryDialogOpen}>
+          <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>Current inventory WhatsApp message</DialogTitle>
+              <DialogDescription>
+                This uses in-stock products and prices from the selected POS hub, including each available weight or fish batch.
+              </DialogDescription>
+            </DialogHeader>
+            <Textarea
+              value={currentInventoryMessage}
+              readOnly
+              className="min-h-[320px] font-mono text-sm leading-relaxed"
+              aria-label="Current inventory WhatsApp message"
+              data-testid="textarea-current-inventory-message"
+            />
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setCurrentInventoryDialogOpen(false)} data-testid="button-close-inventory-message">
+                Close
+              </Button>
+              <Button type="button" onClick={() => void copyCurrentInventoryMessage()} className="bg-[#1A56DB] text-white hover:bg-[#1447B4]" data-testid="button-copy-inventory-message">
+                <Copy className="mr-2 h-4 w-4" />
+                Copy message
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
         {/* ══ MAIN BODY — 3 columns ══ */}
         <div className="flex flex-1 min-h-0 overflow-hidden">
 
@@ -6631,6 +6794,19 @@ export default function Orders() {
                 {filteredProducts.length} item{filteredProducts.length !== 1 ? "s" : ""}
                 {pickerCategory ? ` in ${pickerCategory}` : ""}
               </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={createCurrentInventoryMessage}
+                disabled={!selectedSubHubId || loadingProducts}
+                className="h-9 flex-shrink-0 gap-1.5 border-[#1A56DB]/30 px-2.5 text-[#1A56DB] hover:bg-blue-50 sm:px-3"
+                data-testid="button-current-inventory-message"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">WhatsApp inventory</span>
+                <span className="sm:hidden">Inventory</span>
+              </Button>
             </div>
 
             {/* Product grid */}
