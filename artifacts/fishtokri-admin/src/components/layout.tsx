@@ -1,5 +1,5 @@
 import { Link, useLocation } from "wouter";
-import { LayoutDashboard, Warehouse, Users, LogOut, Truck, UserCircle, ShoppingBasket, ClipboardList, Handshake, ChevronLeft, ChevronRight, Boxes, ChevronDown, FolderOpen, SlidersHorizontal, FileText, Receipt, Package, History, Menu, X, FileSpreadsheet, Trash2, MessageSquare, BookUser, Smartphone } from "lucide-react";
+import { LayoutDashboard, Warehouse, Users, LogOut, Truck, UserCircle, ShoppingBasket, ClipboardList, Handshake, ChevronLeft, ChevronRight, Boxes, ChevronDown, FolderOpen, SlidersHorizontal, FileText, Receipt, Package, History, Menu, X, FileSpreadsheet, Trash2, MessageSquare, BookUser, Smartphone, BookOpen } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useState, useEffect, useRef } from "react";
 import { useNewOrderPopup } from "@/hooks/use-new-order-popup";
@@ -24,6 +24,7 @@ const masterAdminNavItems = [
       { href: "/inventory/products", label: "Inventory", icon: Package },
       { href: "/inventory/history", label: "History", icon: History },
       { href: "/inventory/adjustment", label: "Stock Management", icon: SlidersHorizontal },
+      { href: "/inventory/purchases", label: "Purchase History", icon: BookOpen },
       { href: "/inventory/wastage", label: "Wastage Report", icon: Trash2 },
     ],
   },

@@ -26,6 +26,7 @@ import publicAddOnProductsRouter from "./public-add-on-products.js";
 import locationSearchRouter from "./location-search";
 import orderVoiceNotesRouter from "./order-voice-notes";
 import { porterJobsAdminRouter, porterJobsWorkerRouter } from "./porter-jobs";
+import purchaseHistoryRouter from "./purchase-history";
 
 const router: IRouter = Router();
 
@@ -47,6 +48,7 @@ router.use("/vendor-items", vendorItemsRouter);
 router.use("/retail-invoices", retailInvoicesRouter);
 router.use("/banking", bankingRouter);
 router.use("/inventory", inventoryRouter);
+router.use("/purchase-history", purchaseHistoryRouter);
 router.use("/delivery-report", deliveryReportRouter);
 router.use("/reports", reportsRouter);
 router.use(qzRouter);

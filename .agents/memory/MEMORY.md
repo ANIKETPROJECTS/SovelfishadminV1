@@ -29,3 +29,4 @@
 - [City/area delivery fee](city-area-product-pricing.md) — require a configured city/area for delivery and add its fee once per order; pincode fees are retired.
 - [Banner video directory scope](banner-video-directories.md) — each sub-hub can use its own VPS folder for banner video files.
 - [Order voice-note directory scope](order-voice-note-directories.md) — configure audio folders per sub-hub and resolve playback and cleanup from the order's sub-hub.
+- [Purchase history is reference-only](purchase-history-reference-only.md) — logged purchase costs and quantities must never adjust inventory, product prices, or stock movements.
