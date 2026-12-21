@@ -36,7 +36,6 @@ import DayEndReport from "@/pages/day-end-report";
 import WastageReport from "@/pages/wastage-report";
 import LiveChat from "@/pages/live-chat";
 import WaContacts from "@/pages/wa-contacts";
-import UpiTransactions from "@/pages/upi-transactions";
 import { Layout } from "@/components/layout";
 
 const queryClient = new QueryClient({
@@ -238,11 +237,6 @@ function App() {
             </Route>
             <Route path="/inventory/products/:productId">
               <ProtectedRoute component={InventoryProductDetail} allowedRoles={ALL_ADMIN_ROLES} />
-            </Route>
-
-            {/* UPI Transactions — master-admin-only PhonePe ledger */}
-            <Route path="/upi-transactions">
-              <ProtectedRoute component={UpiTransactions} allowedRoles={MASTER_ONLY} />
             </Route>
 
             {/* Admin Users — Master Admin only */}

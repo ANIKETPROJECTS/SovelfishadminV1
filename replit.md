@@ -27,11 +27,6 @@ The frontend proxies `/api` requests to the API at port 8080 (configured in `vit
 | `MONGODB_URI` | MongoDB Atlas connection string |
 | `SESSION_SECRET` | Express session signing |
 | `WORKER_TOKEN` | Authenticates the local Windows Porter phone worker |
-| `PHONEPE_MERCHANT_ID` | PhonePe merchant ID for the transaction reconciliation API |
-| `PHONEPE_SALT_KEY` | PhonePe transaction reconciliation API signing key |
-| `PHONEPE_SALT_INDEX` | PhonePe signing-key index |
-| `PHONEPE_PROVIDER_ID` | Optional; required only when PhonePe onboarded the merchant through a provider |
-| `PHONEPE_ENV` | Optional; set to `sandbox` to use PhonePe UAT instead of production |
 | `CLOUDINARY_CLOUD_NAME` | Optional: Cloudinary image uploads |
 | `CLOUDINARY_API_KEY` | Optional: Cloudinary image uploads |
 | `CLOUDINARY_API_SECRET` | Optional: Cloudinary image uploads |
