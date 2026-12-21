@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { useForm } from "react-hook-form";
-import { BookOpen, Building2, ChevronLeft, ChevronRight, Loader2, Plus, RefreshCw, Search, Trash2, Pencil, IndianRupee, Package, TrendingUp } from "lucide-react";
+import { BookOpen, Building2, Check, ChevronsUpDown, ChevronLeft, ChevronRight, Loader2, Plus, RefreshCw, Search, Trash2, Pencil, IndianRupee, Package, TrendingUp } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import {
   Dialog,
   DialogContent,
@@ -120,6 +122,7 @@ export default function PurchaseHistory() {
   const [reload, setReload] = useState(0);
   const [editing, setEditing] = useState<PurchaseEntry | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [productPickerOpen, setProductPickerOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<PurchaseEntry | null>(null);
 
   const form = useForm<PurchaseFormValues>({
@@ -249,6 +252,7 @@ export default function PurchaseHistory() {
 
   const openCreate = useCallback(() => {
     setEditing(null);
+    setProductPickerOpen(false);
     form.reset({
       productId: "",
       purchaseDate: localToday(),
@@ -261,6 +265,7 @@ export default function PurchaseHistory() {
 
   const openEdit = useCallback((entry: PurchaseEntry) => {
     setEditing(entry);
+    setProductPickerOpen(false);
     form.reset({
       productId: entry.productId,
       purchaseDate: entry.purchaseDate,
@@ -535,7 +540,7 @@ export default function PurchaseHistory() {
       </main>
 
       <Dialog open={dialogOpen} onOpenChange={(open) => { if (!saving) setDialogOpen(open); }}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
+        <DialogContent className="max-h-[90vh] w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-3xl">
           <DialogHeader>
             <DialogTitle>{editing ? "Edit purchase entry" : "Record a purchase"}</DialogTitle>
             <DialogDescription>
@@ -551,16 +556,63 @@ export default function PurchaseHistory() {
                 render={({ field }) => (
                   <FormItem>
                     <FormLabel>Existing product</FormLabel>
-                    <Select value={field.value} onValueChange={field.onChange} disabled={loadingProducts}>
+                    <Popover open={productPickerOpen} onOpenChange={setProductPickerOpen}>
                       <FormControl>
-                        <SelectTrigger data-testid="select-purchase-product">
-                          <SelectValue placeholder={loadingProducts ? "Loading products…" : "Select a product"} />
-                        </SelectTrigger>
+                        <PopoverTrigger asChild>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            role="combobox"
+                            aria-expanded={productPickerOpen}
+                            disabled={loadingProducts}
+                            className="w-full justify-between font-normal"
+                            data-testid="select-purchase-product"
+                          >
+                            <span className="truncate text-left">
+                              {loadingProducts
+                                ? "Loading products…"
+                                : selectedProduct
+                                  ? displayProduct(selectedProduct)
+                                  : "Search and select a product"}
+                            </span>
+                            <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+                          </Button>
+                        </PopoverTrigger>
                       </FormControl>
-                      <SelectContent>
-                        {products.map((product) => <SelectItem key={product.id} value={product.id}>{displayProduct(product)}</SelectItem>)}
-                      </SelectContent>
-                    </Select>
+                      <PopoverContent
+                        align="start"
+                        side="bottom"
+                        sideOffset={4}
+                        className="w-[var(--radix-popover-trigger-width)] p-0"
+                        onOpenAutoFocus={(event) => event.preventDefault()}
+                      >
+                        <Command>
+                          <CommandInput
+                            placeholder="Search products…"
+                            data-testid="input-purchase-product-search"
+                          />
+                          <CommandList className="max-h-[184px] overflow-y-auto overscroll-contain">
+                            <CommandEmpty>No matching products found.</CommandEmpty>
+                            <CommandGroup>
+                              {products.map((product) => (
+                                <CommandItem
+                                  key={product.id}
+                                  value={`${displayProduct(product)} ${product.id}`}
+                                  onSelect={() => {
+                                    field.onChange(product.id);
+                                    setProductPickerOpen(false);
+                                  }}
+                                  data-testid={`option-purchase-product-${product.id}`}
+                                >
+                                  <Check className={`h-4 w-4 ${field.value === product.id ? "opacity-100" : "opacity-0"}`} />
+                                  <span className="truncate">{displayProduct(product)}</span>
+                                </CommandItem>
+                              ))}
+                            </CommandGroup>
+                          </CommandList>
+                        </Command>
+                      </PopoverContent>
+                    </Popover>
                     <FormMessage />
                   </FormItem>
                 )}
