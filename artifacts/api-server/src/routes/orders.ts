@@ -1041,7 +1041,7 @@ router.get("/", async (req: ScopedRequest, res) => {
     }
     displayOrders = await attachOrderItemProductWeights(displayOrders as any[], req.log);
     let mongoServerNow = new Date();
-    if (displayOrders.some((order: any) => isFtwPaymentOnHold(order) && String(order.paymentStatus).toLowerCase() === "pending")) {
+    if (displayOrders.some((order: any) => isFtwPaymentOnHold(order))) {
       try {
         const hello = await db.admin().command({ hello: 1 });
         if (hello.localTime instanceof Date) mongoServerNow = hello.localTime;
@@ -3115,6 +3115,7 @@ router.put("/:id", async (req: ScopedRequest, res) => {
         : Math.max(0, (Number(total) || 0) - existingPaid);
     }
     const conn = await getOrdersDb();
+    await ensureFtwPendingPaymentExpiryDates(conn.db.collection(COLLECTION));
     const prev = await conn.db.collection(COLLECTION).findOne({ _id: oid });
     if (!prev || !isOrderInScope(req.scope, prev, req)) {
       res.status(404).json({ error: "NotFound", message: "Order not found" }); return;
@@ -3206,6 +3207,9 @@ router.put("/:id", async (req: ScopedRequest, res) => {
       const settledTotal = Number(update.total ?? prev.total) || 0;
       update.paidAmount = Math.max(0, Number(paidAmount) || settledTotal);
       update.dueAmount = 0;
+      update.paymentCompletedAt = updateTime;
+    } else if (failedFtwPaymentSignal) {
+      update.paymentFailedAt = updateTime;
     }
     addDeliveryLifecycleTimestamps(update, prev, { status, assignedDeliveryPersonId }, updateTime);
     // Validate preorder constraints after loading the current order so partial
@@ -3383,12 +3387,28 @@ router.put("/:id", async (req: ScopedRequest, res) => {
 
     const orderUpdate: Record<string, any> = { $set: update };
     if (resettingPorterForPending) orderUpdate.$unset = { porterDispatch: "" };
+    const orderUpdateFilter: Record<string, any> = { _id: oid, isDeleted: { $ne: true } };
+    if (successfulFtwSettlement || failedFtwPaymentSignal) {
+      orderUpdateFilter.paymentStatus = { $regex: "^pending$", $options: "i" };
+      orderUpdateFilter.paymentExpiresAt = { $type: "date" };
+      orderUpdateFilter.$expr = { $gt: ["$paymentExpiresAt", "$$NOW"] };
+    }
     const result = await conn.db.collection(COLLECTION).findOneAndUpdate(
-      { _id: oid, isDeleted: { $ne: true } },
+      orderUpdateFilter,
       orderUpdate,
       { returnDocument: "after" }
     );
-    if (!result) { res.status(404).json({ error: "NotFound", message: "Order not found" }); return; }
+    if (!result) {
+      if (successfulFtwSettlement || failedFtwPaymentSignal) {
+        res.status(409).json({
+          error: "FtwPaymentResultRejected",
+          message: "This payment result is too late or another payment result has already been recorded.",
+        });
+      } else {
+        res.status(404).json({ error: "NotFound", message: "Order not found" });
+      }
+      return;
+    }
 
     if (String(prev.customerId ?? "") && String(prev.customerId ?? "") !== String((result as any).customerId ?? "")) {
       try {
@@ -3938,6 +3958,13 @@ router.delete("/:id", async (req: ScopedRequest, res) => {
     const existing = await conn.db.collection(COLLECTION).findOne({ _id: oid });
     if (!existing || !isOrderInScope(req.scope, existing, req)) {
       res.status(404).json({ error: "NotFound", message: "Order not found" }); return;
+    }
+    if (isFtwPaymentOnHold(existing)) {
+      res.status(409).json({
+        error: "FtwPaymentPending",
+        message: "Pending or failed FTW payment orders stay active until their payment cleanup deadline.",
+      });
+      return;
     }
     // Soft-delete: mark as deleted so it can be restored later.
     // The order stays in the DB; inventory/wallet/coupons are released exactly

@@ -229,6 +229,7 @@ async function persistBatches(
   batches: Batch[],
   extra: Record<string, any> = {},
   combosCol?: any,
+  session?: any,
 ) {
   const normalized = batches.map((b) => normalizeBatch(b));
   // quantity = only non-expired stock (expired batches are kept for admin visibility but not available for sale)
@@ -236,7 +237,8 @@ async function persistBatches(
   const total = batchesTotal(normalized.filter((b) => !b.expiryDate || new Date(b.expiryDate).getTime() >= nowMs));
   const result = await productsCol.updateOne(
     { _id: productId },
-    { $set: { batches: normalized, quantity: total, updatedAt: new Date(), ...extra } }
+    { $set: { batches: normalized, quantity: total, updatedAt: new Date(), ...extra } },
+    session ? { session } : undefined,
   );
   if (result.matchedCount === 0) {
     logger.warn({ productId: String(productId), total }, "persistBatches: updateOne matched 0 documents — product not found by _id");
@@ -260,6 +262,7 @@ async function persistBatches(
       const deactivated = await combosCol.updateMany(
         { ...pidFilter, isActive: true },
         { $set: { isActive: false, updatedAt: new Date() } },
+        session ? { session } : undefined,
       );
       if (deactivated.modifiedCount > 0) {
         logger.info(
@@ -272,6 +275,7 @@ async function persistBatches(
       // this product, but only when ALL of its other constituent products also have stock.
       const inactiveCombos = await combosCol.find(
         { ...pidFilter, isActive: false },
+        session ? { session } : undefined,
       ).toArray();
 
       const toReactivate: any[] = [];
@@ -280,7 +284,10 @@ async function persistBatches(
         let allHaveStock = true;
         for (const inc of includes) {
           if (String(inc.productId) === pidStr) continue; // already confirmed > 0
-          const other = await productsCol.findOne({ _id: toId(String(inc.productId)) }, { projection: { quantity: 1 } });
+          const other = await productsCol.findOne(
+            { _id: toId(String(inc.productId)) },
+            { projection: { quantity: 1 }, ...(session ? { session } : {}) },
+          );
           if (!other || (Number(other.quantity) || 0) <= 0) { allHaveStock = false; break; }
         }
         if (allHaveStock) toReactivate.push(combo._id);
@@ -290,6 +297,7 @@ async function persistBatches(
         await combosCol.updateMany(
           { _id: { $in: toReactivate } },
           { $set: { isActive: true, updatedAt: new Date() } },
+          session ? { session } : undefined,
         );
         logger.info(
           { productId: pidStr, combosReactivated: toReactivate.length },
@@ -1524,9 +1532,14 @@ async function restoreOrderDeductionsFromMovements(
   combos: any,
   movements: any,
   subReason?: string,
+  strict = false,
+  session?: any,
 ): Promise<number> {
   const orderMovements = await movements
-    .find({ orderId, type: { $in: ["order_deduct", "order_restore"] } })
+    .find(
+      { orderId, type: { $in: ["order_deduct", "order_restore"] } },
+      session ? { session } : undefined,
+    )
     .sort({ createdAt: 1, _id: 1 })
     .toArray();
   const deductions = orderMovements.filter((movement: any) => movement.type === "order_deduct");
@@ -1539,7 +1552,10 @@ async function restoreOrderDeductionsFromMovements(
 
   const byProduct = new Map<string, any[]>();
   for (const movement of outstanding) {
-    if (!movement.productId) continue;
+    if (!movement.productId) {
+      if (strict) throw new Error(`Outstanding inventory movement for order ${orderId} has no product ID`);
+      continue;
+    }
     const productId = String(movement.productId);
     const group = byProduct.get(productId) ?? [];
     group.push(movement);
@@ -1551,11 +1567,16 @@ async function restoreOrderDeductionsFromMovements(
     const productObjectId = toId(productId);
     if (!productObjectId) {
       logger.warn({ orderId, productId }, "restoreOrderDeductions: invalid product ID in movement ledger");
+      if (strict) throw new Error(`Outstanding inventory movement for order ${orderId} has invalid product ID ${productId}`);
       continue;
     }
-    const product = await products.findOne({ _id: productObjectId });
+    const product = await products.findOne(
+      { _id: productObjectId },
+      session ? { session } : undefined,
+    );
     if (!product) {
       logger.warn({ orderId, productId }, "restoreOrderDeductions: product missing; leaving deduction outstanding");
+      if (strict) throw new Error(`Product ${productId} is missing while restoring order ${orderId}`);
       continue;
     }
 
@@ -1702,16 +1723,17 @@ async function restoreOrderDeductionsFromMovements(
 
     let balance = 0;
     if (newBatches.length > 0) {
-      const persisted = await persistBatches(products, productObjectId, newBatches, {}, combos);
+      const persisted = await persistBatches(products, productObjectId, newBatches, {}, combos, session);
       balance = persisted.quantity;
     } else {
       await products.updateOne(
         { _id: productObjectId },
         { $inc: { quantity: legacyQuantity }, $set: { updatedAt: new Date() } },
+        session ? { session } : undefined,
       );
       const after = await products.findOne(
         { _id: productObjectId },
-        { projection: { quantity: 1 } },
+        { projection: { quantity: 1 }, ...(session ? { session } : {}) },
       );
       balance = Number(after?.quantity) || 0;
     }
@@ -1741,7 +1763,7 @@ async function restoreOrderDeductionsFromMovements(
       reversesMovementIds,
       ...(sourceExpiry ? { expiryDate: sourceExpiry } : {}),
       createdAt: new Date(),
-    });
+    }, session ? { session } : undefined);
     restoredCount++;
     logger.info(
       { orderId, productId, restoredQuantity: totalRestored, batchNumbers },
@@ -1752,9 +1774,15 @@ async function restoreOrderDeductionsFromMovements(
   return restoredCount;
 }
 
-async function applyDelta(order: OrderForSync, direction: "deduct" | "restore", subReason?: string): Promise<number> {
+async function applyDelta(
+  order: OrderForSync,
+  direction: "deduct" | "restore",
+  subReason?: string,
+  strictRestore = false,
+): Promise<number> {
   if (!order.subHubId) {
     logger.warn({ orderId: String(order._id) }, "applyDelta: skipped — no subHubId on order");
+    if (direction === "restore" && strictRestore) throw new Error(`Order ${String(order._id)} has no sub-hub ID for inventory restoration`);
     return 0;
   }
 
@@ -1767,10 +1795,12 @@ async function applyDelta(order: OrderForSync, direction: "deduct" | "restore", 
   }
   if (!sub) {
     logger.warn({ orderId: String(order._id), subHubId: order.subHubId }, "applyDelta: skipped — subHub not found by id or name");
+    if (direction === "restore" && strictRestore) throw new Error(`Sub-hub ${order.subHubId} was not found while restoring order ${String(order._id)}`);
     return 0;
   }
   if (!sub.dbName) {
     logger.warn({ orderId: String(order._id), subHubId: order.subHubId }, "applyDelta: skipped — subHub has no dbName");
+    if (direction === "restore" && strictRestore) throw new Error(`Sub-hub ${order.subHubId} has no database while restoring order ${String(order._id)}`);
     return 0;
   }
   const conn = await getSubHubDbConnection(sub.dbName);
@@ -1782,14 +1812,37 @@ async function applyDelta(order: OrderForSync, direction: "deduct" | "restore", 
   const orderRef = `#${orderId.slice(-6).toUpperCase()}`;
 
   if (direction === "restore") {
-    return restoreOrderDeductionsFromMovements(
-      orderId,
-      orderRef,
-      products,
-      combos,
-      movements,
-      subReason,
-    );
+    if (!strictRestore) {
+      return restoreOrderDeductionsFromMovements(
+        orderId,
+        orderRef,
+        products,
+        combos,
+        movements,
+        subReason,
+      );
+    }
+    const session = await conn.startSession();
+    try {
+      session.startTransaction();
+      const restored = await restoreOrderDeductionsFromMovements(
+        orderId,
+        orderRef,
+        products,
+        combos,
+        movements,
+        subReason,
+        true,
+        session,
+      );
+      await session.commitTransaction();
+      return restored;
+    } catch (error) {
+      await session.abortTransaction().catch(() => undefined);
+      throw error;
+    } finally {
+      await session.endSession();
+    }
   }
 
   // Expand combos into their constituent products before applying stock changes
@@ -2088,10 +2141,17 @@ export async function runInventoryBackgroundDeduction(): Promise<void> {
   }
 }
 
-export async function applyOrderInventoryOnDelete(order: OrderForSync, wasDeducted: boolean) {
+export async function applyOrderInventoryOnDelete(
+  order: OrderForSync,
+  wasDeducted: boolean,
+  options: { strict?: boolean } = {},
+) {
   if (!wasDeducted) return false;
-  if (!order?.subHubId) return false;
-  const restored = await withDeductionLock(() => applyDelta(order, "restore", "order_deleted"));
+  if (!order?.subHubId && !options.strict) return false;
+  const restored = await withDeductionLock(() =>
+    applyDelta(order, "restore", "order_deleted", options.strict === true),
+  );
+  if (options.strict) return true;
   return restored > 0;
 }
 

@@ -307,7 +307,8 @@ function displayStatus(status: string, deliveryType?: string) {
   return status;
 }
 
-const FTW_PAYMENT_TIMEOUT_MS = 5 * 60 * 1000;
+const FTW_PAYMENT_TIMEOUT_MS = 10 * 60 * 1000;
+const FTW_PAYMENT_FAILURE_GRACE_MS = 2 * 60 * 1000;
 
 function isFtwOrder(order: any): boolean {
   return String(order?.orderId ?? "").trim().replace(/^#+/, "").toUpperCase().startsWith("FTW");
@@ -320,7 +321,7 @@ function isBorzoDispatchOrder(order: any): boolean {
 }
 
 function isFtwPaymentOnHold(order: any): boolean {
-  if (!isFtwOrder(order)) return false;
+  if (!isFtwOrder(order) || order?.isDeleted === true) return false;
   return ["pending", "failed"].includes(String(order?.paymentStatus ?? "").trim().toLowerCase());
 }
 
@@ -419,6 +420,11 @@ function getFtwPaymentExpiryMs(order: any): number | null {
   return Number.isFinite(createdAt) ? createdAt + FTW_PAYMENT_TIMEOUT_MS : null;
 }
 
+function getFtwPaymentFailedCleanupMs(order: any): number | null {
+  const failedAt = order?.paymentFailedAt ? new Date(order.paymentFailedAt).getTime() : Number.NaN;
+  return Number.isFinite(failedAt) ? failedAt + FTW_PAYMENT_FAILURE_GRACE_MS : null;
+}
+
 function isFtwPaymentRestoreBlocked(order: any): boolean {
   if (!isFtwOrder(order)) return false;
   const status = String(order?.paymentStatus ?? "").trim().toLowerCase();
@@ -428,7 +434,8 @@ function isFtwPaymentRestoreBlocked(order: any): boolean {
 }
 
 function FtwPaymentCountdown({ order, mongoServerNow }: { order: any; mongoServerNow?: string | Date | null }) {
-  const expiryMs = getFtwPaymentExpiryMs(order);
+  const failed = String(order?.paymentStatus ?? "").trim().toLowerCase() === "failed";
+  const expiryMs = failed ? getFtwPaymentFailedCleanupMs(order) : getFtwPaymentExpiryMs(order);
   const parsedServerNow = mongoServerNow ? new Date(mongoServerNow).getTime() : Number.NaN;
   const [remainingMs, setRemainingMs] = useState<number | null>(null);
 
@@ -449,11 +456,25 @@ function FtwPaymentCountdown({ order, mongoServerNow }: { order: any; mongoServe
     ? "—"
     : `${Math.floor(remainingMs / 60000)}:${String(Math.floor((remainingMs % 60000) / 1000)).padStart(2, "0")}`;
   return (
-    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700" aria-live="off">
+    <span className={`inline-flex items-center gap-1 text-[11px] font-semibold ${failed ? "text-red-600" : "text-amber-700"}`} aria-live="off">
       <Clock className="w-3 h-3" />
-      {remainingMs === 0 ? "Payment window expired" : `Awaiting UPI · ${displayTime}`}
+      {failed
+        ? remainingMs === null
+          ? "Payment failed · cleanup timer pending"
+          : remainingMs === 0
+            ? "Payment failed · cleanup due"
+            : `Payment failed · cleanup in ${displayTime}`
+        : remainingMs === 0
+          ? "Payment window expired"
+          : `Awaiting UPI · ${displayTime}`}
     </span>
   );
+}
+
+function ftwCleanupReasonLabel(reason: unknown): string {
+  if (reason === "payment_timeout") return "Removed after payment timeout";
+  if (reason === "payment_failed") return "Removed after payment failure";
+  return "";
 }
 
 function StatusBadge({ status, deliveryType }: { status: string; deliveryType?: string }) {
@@ -5711,9 +5732,7 @@ export default function Orders() {
                         )}
                         {isFtwPaymentOnHold(o) && (
                           <div className="mt-1.5">
-                            {String(o.paymentStatus ?? "").trim().toLowerCase() === "pending"
-                              ? <FtwPaymentCountdown order={o} mongoServerNow={mongoServerNow} />
-                              : <span className="text-[11px] font-semibold text-red-600">Payment failed · cleaning up</span>}
+                            <FtwPaymentCountdown order={o} mongoServerNow={mongoServerNow} />
                           </div>
                         )}
                       </td>
@@ -5840,6 +5859,11 @@ export default function Orders() {
                         {o.paymentStatus && (
                           <p className={`mt-1 text-[10px] font-semibold ${paymentStatusTone(o.paymentStatus)}`}>
                             {paymentStatusLabel(o.paymentStatus)}
+                          </p>
+                        )}
+                        {activeTab === "deleted" && ftwCleanupReasonLabel(o.ftwPaymentCleanupReason) && (
+                          <p className="mt-1 max-w-[150px] text-[10px] font-semibold text-gray-500">
+                            {ftwCleanupReasonLabel(o.ftwPaymentCleanupReason)}
                           </p>
                         )}
                         {activeTab !== "deleted" && total > 0 && isUnpaidCodOrder(o) && (
@@ -6054,9 +6078,10 @@ export default function Orders() {
                                 <FileText className="w-[18px] h-[18px] text-violet-600" />
                               </button>
                               <button
-                                title="Move to Deleted"
+                                title={isFtwPaymentOnHold(o) ? "Payment orders are removed automatically after their cleanup deadline" : "Move to Deleted"}
                                 onClick={() => setDeletingOrder(o)}
-                                className="inline-flex items-center justify-center w-8 h-8 rounded-md hover:bg-red-50 transition-colors"
+                                disabled={isFtwPaymentOnHold(o)}
+                                className="inline-flex items-center justify-center w-8 h-8 rounded-md hover:bg-red-50 transition-colors disabled:cursor-not-allowed disabled:opacity-40"
                               >
                                 <MaskIcon src={iconDelete} color="#1A56DB" className="w-[18px] h-[18px]" />
                               </button>
@@ -9167,15 +9192,18 @@ export default function Orders() {
                   <div className="space-y-3">
                     {isFtwPaymentOnHold(selectedOrder) && (
                       <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 space-y-1">
-                        {String(selectedOrder.paymentStatus ?? "").trim().toLowerCase() === "pending" ? (
-                          <>
-                            <p className="text-sm font-bold text-amber-800">FTW payment is pending. Order actions are on hold.</p>
-                            <FtwPaymentCountdown order={selectedOrder} mongoServerNow={mongoServerNow} />
-                          </>
-                        ) : (
-                          <p className="text-sm font-bold text-red-700">FTW payment failed. The order will be moved to Deleted and inventory restored.</p>
-                        )}
+                        <p className={`text-sm font-bold ${String(selectedOrder.paymentStatus ?? "").trim().toLowerCase() === "pending" ? "text-amber-800" : "text-red-700"}`}>
+                          {String(selectedOrder.paymentStatus ?? "").trim().toLowerCase() === "pending"
+                            ? "FTW payment is pending. Order actions are on hold."
+                            : "FTW payment failed. Order actions remain on hold during the cleanup grace period."}
+                        </p>
+                        <FtwPaymentCountdown order={selectedOrder} mongoServerNow={mongoServerNow} />
                       </div>
+                    )}
+                    {selectedOrder.isDeleted === true && ftwCleanupReasonLabel(selectedOrder.ftwPaymentCleanupReason) && (
+                      <p className="rounded-lg border border-gray-200 bg-gray-50 px-4 py-3 text-sm font-semibold text-gray-600">
+                        {ftwCleanupReasonLabel(selectedOrder.ftwPaymentCleanupReason)}
+                      </p>
                     )}
                     {(() => {
                       const isTakeaway = selectedOrder.deliveryType === "takeaway";
