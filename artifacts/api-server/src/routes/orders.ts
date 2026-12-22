@@ -150,6 +150,7 @@ async function getCustomersCollection() {
 
 const ORDERS_DB = "orders";
 const COLLECTION = "orders";
+const FTW_PAYMENT_CLEANUP_REASONS = ["payment_failed", "payment_timeout"];
 
 async function getOrdersDb() {
   return getSubHubDbConnection(ORDERS_DB);
@@ -863,9 +864,23 @@ router.get("/", async (req: ScopedRequest, res) => {
 
     const filter: any = {};
 
-    // Deleted tab: show only soft-deleted orders. All other tabs exclude them.
+    // Deleted tab: include FTW payment cleanup records as deleted even if an
+    // older cleanup run missed the isDeleted flag. Keep them out of active tabs.
     const isDeletedTab = tab === "deleted";
-    filter.isDeleted = isDeletedTab ? true : { $ne: true };
+    if (isDeletedTab) {
+      filter.$and = [
+        ...(filter.$and ?? []),
+        {
+          $or: [
+            { isDeleted: true },
+            { ftwPaymentCleanupReason: { $in: FTW_PAYMENT_CLEANUP_REASONS } },
+          ],
+        },
+      ];
+    } else {
+      filter.isDeleted = { $ne: true };
+      filter.ftwPaymentCleanupReason = { $nin: FTW_PAYMENT_CLEANUP_REASONS };
+    }
     if (orderType === "preorder") filter.orderType = "preorder";
     else if (excludePreorders === "true") filter.orderType = { $ne: "preorder" };
 
@@ -927,7 +942,7 @@ router.get("/", async (req: ScopedRequest, res) => {
         // The tab-history handler checks filter.$or — since it's unset here, it
         // will add the status clause as a new top-level $or which MongoDB ANDs
         // with our $and, giving correct results.
-        filter.$and = words.map(buildWordClause);
+        filter.$and = [...(filter.$and ?? []), ...words.map(buildWordClause)];
       }
     }
 
@@ -1085,7 +1100,13 @@ router.get("/stats", async (req: ScopedRequest, res) => {
     }
     const pipeline: any[] = [];
     // Always exclude soft-deleted orders from normal stats.
-    pipeline.push({ $match: { ...scopeClause, isDeleted: { $ne: true } } });
+    pipeline.push({
+      $match: {
+        ...scopeClause,
+        isDeleted: { $ne: true },
+        ftwPaymentCleanupReason: { $nin: FTW_PAYMENT_CLEANUP_REASONS },
+      },
+    });
     pipeline.push({ $group: { _id: { status: "$status", deliveryType: "$deliveryType", orderType: "$orderType" }, count: { $sum: 1 } } });
     const agg = await conn.db.collection(COLLECTION).aggregate(pipeline).toArray();
 
@@ -1135,6 +1156,7 @@ router.get("/stats", async (req: ScopedRequest, res) => {
     const activeNonTakeaway = {
       ...scopeClause,
       isDeleted: { $ne: true },
+      ftwPaymentCleanupReason: { $nin: FTW_PAYMENT_CLEANUP_REASONS },
       status: { $in: ACTIVE },
       deliveryType: { $ne: "takeaway" },
       orderType: { $ne: "preorder" },
@@ -1156,10 +1178,17 @@ router.get("/stats", async (req: ScopedRequest, res) => {
     ]);
 
     // Count soft-deleted orders for the Deleted tab badge.
-    const deletedTotal = await conn.db.collection(COLLECTION).countDocuments({ ...scopeClause, isDeleted: true });
+    const deletedTotal = await conn.db.collection(COLLECTION).countDocuments({
+      ...scopeClause,
+      $or: [
+        { isDeleted: true },
+        { ftwPaymentCleanupReason: { $in: FTW_PAYMENT_CLEANUP_REASONS } },
+      ],
+    });
     const preorderTotal = await conn.db.collection(COLLECTION).countDocuments({
       ...scopeClause,
       isDeleted: { $ne: true },
+      ftwPaymentCleanupReason: { $nin: FTW_PAYMENT_CLEANUP_REASONS },
       orderType: "preorder",
     });
 
