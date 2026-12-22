@@ -36,8 +36,10 @@ test("traces delete calls and bulk deletes without exposing filter data", () => 
   assert.deepEqual(events.map((event) => event.method),
     ["deleteOne", "deleteMany", "findOneAndDelete", "bulkWrite"]);
   assert.ok(events.every((event) => !Number.isNaN(Date.parse(event.timestamp)) && event.stack.length));
-  assert.ok(!JSON.stringify(events).includes("private"));
-  assert.ok(!JSON.stringify(events).includes("#FTW123"));
+  const serializedEvents = JSON.stringify(events);
+  assert.ok(!serializedEvents.includes("private-phone"));
+  assert.ok(!serializedEvents.includes("private-email"));
+  assert.ok(JSON.stringify(events).includes("#FTW123"));
 });
 
 test("installs on the MongoDB driver used by Mongoose", () => {
@@ -63,7 +65,8 @@ test("captures a Mongoose model delete through the collection driver", async () 
     const result = await model.deleteOne({ orderId: "#FTW123" });
     assert.equal(result.acknowledged, true);
     assert.equal(lines.filter((line) => line.startsWith("[ORDER-DELETE-TRACE] {")).length, 1);
-    assert.ok(!lines.join("\n").includes("#FTW123"));
+    assert.ok(lines.join("\n").includes("#FTW123"));
+    assert.ok(!lines.join("\n").includes("private-phone"));
   } finally {
     console.log = originalLog;
     await connection.close();

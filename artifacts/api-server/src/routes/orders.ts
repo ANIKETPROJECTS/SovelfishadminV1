@@ -45,6 +45,7 @@ import { DIRECT_ORDER_ONLY, TIMESLOT_FEATURE_ENABLED } from "../lib/feature-flag
 import { ensureCityAreasInitialized } from "../services/city-areas.mjs";
 import { deleteOrderVoiceNoteFiles } from "../services/order-voice-note-storage.mjs";
 import { getOrderVoiceNotesDirectoryForSubHub } from "../services/sub-hub-audio-recordings.js";
+import { traceOrderLifecycle } from "../lib/order-lifecycle-trace.js";
 import {
   attachPorterDispatchToOrders,
   enqueuePorterJobForOrder,
@@ -1052,6 +1053,23 @@ router.get("/", async (req: ScopedRequest, res) => {
       db.collection(COLLECTION).find(scopedFilter).sort(sortObj).skip(skip).limit(limitNum).toArray(),
       db.collection(COLLECTION).countDocuments(scopedFilter),
     ]);
+    const ftwTraceOrders = orders
+      .filter((order: any) => isFtwOrder(order))
+      .map((order: any) => ({
+        orderId: String(order._id),
+        orderNumber: String(order.orderId ?? ""),
+        paymentStatus: String(order.paymentStatus ?? ""),
+        orderStatus: String(order.status ?? ""),
+        isDeleted: order.isDeleted === true,
+        reason: String(order.ftwPaymentCleanupReason ?? ""),
+      }));
+    traceOrderLifecycle({
+      operation: "orders_list_response",
+      requestSource: "admin:http GET /api/orders",
+      tab: String(tab || "all"),
+      resultCount: Number(total) || 0,
+      orders: ftwTraceOrders,
+    });
 
     let displayOrders = await enrichOrderTimeslots(orders as any[], req.log);
     try {
@@ -3940,7 +3958,29 @@ router.delete("/:id", async (req: ScopedRequest, res) => {
     if (!existing || !isOrderInScope(req.scope, existing, req)) {
       res.status(404).json({ error: "NotFound", message: "Order not found" }); return;
     }
+    traceOrderLifecycle({
+      operation: "soft_delete_request",
+      requestSource: "admin:http DELETE /api/orders/:id",
+      orderId: String(existing._id),
+      orderNumber: String(existing.orderId ?? ""),
+      reason: "user_requested_delete",
+      paymentStatus: String(existing.paymentStatus ?? ""),
+      orderStatus: String(existing.status ?? ""),
+      isDeletedUpdated: false,
+      result: "request_received",
+    });
     if (isFtwPaymentOnHold(existing)) {
+      traceOrderLifecycle({
+        operation: "soft_delete_rejected",
+        requestSource: "admin:http DELETE /api/orders/:id",
+        orderId: String(existing._id),
+        orderNumber: String(existing.orderId ?? ""),
+        reason: "payment_on_hold",
+        paymentStatus: String(existing.paymentStatus ?? ""),
+        orderStatus: String(existing.status ?? ""),
+        isDeletedUpdated: false,
+        result: "rejected",
+      });
       res.status(409).json({
         error: "FtwPaymentPending",
         message: "Pending or failed FTW payment orders stay active until their payment cleanup deadline.",
@@ -3954,6 +3994,17 @@ router.delete("/:id", async (req: ScopedRequest, res) => {
       { _id: oid },
       { $set: { isDeleted: true, deletedAt: new Date(), inventoryDeducted: false } }
     );
+    traceOrderLifecycle({
+      operation: "soft_delete",
+      requestSource: "admin:http DELETE /api/orders/:id",
+      orderId: String(existing._id),
+      orderNumber: String(existing.orderId ?? ""),
+      reason: "user_requested_delete",
+      paymentStatus: String(existing.paymentStatus ?? ""),
+      orderStatus: String(existing.status ?? ""),
+      isDeletedUpdated: result.modifiedCount > 0,
+      result: result.modifiedCount > 0 ? "retained_in_mongodb" : "no_document_modified",
+    });
     req.log.info({ modifiedCount: result.modifiedCount }, "Soft-delete result");
     if (result.modifiedCount === 0) { res.status(404).json({ error: "NotFound", message: "Order not found" }); return; }
 
@@ -4041,6 +4092,12 @@ router.delete("/:id", async (req: ScopedRequest, res) => {
       syncTimeslotOrderCounts(String((existing as any).timeslotId), String((existing as any).subHubName), req.log);
     }
   } catch (err) {
+    traceOrderLifecycle({
+      operation: "soft_delete_failed",
+      requestSource: "admin:http DELETE /api/orders/:id",
+      orderId: String(req.params.id ?? ""),
+      errorType: String((err as Error)?.name ?? "Error"),
+    });
     req.log.error({ err }, "Failed to delete order");
     res.status(500).json({ error: "InternalError", message: "Failed to delete order" });
   }
@@ -4056,10 +4113,38 @@ router.delete("/:id/permanent", async (req: ScopedRequest, res) => {
     if (!existing || !isOrderInScope(req.scope, existing, req)) {
       res.status(404).json({ error: "NotFound", message: "Order not found or not in deleted state" }); return;
     }
-    await conn.db.collection(COLLECTION).deleteOne({ _id: oid });
+    traceOrderLifecycle({
+      operation: "permanent_delete_request",
+      requestSource: "admin:http DELETE /api/orders/:id/permanent",
+      orderId: String(existing._id),
+      orderNumber: String(existing.orderId ?? ""),
+      reason: "explicit_permanent_delete_endpoint",
+      paymentStatus: String(existing.paymentStatus ?? ""),
+      orderStatus: String(existing.status ?? ""),
+      isDeletedUpdated: true,
+      result: "physical_delete_started",
+    });
+    const deleteResult = await conn.db.collection(COLLECTION).deleteOne({ _id: oid });
+    traceOrderLifecycle({
+      operation: "permanent_delete",
+      requestSource: "admin:http DELETE /api/orders/:id/permanent",
+      orderId: String(existing._id),
+      orderNumber: String(existing.orderId ?? ""),
+      reason: "explicit_permanent_delete_endpoint",
+      paymentStatus: String(existing.paymentStatus ?? ""),
+      orderStatus: String(existing.status ?? ""),
+      isDeletedUpdated: true,
+      result: deleteResult.deletedCount === 1 ? "physically_deleted" : "no_document_deleted",
+    });
     req.log.info({ id: req.params.id }, "Order permanently deleted");
     res.json({ success: true });
   } catch (err) {
+    traceOrderLifecycle({
+      operation: "permanent_delete_failed",
+      requestSource: "admin:http DELETE /api/orders/:id/permanent",
+      orderId: String(req.params.id ?? ""),
+      errorType: String((err as Error)?.name ?? "Error"),
+    });
     req.log.error({ err }, "Failed to permanently delete order");
     res.status(500).json({ error: "InternalError", message: "Failed to permanently delete order" });
   }
@@ -4076,6 +4161,17 @@ router.post("/:id/restore", async (req: ScopedRequest, res) => {
     if (!existing || !isOrderInScope(req.scope, existing, req)) {
       res.status(404).json({ error: "NotFound", message: "Order not found or not in deleted state" }); return;
     }
+    traceOrderLifecycle({
+      operation: "restore_request",
+      requestSource: "admin:http POST /api/orders/:id/restore",
+      orderId: String(existing._id),
+      orderNumber: String(existing.orderId ?? ""),
+      reason: "user_requested_restore",
+      paymentStatus: String(existing.paymentStatus ?? ""),
+      orderStatus: String(existing.status ?? ""),
+      isDeletedUpdated: false,
+      result: "request_received",
+    });
     const failedFtwPayment =
       isFtwPaymentOnHold(existing) &&
       String(existing.paymentStatus ?? "").trim().toLowerCase() === "failed";
@@ -4090,6 +4186,17 @@ router.post("/:id/restore", async (req: ScopedRequest, res) => {
         { projection: { _id: 1 } },
       ));
     if (failedFtwPayment || expiredFtwPayment) {
+      traceOrderLifecycle({
+        operation: "restore_blocked",
+        requestSource: "admin:http POST /api/orders/:id/restore",
+        orderId: String(existing._id),
+        orderNumber: String(existing.orderId ?? ""),
+        reason: failedFtwPayment ? "failed_ftw_payment" : "expired_ftw_payment",
+        paymentStatus: String(existing.paymentStatus ?? ""),
+        orderStatus: String(existing.status ?? ""),
+        isDeletedUpdated: false,
+        result: "restore_rejected",
+      });
       res.status(409).json({
         error: "FtwPaymentExpired",
         message: "A failed or expired FTW payment order cannot be restored.",
@@ -4122,9 +4229,29 @@ router.post("/:id/restore", async (req: ScopedRequest, res) => {
       { returnDocument: "before" }
     );
     if (!claimed) {
+      traceOrderLifecycle({
+        operation: "restore",
+        requestSource: "admin:http POST /api/orders/:id/restore",
+        orderId: String(existing._id),
+        orderNumber: String(existing.orderId ?? ""),
+        reason: "user_requested_restore",
+        isDeletedUpdated: false,
+        result: "already_restored_or_changed",
+      });
       res.status(409).json({ error: "AlreadyRestored", message: "Order was already restored" });
       return;
     }
+    traceOrderLifecycle({
+      operation: "restore",
+      requestSource: "admin:http POST /api/orders/:id/restore",
+      orderId: String(existing._id),
+      orderNumber: String(existing.orderId ?? ""),
+      reason: "user_requested_restore",
+      paymentStatus: String(existing.paymentStatus ?? ""),
+      orderStatus: String(existing.status ?? ""),
+      isDeletedUpdated: true,
+      result: "restore_claimed",
+    });
 
     // Re-deduct inventory. If this fails we must roll back isDeleted so the
     // order doesn't appear in normal tabs with no inventory deducted.
@@ -4137,6 +4264,17 @@ router.post("/:id/restore", async (req: ScopedRequest, res) => {
         { _id: oid },
         { $set: { isDeleted: true, inventoryDeducted: false, deletedAt: (existing as any).deletedAt ?? new Date() } }
       );
+      traceOrderLifecycle({
+        operation: "restore_rollback",
+        requestSource: "admin:http POST /api/orders/:id/restore",
+        orderId: String(existing._id),
+        orderNumber: String(existing.orderId ?? ""),
+        reason: "inventory_restore_failed",
+        paymentStatus: String(existing.paymentStatus ?? ""),
+        orderStatus: String(existing.status ?? ""),
+        isDeletedUpdated: true,
+        result: "returned_to_deleted_state",
+      });
       req.log.error({ err: e }, "Failed to re-deduct inventory on order restore — rolling back");
       const isStockError = (e as any)?.name === "InsufficientStockError";
       res.status(isStockError ? 400 : 500).json({
@@ -4236,8 +4374,25 @@ router.post("/:id/restore", async (req: ScopedRequest, res) => {
       }
     }
 
+    traceOrderLifecycle({
+      operation: "restore",
+      requestSource: "admin:http POST /api/orders/:id/restore",
+      orderId: String(existing._id),
+      orderNumber: String(existing.orderId ?? ""),
+      reason: "user_requested_restore",
+      paymentStatus: String(existing.paymentStatus ?? ""),
+      orderStatus: String(existing.status ?? ""),
+      isDeletedUpdated: true,
+      result: "restored",
+    });
     res.json({ success: true });
   } catch (err) {
+    traceOrderLifecycle({
+      operation: "restore_failed",
+      requestSource: "admin:http POST /api/orders/:id/restore",
+      orderId: String(req.params.id ?? ""),
+      errorType: String((err as Error)?.name ?? "Error"),
+    });
     req.log.error({ err }, "Failed to restore order");
     res.status(500).json({ error: "InternalError", message: "Failed to restore order" });
   }

@@ -182,20 +182,126 @@ function stringifyRequestBody(value: unknown): string {
   });
 }
 
-async function apiFetch(path: string, opts: RequestInit = {}) {
-  const res = await fetch(`${getBase()}${path}`, {
-    ...opts,
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${getToken()}`,
-      ...(opts.headers ?? {}),
-    },
+type OrderExpiryTraceContext = {
+  operation: string;
+  tab?: string;
+  page?: number;
+  orderId?: string;
+  orderNumber?: string;
+  reason?: string;
+};
+
+function logOrderExpiryTrace(operation: string, details: Record<string, unknown> = {}) {
+  const { operation: contextOperation, ...safeDetails } = details;
+  console.info("[ORDER-EXPIRY-TRACE]", {
+    timestamp: new Date().toISOString(),
+    operation,
+    ...(typeof contextOperation === "string" ? { contextOperation } : {}),
+    ...safeDetails,
   });
+}
+
+function traceOrderSummary(order: any) {
+  const deletedAtMs = order?.deletedAt ? new Date(order.deletedAt).getTime() : Number.NaN;
+  return {
+    id: String(order?._id ?? ""),
+    orderNumber: String(order?.orderId ?? ""),
+    paymentStatus: String(order?.paymentStatus ?? ""),
+    orderStatus: String(order?.status ?? ""),
+    isDeleted: order?.isDeleted === true,
+    deletedAt: Number.isFinite(deletedAtMs) ? new Date(deletedAtMs).toISOString() : null,
+    reason: String(order?.ftwPaymentCleanupReason ?? ""),
+  };
+}
+
+function traceResponseBody(path: string, body: any) {
+  if (path === "/api/orders" && Array.isArray(body?.orders)) {
+    const ftwOrders = body.orders.filter((order: any) => isFtwOrder(order)).map(traceOrderSummary);
+    return {
+      total: Number(body.total) || 0,
+      page: Number(body.page) || 0,
+      pages: Number(body.pages) || 0,
+      ftwOrders,
+    };
+  }
+  return {
+    success: typeof body?.success === "boolean" ? body.success : undefined,
+    error: typeof body?.error === "string" ? body.error : undefined,
+  };
+}
+
+async function apiFetch(path: string, opts: RequestInit = {}, trace?: OrderExpiryTraceContext) {
+  const endpoint = path.split("?")[0];
+  const method = String(opts.method ?? "GET").toUpperCase();
+  const requestStartedAt = new Date().toISOString();
+  if (trace) {
+    logOrderExpiryTrace("api_request_started", {
+      ...trace,
+      endpoint,
+      method,
+      apiRequestTriggered: true,
+      requestStartedAt,
+    });
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(`${getBase()}${path}`, {
+      ...opts,
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${getToken()}`,
+        ...(opts.headers ?? {}),
+      },
+    });
+  } catch (error: any) {
+    if (trace) {
+      const { operation: contextOperation, ...traceDetails } = trace;
+      console.error("[ORDER-EXPIRY-TRACE]", {
+        timestamp: new Date().toISOString(),
+        operation: "api_request_failed",
+        ...(contextOperation ? { contextOperation } : {}),
+        ...traceDetails,
+        endpoint,
+        method,
+        apiRequestTriggered: true,
+        responseReceived: false,
+        error: String(error?.name ?? "NetworkError"),
+      });
+    }
+    throw error;
+  }
+
   if (!res.ok) {
     const err = await res.json().catch(() => ({ message: res.statusText }));
+    if (trace) {
+      const { operation: contextOperation, ...traceDetails } = trace;
+      console.error("[ORDER-EXPIRY-TRACE]", {
+        timestamp: new Date().toISOString(),
+        operation: "api_response_failed",
+        ...(contextOperation ? { contextOperation } : {}),
+        ...traceDetails,
+        endpoint,
+        method,
+        apiRequestTriggered: true,
+        responseStatus: res.status,
+        responseBody: traceResponseBody(endpoint, err),
+      });
+    }
     throw new Error(err.message ?? "Request failed");
   }
-  return res.json();
+  const body = await res.json();
+  if (trace) {
+    logOrderExpiryTrace("api_response_received", {
+      ...trace,
+      endpoint,
+      method,
+      apiRequestTriggered: true,
+      responseStatus: res.status,
+      responseBody: traceResponseBody(endpoint, body),
+    });
+  }
+  return body;
 }
 
 function OrderVoiceNotePlayer({ voiceNoteId, orderId }: { voiceNoteId: unknown; orderId: string }) {
@@ -438,6 +544,8 @@ function FtwPaymentCountdown({ order, mongoServerNow }: { order: any; mongoServe
   const expiryMs = failed ? getFtwPaymentFailedCleanupMs(order) : getFtwPaymentExpiryMs(order);
   const parsedServerNow = mongoServerNow ? new Date(mongoServerNow).getTime() : Number.NaN;
   const [remainingMs, setRemainingMs] = useState<number | null>(null);
+  const timerStartedTraceRef = useRef<string | null>(null);
+  const timerZeroTraceRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (expiryMs === null) {
@@ -446,11 +554,45 @@ function FtwPaymentCountdown({ order, mongoServerNow }: { order: any; mongoServe
     }
     const serverStart = Number.isFinite(parsedServerNow) ? parsedServerNow : Date.now();
     const browserStart = Date.now();
-    const update = () => setRemainingMs(Math.max(0, expiryMs - (serverStart + Date.now() - browserStart)));
+    const traceKey = `${String(order?._id ?? order?.orderId ?? "unknown")}:${expiryMs}`;
+    const expiryTimestamp = new Date(expiryMs).toISOString();
+    if (timerStartedTraceRef.current !== traceKey) {
+      timerStartedTraceRef.current = traceKey;
+      logOrderExpiryTrace("timer_started", {
+        orderId: String(order?._id ?? ""),
+        orderNumber: String(order?.orderId ?? ""),
+        paymentStatus: String(order?.paymentStatus ?? ""),
+        orderStatus: String(order?.status ?? ""),
+        expiryTimestamp,
+        currentTimestamp: new Date().toISOString(),
+        expiryConditionMet: expiryMs <= serverStart,
+        apiRequestTriggered: false,
+        requestSource: "browser-countdown-display-only",
+      });
+    }
+    const update = () => {
+      const currentTimestamp = serverStart + Date.now() - browserStart;
+      const remaining = Math.max(0, expiryMs - currentTimestamp);
+      setRemainingMs(remaining);
+      if (remaining === 0 && timerZeroTraceRef.current !== traceKey) {
+        timerZeroTraceRef.current = traceKey;
+        logOrderExpiryTrace("timer_reached_zero", {
+          orderId: String(order?._id ?? ""),
+          orderNumber: String(order?.orderId ?? ""),
+          paymentStatus: String(order?.paymentStatus ?? ""),
+          orderStatus: String(order?.status ?? ""),
+          expiryTimestamp,
+          currentTimestamp: new Date(currentTimestamp).toISOString(),
+          expiryConditionMet: true,
+          apiRequestTriggered: false,
+          requestSource: "browser-countdown-display-only",
+        });
+      }
+    };
     update();
     const timer = setInterval(update, 1000);
     return () => clearInterval(timer);
-  }, [expiryMs, parsedServerNow]);
+  }, [expiryMs, parsedServerNow, order?._id, order?.orderId, order?.paymentStatus, order?.status]);
 
   const displayTime = remainingMs === null
     ? "—"
@@ -1412,6 +1554,8 @@ export default function Orders() {
 
   // Data
   const [orders, setOrders] = useState<any[]>([]);
+  const orderExpiryListSnapshotRef = useRef<{ viewKey: string; tab: string; orders: any[] } | null>(null);
+  const tracedDeletedOrdersRef = useRef<Map<string, string>>(new Map());
   const [deliveryProvider, setDeliveryProvider] = useState<"porter" | "borzo">("porter");
   const [porterActionJobId, setPorterActionJobId] = useState("");
   const [porterQueueStatus, setPorterQueueStatus] = useState<PorterQueueControlStatus | null>(null);
@@ -3834,8 +3978,67 @@ export default function Orders() {
       if (subHubFilter) params.set("subHubId", subHubFilter);
       if (sourceFilter) params.set("source", sourceFilter);
 
-      const data = await apiFetch(`/api/orders?${params}`);
+      const listPath = `/api/orders?${params}`;
+      const data = await apiFetch(listPath, {}, {
+        operation: "orders_list_refresh",
+        tab: activeTab,
+        page,
+      });
       const loadedOrders = data.orders ?? [];
+      const ftwOrders = loadedOrders.filter((order: any) => isFtwOrder(order));
+      const viewKey = `${activeTab}|${params.toString()}`;
+      const previousSnapshot = orderExpiryListSnapshotRef.current;
+      const loadedIds = new Set(ftwOrders.map((order: any) => String(order._id)));
+      if (previousSnapshot?.viewKey === viewKey) {
+        const missingFromResponse = previousSnapshot.orders.filter(
+          (order: any) => !loadedIds.has(String(order._id)),
+        );
+        for (const missing of missingFromResponse) {
+          logOrderExpiryTrace(activeTab === "deleted"
+            ? "order_missing_from_deleted_list"
+            : "order_removed_from_active_list", {
+            ...traceOrderSummary(missing),
+            tab: activeTab,
+            currentTimestamp: new Date().toISOString(),
+            isDeletedUpdated: missing.isDeleted === true,
+            responseContainsOrder: false,
+            responseTotal: Number(data.total) || 0,
+          });
+        }
+      }
+      for (const order of ftwOrders) {
+        const summary = traceOrderSummary(order);
+        if (activeTab === "deleted") {
+          const visibilitySignature = `${summary.isDeleted}|${summary.deletedAt ?? ""}|${summary.reason}`;
+          const previousSignature = tracedDeletedOrdersRef.current.get(summary.id);
+          if (previousSignature !== visibilitySignature) {
+            logOrderExpiryTrace("order_visible_in_deleted_section", {
+              ...summary,
+              tab: activeTab,
+              currentTimestamp: new Date().toISOString(),
+              isDeletedUpdated: summary.isDeleted,
+              responseContainsOrder: true,
+            });
+            tracedDeletedOrdersRef.current.set(summary.id, visibilitySignature);
+          }
+        }
+      }
+      orderExpiryListSnapshotRef.current = {
+        viewKey,
+        tab: activeTab,
+        orders: ftwOrders,
+      };
+      logOrderExpiryTrace("orders_list_refreshed", {
+        tab: activeTab,
+        page,
+        currentTimestamp: new Date().toISOString(),
+        total: Number(data.total) || 0,
+        pageResultCount: loadedOrders.length,
+        ftwOrderCount: ftwOrders.length,
+        deletedOrderCount: activeTab === "deleted"
+          ? ftwOrders.filter((order: any) => order.isDeleted === true).length
+          : undefined,
+      });
       const porterJobs = new Map<string, {
         dispatch: any;
         orderRefs: string[];
@@ -5164,7 +5367,20 @@ export default function Orders() {
     if (!deletingOrder) return;
     setConfirmingDelete(true);
     try {
-      await apiFetch(`/api/orders/${deletingOrder._id}`, { method: "DELETE" });
+      await apiFetch(`/api/orders/${deletingOrder._id}`, { method: "DELETE" }, {
+        operation: "manual_soft_delete",
+        orderId: String(deletingOrder._id),
+        orderNumber: String(deletingOrder.orderId ?? ""),
+        reason: "user_confirmed_delete",
+      });
+      logOrderExpiryTrace("order_removed_from_active_list", {
+        ...traceOrderSummary(deletingOrder),
+        tab: activeTab,
+        currentTimestamp: new Date().toISOString(),
+        isDeletedUpdated: true,
+        responseContainsOrder: false,
+        requestSource: "handleDeleteOrder",
+      });
       toast({ title: "Order moved to Deleted", description: "You can restore it from the Deleted tab." });
       setOrders((prev) => prev.filter((o) => String(o._id) !== String(deletingOrder._id)));
       setTotal((t) => t - 1);
@@ -5179,7 +5395,19 @@ export default function Orders() {
   const handleRestoreOrder = async (order: any) => {
     setRestoringOrderId(String(order._id));
     try {
-      await apiFetch(`/api/orders/${order._id}/restore`, { method: "POST" });
+      await apiFetch(`/api/orders/${order._id}/restore`, { method: "POST" }, {
+        operation: "restore",
+        orderId: String(order._id),
+        orderNumber: String(order.orderId ?? ""),
+      });
+      logOrderExpiryTrace("order_restored_from_deleted_section", {
+        ...traceOrderSummary(order),
+        tab: activeTab,
+        currentTimestamp: new Date().toISOString(),
+        isDeletedUpdated: false,
+        responseContainsOrder: false,
+        requestSource: "handleRestoreOrder",
+      });
       toast({ title: "Order restored", description: "Inventory and wallet have been adjusted accordingly." });
       setOrders((prev) => prev.filter((o) => String(o._id) !== String(order._id)));
       setTotal((t) => Math.max(0, t - 1));
@@ -5194,7 +5422,22 @@ export default function Orders() {
     if (!order) return;
     setConfirmingPermanentDelete(true);
     try {
-      await apiFetch(`/api/orders/${order._id}/permanent`, { method: "DELETE" });
+      console.error("[ORDER-EXPIRY-TRACE] PERMANENT DELETE initiated", {
+        timestamp: new Date().toISOString(),
+        orderId: String(order._id),
+        orderNumber: String(order.orderId ?? ""),
+        tab: activeTab,
+        endpoint: `/api/orders/${String(order._id)}/permanent`,
+        method: "DELETE",
+        callingFunction: "handlePermanentlyDeleteOrder",
+        requestSource: "user-confirmed-permanent-delete",
+      });
+      await apiFetch(`/api/orders/${order._id}/permanent`, { method: "DELETE" }, {
+        operation: "permanent_delete",
+        orderId: String(order._id),
+        orderNumber: String(order.orderId ?? ""),
+        reason: "user_confirmed_permanent_delete",
+      });
       toast({
         title: "Order permanently deleted",
         description: `${order.orderId || "Order"} was removed from the orders database.`,

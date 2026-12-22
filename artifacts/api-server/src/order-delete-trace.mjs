@@ -10,19 +10,35 @@ const safeFields = new Set([
 ]);
 const safeOperators = new Set([
   "$and", "$or", "$nor", "$eq", "$ne", "$in", "$nin", "$exists",
-  "$lt", "$lte", "$gt", "$gte", "$not",
+  "$lt", "$lte", "$gt", "$gte", "$not", "$regex", "$options",
 ]);
 
-function safeFilter(value, depth = 0) {
+function safeFilter(value, depth = 0, allowValue = false) {
   if (depth > 8) return "[redacted]";
-  if (Array.isArray(value)) return value.slice(0, 50).map((v) => safeFilter(v, depth + 1));
-  if (!value || typeof value !== "object" || value instanceof Date || value._bsontype) {
+  if (Array.isArray(value)) return value.slice(0, 50).map((v) => safeFilter(v, depth + 1, allowValue));
+  if (value instanceof Date) return allowValue ? value.toISOString() : "[redacted]";
+  if (value?._bsontype === "ObjectId") {
+    return allowValue ? value.toHexString() : "[redacted]";
+  }
+  if (!value || typeof value !== "object") {
+    if (!allowValue || (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean" && value !== null)) {
+      return "[redacted]";
+    }
+    return typeof value === "string" ? value.slice(0, 100) : value;
+  }
+  if (value._bsontype) {
     return "[redacted]";
   }
   const result = {};
   for (const [key, child] of Object.entries(value).slice(0, 50)) {
-    const safeKey = safeFields.has(key) || safeOperators.has(key) ? key : "[redacted-field]";
-    result[safeKey] = safeFilter(child, depth + 1);
+    const isSafeField = safeFields.has(key);
+    const isOperator = safeOperators.has(key);
+    const safeKey = isSafeField || isOperator ? key : "[redacted-field]";
+    if (isSafeField || isOperator) {
+      result[safeKey] = safeFilter(child, depth + 1, isSafeField || (isOperator && allowValue));
+    } else {
+      result[safeKey] = "[redacted]";
+    }
   }
   return result;
 }
