@@ -3,7 +3,6 @@ import mongoose from "mongoose";
 import { getSubHubDbConnection } from "../db/sub-hub-connections.js";
 import { getCustomersConnection } from "../db/customers-connection.js";
 import { logger } from "../lib/logger.js";
-import { traceOrderLifecycle } from "../lib/order-lifecycle-trace.js";
 import { applyOrderInventoryOnDelete } from "../routes/inventory.js";
 import {
   FTW_FAILED_PAYMENT_GRACE_MS,
@@ -21,12 +20,6 @@ const FTW_FAILED_FILTER = { $regex: "^failed$", $options: "i" };
 const FTW_CLEANUP_REASONS = ["payment_failed", "payment_timeout"];
 const CLEANUP_LEASE_MS = 120_000;
 const CLEANUP_RETRY_SECONDS = 30;
-
-function safeIsoTimestamp(value: unknown, offsetMs = 0): string | null {
-  const date = value instanceof Date ? value : new Date(value as any);
-  if (Number.isFinite(date.getTime())) date.setTime(date.getTime() + offsetMs);
-  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
-}
 
 export { isFtwOrderId as isFtwOrder };
 
@@ -147,22 +140,6 @@ async function softDeleteFtwPaymentOrder(
   candidate: any,
   reason: "payment_failed" | "payment_timeout",
 ): Promise<boolean> {
-  const expiryTimestamp = reason === "payment_failed"
-    ? safeIsoTimestamp(candidate.paymentFailedAt, FTW_FAILED_PAYMENT_GRACE_MINUTES * 60_000)
-    : safeIsoTimestamp(candidate.paymentExpiresAt);
-  traceOrderLifecycle({
-    operation: "expiry_condition_met",
-    requestSource: "background:runFtwPaymentLifecycleSweep",
-    orderId: String(candidate._id),
-    orderNumber: String(candidate.orderId ?? ""),
-    reason,
-    paymentStatus: String(candidate.paymentStatus ?? ""),
-    orderStatus: String(candidate.status ?? ""),
-    expiryTimestamp,
-    expiryConditionMet: true,
-    isDeletedUpdated: false,
-    result: "soft_delete_attempt_started",
-  });
   const deleted = await ordersCollection.findOneAndUpdate(
     {
       _id: candidate._id,
@@ -191,35 +168,7 @@ async function softDeleteFtwPaymentOrder(
     { returnDocument: "before" },
   );
 
-  if (!deleted) {
-    traceOrderLifecycle({
-      operation: "soft_delete",
-      requestSource: "background:runFtwPaymentLifecycleSweep",
-      orderId: String(candidate._id),
-      orderNumber: String(candidate.orderId ?? ""),
-      reason,
-      paymentStatus: String(candidate.paymentStatus ?? ""),
-      orderStatus: String(candidate.status ?? ""),
-      expiryTimestamp,
-      expiryConditionMet: true,
-      isDeletedUpdated: false,
-      result: "no_match_or_already_deleted",
-    });
-    return false;
-  }
-  traceOrderLifecycle({
-    operation: "soft_delete",
-    requestSource: "background:runFtwPaymentLifecycleSweep",
-    orderId: String(deleted._id ?? candidate._id),
-    orderNumber: String(deleted.orderId ?? candidate.orderId ?? ""),
-    reason,
-    paymentStatus: String(deleted.paymentStatus ?? candidate.paymentStatus ?? ""),
-    orderStatus: String(deleted.status ?? candidate.status ?? ""),
-    expiryTimestamp,
-    expiryConditionMet: true,
-    isDeletedUpdated: true,
-    result: "retained_in_mongodb",
-  });
+  if (!deleted) return false;
   logger.info({ orderId: deleted.orderId, reason }, "FTW payment order moved to Deleted for cleanup");
   return true;
 }
@@ -451,37 +400,9 @@ export async function runFtwPaymentLifecycleSweep(): Promise<void> {
       .limit(100)
       .toArray();
     for (const order of expiredOrders) {
-      traceOrderLifecycle({
-        operation: "expiry_candidate_found",
-        requestSource: "background:runFtwPaymentLifecycleSweep",
-        orderId: String(order._id),
-        orderNumber: String(order.orderId ?? ""),
-        reason: "payment_timeout",
-        paymentStatus: String(order.paymentStatus ?? ""),
-        orderStatus: String(order.status ?? ""),
-        expiryTimestamp: order.paymentExpiresAt instanceof Date
-          ? order.paymentExpiresAt.toISOString()
-          : null,
-        expiryConditionMet: true,
-      });
-    }
-    for (const order of expiredOrders) {
       try {
         await softDeleteFtwPaymentOrder(orders, order, "payment_timeout");
       } catch (err) {
-        traceOrderLifecycle({
-          operation: "soft_delete_failed",
-          requestSource: "background:runFtwPaymentLifecycleSweep",
-          orderId: String(order._id),
-          orderNumber: String(order.orderId ?? ""),
-          reason: "payment_timeout",
-          paymentStatus: String(order.paymentStatus ?? ""),
-          orderStatus: String(order.status ?? ""),
-          expiryTimestamp: safeIsoTimestamp(order.paymentExpiresAt),
-          expiryConditionMet: true,
-          isDeletedUpdated: false,
-          errorType: String((err as Error)?.name ?? "Error"),
-        });
         logger.error({ err, orderId: order.orderId }, "Failed to expire FTW pending-payment order");
       }
     }
@@ -496,40 +417,9 @@ export async function runFtwPaymentLifecycleSweep(): Promise<void> {
       .limit(100)
       .toArray();
     for (const order of failedOrders) {
-      traceOrderLifecycle({
-        operation: "expiry_candidate_found",
-        requestSource: "background:runFtwPaymentLifecycleSweep",
-        orderId: String(order._id),
-        orderNumber: String(order.orderId ?? ""),
-        reason: "payment_failed",
-        paymentStatus: String(order.paymentStatus ?? ""),
-        orderStatus: String(order.status ?? ""),
-        expiryTimestamp: order.paymentFailedAt instanceof Date
-          ? new Date(order.paymentFailedAt.getTime() + FTW_FAILED_PAYMENT_GRACE_MINUTES * 60_000).toISOString()
-          : null,
-        expiryConditionMet: true,
-      });
-    }
-    for (const order of failedOrders) {
       try {
         await softDeleteFtwPaymentOrder(orders, order, "payment_failed");
       } catch (err) {
-        traceOrderLifecycle({
-          operation: "soft_delete_failed",
-          requestSource: "background:runFtwPaymentLifecycleSweep",
-          orderId: String(order._id),
-          orderNumber: String(order.orderId ?? ""),
-          reason: "payment_failed",
-          paymentStatus: String(order.paymentStatus ?? ""),
-          orderStatus: String(order.status ?? ""),
-          expiryTimestamp: safeIsoTimestamp(
-            order.paymentFailedAt,
-            FTW_FAILED_PAYMENT_GRACE_MINUTES * 60_000,
-          ),
-          expiryConditionMet: true,
-          isDeletedUpdated: false,
-          errorType: String((err as Error)?.name ?? "Error"),
-        });
         logger.error({ err, orderId: order.orderId }, "Failed to clean up FTW failed-payment order");
       }
     }
@@ -558,17 +448,6 @@ export async function runFtwPaymentLifecycleSweep(): Promise<void> {
         if (!claim) continue;
         await finishFtwPaymentCleanup(orders, claim.order, claim.leaseOwner);
       } catch (err) {
-        traceOrderLifecycle({
-          operation: "payment_cleanup_failed",
-          requestSource: "background:runFtwPaymentLifecycleSweep",
-          orderId: String(candidate._id),
-          orderNumber: String(candidate.orderId ?? ""),
-          reason: String(candidate.ftwPaymentCleanupReason ?? ""),
-          paymentStatus: String(candidate.paymentStatus ?? ""),
-          orderStatus: String(candidate.status ?? ""),
-          isDeletedUpdated: candidate.isDeleted === true,
-          errorType: String((err as Error)?.name ?? "Error"),
-        });
         logger.error({ err, orderId: candidate.orderId }, "FTW payment cleanup step failed; it will retry");
         if (claim) {
           try {
@@ -580,11 +459,6 @@ export async function runFtwPaymentLifecycleSweep(): Promise<void> {
       }
     }
   } catch (err) {
-    traceOrderLifecycle({
-      operation: "lifecycle_sweep_failed",
-      requestSource: "background:runFtwPaymentLifecycleSweep",
-      errorType: String((err as Error)?.name ?? "Error"),
-    });
     logger.error({ err }, "FTW payment lifecycle sweep failed");
   } finally {
     sweepRunning = false;

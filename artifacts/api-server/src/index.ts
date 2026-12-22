@@ -1,4 +1,3 @@
-import "./order-delete-trace.mjs";
 import app from "./app.js";
 import { logger } from "./lib/logger.js";
 import { connectDB } from "./db/index.js";
