@@ -225,27 +225,85 @@ router.post("/send", async (req, res) => {
 // ── GET /api/live-chat/templates ─────────────────────────────────────────────
 let templatesCache: { data: any[]; at: number } | null = null;
 
+async function getAtWassupTemplates() {
+  const now = Date.now();
+  if (templatesCache && now - templatesCache.at < 10 * 60 * 1000) {
+    return templatesCache.data;
+  }
+  const response = await requestAtWassup("templates");
+  const templates = Array.isArray(response.templates) ? response.templates : [];
+  const enriched = templates.map((template: any) => {
+    const components: any[] = Array.isArray(template.components) ? template.components : [];
+    const body = components.find((component) => String(component.type).toUpperCase() === "BODY");
+    const footer = components.find((component) => String(component.type).toUpperCase() === "FOOTER");
+    return {
+      name: String(template.name ?? ""),
+      language: String(template.language ?? "en_US"),
+      category: String(template.category ?? "").toUpperCase(),
+      body: typeof template.body === "string" ? template.body : body?.text ?? null,
+      footer: footer?.text ?? null,
+    };
+  });
+  templatesCache = { data: enriched, at: now };
+  return enriched;
+}
+
 router.get("/templates", async (_req, res) => {
   try {
-    const now = Date.now();
-    if (templatesCache && now - templatesCache.at < 10 * 60 * 1000) {
-      res.json(templatesCache.data); return;
-    }
-    const response = await requestAtWassup("templates");
-    const templates = Array.isArray(response.templates) ? response.templates : [];
-    const enriched = templates.map((template: any) => {
-      const components: any[] = Array.isArray(template.components) ? template.components : [];
-      const body = components.find((component) => String(component.type).toUpperCase() === "BODY");
-      const footer = components.find((component) => String(component.type).toUpperCase() === "FOOTER");
-      return {
-        name: String(template.name ?? ""),
-        body: typeof template.body === "string" ? template.body : body?.text ?? null,
-        footer: footer?.text ?? null,
-      };
-    });
-    templatesCache = { data: enriched, at: now };
+    const templates = await getAtWassupTemplates();
     res.setHeader("Cache-Control", "private, max-age=600");
-    res.json(enriched);
+    res.json(templates);
+  } catch (error) {
+    sendAtWassupError(res, error);
+  }
+});
+
+router.post("/send-template", async (req, res) => {
+  try {
+    const { number, templateName, languageCode, parameters } = req.body ?? {};
+    const recipient = String(number ?? "").replace(/[^\d+]/g, "");
+    const name = String(templateName ?? "");
+    const language = String(languageCode ?? "");
+    const values = Array.isArray(parameters) ? parameters.map((value: unknown) => String(value ?? "")) : [];
+    if (!/^\+?[1-9]\d{7,14}$/.test(recipient) || !name || !language ||
+      values.length > 10 || values.some((value: string) => !value.trim() || value.length > 1024)) {
+      res.status(400).json({ error: "Valid recipient, approved template, and parameter values are required" });
+      return;
+    }
+
+    const templates = await getAtWassupTemplates();
+    const template = templates.find((item: any) =>
+      item.name === name && item.language === language && item.category === "UTILITY",
+    );
+    if (!template) {
+      res.status(400).json({ error: "Choose an approved utility template for this WhatsApp account" });
+      return;
+    }
+    const variableNumbers = [...new Set(
+      [...String(template.body ?? "").matchAll(/\{\{\s*(\d+)\s*\}\}/g)].map((match) => Number(match[1])),
+    )].sort((a, b) => a - b);
+    if (values.length !== variableNumbers.length) {
+      res.status(400).json({ error: "Template parameter count does not match the approved template" });
+      return;
+    }
+
+    await requestAtWassup("messages/template", {}, {
+      method: "POST",
+      body: {
+        phoneNumberId: getAtWassupPhoneNumberId(),
+        to: recipient,
+        templateName: name,
+        languageCode: language,
+        clientMessageId: randomUUID(),
+        ...(values.length ? {
+          components: [{
+            type: "body",
+            parameters: values.map((text: string) => ({ type: "text", text })),
+          }],
+        } : {}),
+      },
+    });
+    res.json({ success: true });
   } catch (error) {
     sendAtWassupError(res, error);
   }

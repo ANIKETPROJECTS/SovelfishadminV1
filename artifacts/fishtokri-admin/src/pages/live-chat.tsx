@@ -3,7 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Search, RefreshCw, Send, MessageSquare, Check, CheckCheck,
   Clock, X, ChevronLeft, Phone, AlertCircle,
-  Image, Video, FileText, Music2,
+  Image, Video, FileText, Music2, Smile,
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 
@@ -152,6 +152,13 @@ function renderTemplateBody(body: string | undefined, variables?: TemplateVariab
   // If the provider has no saved values for a placeholder, don't show template syntax
   // to agents; the caller can fall back to the template name instead.
   return /\{\{\s*(?:body)?\d+\s*\}\}/i.test(rendered) ? null : rendered;
+}
+
+function getTemplateVariableNumbers(body?: string | null): number[] {
+  if (!body) return [];
+  return [...new Set(
+    [...body.matchAll(/\{\{\s*(\d+)\s*\}\}/g)].map((match) => Number(match[1])),
+  )].sort((a, b) => a - b);
 }
 
 function getReactionEmoji(reaction?: MessageReaction | string, fallbackEmoji?: string): string {
@@ -440,11 +447,22 @@ export default function LiveChatPage() {
   const [selectedContactId, setSelectedContactId] = useState<string | null>(null);
   const [message, setMessage] = useState("");
   const [mobileView, setMobileView] = useState<"list" | "chat">("list");
+  const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
+  const [templateDialogOpen, setTemplateDialogOpen] = useState(false);
+  const [selectedTemplateName, setSelectedTemplateName] = useState("");
+  const [templateParameters, setTemplateParameters] = useState<string[]>([]);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
+  const messageInputRef = useRef<HTMLTextAreaElement>(null);
   const initialScrollNumberRef = useRef<string | null>(null);
 
   // ── Templates (fetch once for body text lookup) ───────────────────────────
-  const { data: templatesList = [] } = useQuery<{ name: string; body: string | null; footer: string | null }[]>({
+  const { data: templatesList = [], isLoading: loadingTemplates } = useQuery<{
+    name: string;
+    body: string | null;
+    footer: string | null;
+    language?: string;
+    category?: string;
+  }[]>({
     queryKey: ["live-chat-templates"],
     queryFn: () => apiFetch("/api/live-chat/templates"),
     staleTime: 10 * 60 * 1000,
@@ -454,6 +472,18 @@ export default function LiveChatPage() {
     for (const t of templatesList) { if (t.body) m[t.name] = t.body; }
     return m;
   }, [templatesList]);
+  const replyTemplates = useMemo(
+    () => templatesList.filter((template) => template.category === "UTILITY"),
+    [templatesList],
+  );
+  const selectedTemplate = useMemo(
+    () => replyTemplates.find((template) => template.name === selectedTemplateName) ?? null,
+    [replyTemplates, selectedTemplateName],
+  );
+  const templateVariableNumbers = useMemo(
+    () => getTemplateVariableNumbers(selectedTemplate?.body),
+    [selectedTemplate],
+  );
 
   // ── Contacts ──────────────────────────────────────────────────────────────
   const {
@@ -543,9 +573,68 @@ export default function LiveChatPage() {
     onError: (e: any) => toast({ title: "Send failed", description: e.message, variant: "destructive" }),
   });
 
+  const sendTemplateMutation = useMutation({
+    mutationFn: (payload: {
+      number: string;
+      templateName: string;
+      languageCode: string;
+      parameters: string[];
+    }) =>
+      apiFetch("/api/live-chat/send-template", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }),
+    onSuccess: () => {
+      setTemplateDialogOpen(false);
+      setSelectedTemplateName("");
+      setTemplateParameters([]);
+      toast({ title: "Template sent" });
+      setTimeout(() => refetchMessages(), 1000);
+      queryClient.invalidateQueries({ queryKey: ["live-chat-contacts"] });
+    },
+    onError: (e: any) => toast({ title: "Template send failed", description: e.message, variant: "destructive" }),
+  });
+
   const handleSend = () => {
     if (!selectedContact || !selectedContact.windowOpen || !message.trim()) return;
     sendMutation.mutate({ number: selectedContact.number, message: message.trim() });
+  };
+
+  const openTemplateDialog = () => {
+    setSelectedTemplateName("");
+    setTemplateParameters([]);
+    setTemplateDialogOpen(true);
+  };
+
+  const handleTemplateChange = (name: string) => {
+    const template = replyTemplates.find((item) => item.name === name);
+    setSelectedTemplateName(name);
+    setTemplateParameters(Array(getTemplateVariableNumbers(template?.body).length).fill(""));
+  };
+
+  const handleTemplateSend = () => {
+    if (!selectedContact || !selectedTemplate || !selectedTemplate.language) return;
+    if (templateParameters.some((value) => !value.trim())) return;
+    sendTemplateMutation.mutate({
+      number: selectedContact.number,
+      templateName: selectedTemplate.name,
+      languageCode: selectedTemplate.language,
+      parameters: templateParameters,
+    });
+  };
+
+  const insertEmoji = (emoji: string) => {
+    const input = messageInputRef.current;
+    const start = input?.selectionStart ?? message.length;
+    const end = input?.selectionEnd ?? message.length;
+    const next = `${message.slice(0, start)}${emoji}${message.slice(end)}`;
+    setMessage(next);
+    setEmojiPickerOpen(false);
+    requestAnimationFrame(() => {
+      input?.focus();
+      input?.setSelectionRange(start + emoji.length, start + emoji.length);
+    });
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -718,16 +807,62 @@ export default function LiveChatPage() {
 
             {/* Input bar — fixed at bottom */}
             {isClosedChat ? (
-              <div className="bg-white border-t border-gray-200 px-4 py-3 flex-shrink-0">
-                <div className="text-center text-[12px] text-gray-400 font-medium py-1">
-                  24-hour window closed. Free-form replies are unavailable.
+              <div className="bg-white border-t border-gray-200 px-4 py-3 flex flex-col items-center gap-2 flex-shrink-0">
+                <div className="text-center text-[12px] text-amber-700 font-medium">
+                  The 24-hour window is closed. Send an approved utility template until the customer replies.
                 </div>
+                <button
+                  type="button"
+                  onClick={openTemplateDialog}
+                  className="px-4 py-2 rounded-lg bg-[#25D366] hover:bg-[#20BA5A] text-white text-xs font-semibold disabled:opacity-50"
+                  disabled={loadingTemplates || replyTemplates.length === 0}
+                >
+                  {loadingTemplates ? "Loading templates…" : "Send Template"}
+                </button>
               </div>
             ) : (
               <div className="bg-white border-t border-gray-200 px-3 py-2.5 flex items-end gap-2 flex-shrink-0">
+                <div className="relative flex items-center gap-1 flex-shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setEmojiPickerOpen((open) => !open)}
+                    title="Add emoji"
+                    aria-label="Add emoji"
+                    className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-gray-100 text-gray-500"
+                  >
+                    <Smile className="w-[18px] h-[18px]" />
+                  </button>
+                  {emojiPickerOpen && (
+                    <div className="absolute bottom-11 left-0 z-20 w-56 rounded-xl border border-gray-200 bg-white p-2 shadow-xl">
+                      <div className="grid grid-cols-6 gap-1">
+                        {["😀", "🙂", "😊", "😍", "🙏", "👍", "👋", "❤️", "🎉", "🐟", "👌", "😅"].map((emoji) => (
+                          <button
+                            key={emoji}
+                            type="button"
+                            onClick={() => insertEmoji(emoji)}
+                            aria-label={`Insert ${emoji}`}
+                            className="h-8 w-8 rounded-md text-lg hover:bg-gray-100"
+                          >
+                            {emoji}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={openTemplateDialog}
+                    title="Send approved template"
+                    aria-label="Send approved template"
+                    className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-gray-100 text-gray-500"
+                  >
+                    <FileText className="w-[17px] h-[17px]" />
+                  </button>
+                </div>
                 {/* Text input */}
                 <div className="flex-1 bg-[#F0F2F5] rounded-2xl px-3.5 py-2 flex items-end min-h-[36px]">
                   <textarea
+                    ref={messageInputRef}
                     value={message}
                     onChange={(e) => setMessage(e.target.value)}
                     onKeyDown={handleKeyDown}
@@ -751,6 +886,94 @@ export default function LiveChatPage() {
           </>
         )}
       </div>
+
+      {templateDialogOpen && selectedContact && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="live-chat-template-title"
+            className="w-full max-w-lg rounded-2xl bg-white p-5 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h3 id="live-chat-template-title" className="text-base font-bold text-gray-900">Send approved template</h3>
+                <p className="mt-1 text-xs text-gray-500">To {selectedContact.name || selectedContact.number} · {selectedContact.number}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTemplateDialogOpen(false)}
+                aria-label="Close template dialog"
+                className="rounded-full p-1 text-gray-500 hover:bg-gray-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <label htmlFor="live-chat-template" className="mt-5 block text-xs font-semibold text-gray-700">
+              Approved utility template
+            </label>
+            <select
+              id="live-chat-template"
+              value={selectedTemplateName}
+              onChange={(event) => handleTemplateChange(event.target.value)}
+              className="mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm outline-none focus:border-[#25D366] focus:ring-2 focus:ring-[#25D366]/20"
+            >
+              <option value="">Choose a template</option>
+              {replyTemplates.map((template) => (
+                <option key={`${template.name}-${template.language}`} value={template.name}>
+                  {template.name.replaceAll("_", " ")}{template.language ? ` (${template.language})` : ""}
+                </option>
+              ))}
+            </select>
+
+            {selectedTemplate?.body && (
+              <div className="mt-3 rounded-lg bg-gray-50 p-3 text-xs leading-5 text-gray-600">
+                {selectedTemplate.body}
+              </div>
+            )}
+
+            {templateVariableNumbers.map((variableNumber, index) => (
+              <label key={variableNumber} className="mt-3 block text-xs font-semibold text-gray-700">
+                Template value {variableNumber}
+                <input
+                  type="text"
+                  value={templateParameters[index] ?? ""}
+                  onChange={(event) => setTemplateParameters((values) =>
+                    values.map((value, valueIndex) => valueIndex === index ? event.target.value : value),
+                  )}
+                  maxLength={1024}
+                  placeholder={`Enter value for {{${variableNumber}}}`}
+                  className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm font-normal outline-none focus:border-[#25D366] focus:ring-2 focus:ring-[#25D366]/20"
+                />
+              </label>
+            ))}
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setTemplateDialogOpen(false)}
+                className="rounded-lg border border-gray-300 px-4 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleTemplateSend}
+                disabled={
+                  !selectedTemplate ||
+                  !selectedTemplate.language ||
+                  templateParameters.some((value) => !value.trim()) ||
+                  sendTemplateMutation.isPending
+                }
+                className="rounded-lg bg-[#25D366] px-4 py-2 text-xs font-semibold text-white hover:bg-[#20BA5A] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {sendTemplateMutation.isPending ? "Sending…" : "Send Template"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
