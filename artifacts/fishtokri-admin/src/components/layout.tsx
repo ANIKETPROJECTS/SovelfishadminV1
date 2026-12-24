@@ -31,6 +31,7 @@ const masterAdminNavItems = [
   { href: "/admin-users", label: "Admin Users", icon: Users },
   { href: "/customers", label: "Customers", icon: ShoppingBasket },
   { href: "/day-end-report", label: "Day End Report", icon: FileSpreadsheet },
+  { href: "/live-chat", label: "Live Chat", icon: MessageSquare },
   ...(WHATSAPP_NAV_ENABLED
     ? [{
         href: "/live-chat",
