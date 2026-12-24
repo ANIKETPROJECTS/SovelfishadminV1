@@ -86,6 +86,11 @@ BORZO_PICKUP_LONGITUDE = "72.9986587"
 META_WHATSAPP_PHONE_NUMBER_ID = "1453405394531679"
 PHONEPE_CLIENT_VERSION = "1"
 
+[userenv.development]
+PHONEPE_ENV = "sandbox"
+PHONEPE_REDIRECT_BASE_URL = "https://b127f11e-98e8-47f6-92f4-b10694eab256-00-2zmffkryabve2.pike.replit.dev/api/whatsapp-bot/payment-return"
+WHATSAPP_BOT_MODE = "test"
+
 [[ports]]
 localPort = 5000
 externalPort = 80

@@ -54,7 +54,7 @@ async function phonePeFetch(url: string, init: RequestInit, action: string): Pro
   const timeout = setTimeout(() => controller.abort(), 12_000);
   try {
     const response = await fetch(url, { ...init, signal: controller.signal, redirect: "error" });
-    const body = await response.json().catch(() => null);
+    const body: any = await response.json().catch(() => null);
     if (!response.ok) {
       const code = String(body?.code ?? body?.error ?? `HTTP_${response.status}`).slice(0, 80);
       logger.error({ action, status: response.status, code }, "PhonePe API request failed");

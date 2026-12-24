@@ -63,7 +63,7 @@ export async function sendMetaWhatsAppText(
         redirect: "error",
       },
     );
-    const responseData = await response.json().catch(() => null);
+    const responseData: any = await response.json().catch(() => null);
     const messageId = String(responseData?.messages?.[0]?.id ?? "");
     if (!response.ok || !messageId) {
       const errorCode = String(responseData?.error?.code ?? `HTTP_${response.status}`).slice(0, 80);

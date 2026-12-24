@@ -26,7 +26,7 @@ const MAX_PRODUCTS = 10;
 const MAX_CART_LINES = 8;
 const MAX_ORDER_QUANTITY = 30;
 
-type CartLine = { productId: string; quantity: number };
+type CartLine = { productId: string; quantity: number; quotedPrice?: number };
 type BotSession = {
   _id: string;
   state: string;
@@ -81,6 +81,25 @@ async function saveSession(db: any, sender: string, patch: Partial<BotSession>) 
 async function sendText(sender: string, text: string) {
   const result = await sendMetaWhatsAppText(sender, text);
   if (!result.ok) throw new Error(result.error);
+}
+
+async function syncCompletedOrderPayment(orders: any, orderId: any) {
+  const order = await orders.findOne({ _id: orderId });
+  if (
+    !order ||
+    !["completed", "paid"].includes(String(order.paymentStatus ?? "").toLowerCase()) ||
+    order.phonepeBankSyncedAt
+  ) return;
+  await syncOrderBankPayments({
+    orderId: String(order._id),
+    customerName: String(order.customerName ?? ""),
+    payments: Array.isArray(order.payments) ? order.payments : [],
+    orderRef: String(order.orderId ?? ""),
+  });
+  await orders.updateOne(
+    { _id: order._id, phonepeBankSyncedAt: { $exists: false } },
+    { $set: { phonepeBankSyncedAt: new Date() } },
+  );
 }
 
 async function getSubHubs(): Promise<any[]> {
@@ -195,7 +214,7 @@ async function findProduct(subHub: any, productId: string) {
     _id: new mongoose.Types.ObjectId(productId),
     isArchived: { $ne: true },
   });
-  if (!product || !resolveProductAvailability(product)) return null;
+  if (!product || !resolveProductAvailability(product as any)) return null;
   if (
     String(product.salesMode ?? "").trim().toLowerCase() === "preorder_only" ||
     product.isPreorderOnly === true ||
@@ -247,6 +266,9 @@ async function createBotOrder(db: any, sender: string, session: BotSession): Pro
     if (!product || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > MAX_ORDER_QUANTITY) {
       throw new Error("One of the selected products is no longer available. Reply MENU to start again.");
     }
+    if (Number(line.quotedPrice) !== Number(product.price)) {
+      throw new Error("A product price changed while you were ordering. Reply MENU to review the latest prices.");
+    }
     orderItems.push({
       productId: String(product._id),
       name: String(product.name ?? "").trim(),
@@ -261,6 +283,22 @@ async function createBotOrder(db: any, sender: string, session: BotSession): Pro
   const areaCharge = Math.max(0, Number(area.charge) || 0);
   const total = subtotal + areaCharge;
   if (!Number.isSafeInteger(Math.round(total * 100)) || total <= 0) throw new Error("The order total is invalid.");
+  const redirectBase = String(process.env.PHONEPE_REDIRECT_BASE_URL ?? "").trim();
+  if (!redirectBase) throw new Error("PhonePe return URL is not configured yet.");
+  const redirectUrl = new URL(redirectBase);
+  if (redirectUrl.protocol !== "https:") throw new Error("PhonePe return URL must use HTTPS.");
+  const botMode = String(process.env.WHATSAPP_BOT_MODE ?? "test").trim().toLowerCase();
+  const phonePeEnvironment = String(process.env.PHONEPE_ENV ?? "sandbox").trim().toLowerCase();
+  if (botMode !== "live" && ["production", "prod"].includes(phonePeEnvironment)) {
+    throw new Error("Test mode cannot create a live PhonePe payment.");
+  }
+  if (
+    !process.env.PHONEPE_CLIENT_ID ||
+    !process.env.PHONEPE_CLIENT_SECRET ||
+    !process.env.PHONEPE_CLIENT_VERSION
+  ) {
+    throw new Error("PhonePe Payment Gateway credentials are not configured.");
+  }
 
   const orders = collection(db, "orders");
   const today = getTodayISODateIST();
@@ -348,15 +386,6 @@ async function createBotOrder(db: any, sender: string, session: BotSession): Pro
     throw new Error("Stock could not be reserved. Please contact Fresh Stock support.");
   }
 
-  const redirectBase = String(process.env.PHONEPE_REDIRECT_BASE_URL ?? "").trim();
-  if (!redirectBase) {
-    await orders.updateOne(
-      { _id: inserted.insertedId },
-      { $set: { paymentStatus: "failed", paymentFailedAt: new Date(), updatedAt: new Date() } },
-    );
-    throw new Error("PhonePe return URL is not configured yet.");
-  }
-  const redirectUrl = new URL(redirectBase);
   redirectUrl.searchParams.set("merchantOrderId", merchantOrderId);
 
   try {
@@ -447,7 +476,7 @@ async function handleMenuCommand(db: any, sender: string, text: string) {
         if (!supportPhone) {
           await sendText(sender, "Fresh Stock support contact is not configured yet. Please contact the store directly.");
         } else {
-          await sendText(sender, `Fresh Stock support: https://wa.me/${supportPhone}`);
+          await sendText(sender, `Fresh Stock support: +${supportPhone}\nYou can call or WhatsApp this number.`);
         }
       } else {
         await sendText(sender, "Reply 1 to place a delivery order or 2 to connect with support.");
@@ -490,10 +519,20 @@ async function handleMenuCommand(db: any, sender: string, text: string) {
         await sendText(sender, `Please reply with a whole number from 1 to ${MAX_ORDER_QUANTITY}.`);
         break;
       }
+      const selectedHub = await getSelectedSubHub(session);
+      const selectedProduct = selectedHub ? await findProduct(selectedHub, session.selectedProductId) : null;
+      if (!selectedProduct) {
+        await sendText(sender, "That product is no longer available. Reply MENU to start again.");
+        break;
+      }
       const cart = Array.isArray(session.cart) ? [...session.cart] : [];
       const existing = cart.find((line) => line.productId === session.selectedProductId);
-      if (existing) existing.quantity += quantity;
-      else if (cart.length < MAX_CART_LINES) cart.push({ productId: session.selectedProductId, quantity });
+      if (existing) {
+        existing.quantity += quantity;
+        existing.quotedPrice = Number(selectedProduct.price);
+      } else if (cart.length < MAX_CART_LINES) {
+        cart.push({ productId: session.selectedProductId, quantity, quotedPrice: Number(selectedProduct.price) });
+      }
       else {
         await sendText(sender, "Your cart has reached its item limit. Reply 2 to continue to delivery details.");
         break;
@@ -553,23 +592,22 @@ async function handleMenuCommand(db: any, sender: string, text: string) {
         isActive: { $ne: false },
       });
       const items = [];
+      const quotedCart: CartLine[] = [];
       for (const line of updatedSession.cart ?? []) {
         const product = await findProduct(subHub, line.productId);
-        if (product) items.push(`${productLabel(product)} × ${line.quantity}: ${formatRupees(Number(product.price) * line.quantity)}`);
+        if (product) {
+          items.push(`${productLabel(product)} × ${line.quantity}: ${formatRupees(Number(product.price) * line.quantity)}`);
+          quotedCart.push({ productId: line.productId, quantity: line.quantity, quotedPrice: Number(product.price) });
+        }
       }
-      const subtotal = (updatedSession.cart ?? []).reduce(async (sumPromise, line) => {
-        const sum = await sumPromise;
-        const product = await findProduct(subHub, line.productId);
-        return sum + (product ? Number(product.price) * line.quantity : 0);
-      }, Promise.resolve(0));
-      const itemSubtotal = await subtotal;
+      const itemSubtotal = quotedCart.reduce((sum, line) => sum + Number(line.quotedPrice) * line.quantity, 0);
       if (items.length === 0 || !area) {
         await sendText(sender, "Your cart or delivery area is no longer available. Reply MENU to start again.");
         await renderMainMenu(db, sender);
         break;
       }
       const total = itemSubtotal + Math.max(0, Number(area.charge) || 0);
-      await saveSession(db, sender, { state: "confirm", customerName: updatedSession.customerName });
+      await saveSession(db, sender, { state: "confirm", customerName: updatedSession.customerName, cart: quotedCart });
       const nextDayMessage = isAfterFivePMIST() ? "\nDelivery is scheduled for tomorrow because it is after 5:00 PM IST." : "";
       await sendText(
         sender,
@@ -587,13 +625,26 @@ async function handleMenuCommand(db: any, sender: string, text: string) {
         }
         break;
       }
-      await sendText(sender, "Placing your order and reserving stock…");
-      const order = await createBotOrder(db, sender, session);
-      await saveSession(db, sender, { state: "awaiting_payment", lastOrderId: String(order._id) });
-      await sendText(
-        sender,
-        `Order ${order.orderId} is ready. Total: ${formatRupees(order.total)}.\nPay securely with PhonePe: ${order.phonepeRedirectUrl}\nAfter paying, reply PAID to check the payment status.`,
+      const claim = await collection(db, "whatsapp_bot_sessions").updateOne(
+        { _id: sender, state: "confirm" },
+        { $set: { state: "placing_order", updatedAt: new Date() } },
       );
+      if (claim.modifiedCount === 0) {
+        await sendText(sender, "Your order is already being prepared. Please wait a moment.");
+        break;
+      }
+      try {
+        await sendText(sender, "Placing your order and reserving stock…");
+        const order = await createBotOrder(db, sender, session);
+        await saveSession(db, sender, { state: "awaiting_payment", lastOrderId: String(order._id) });
+        await sendText(
+          sender,
+          `Order ${order.orderId} is ready. Total: ${formatRupees(order.total)}.\nPay securely with PhonePe: ${order.phonepeRedirectUrl}\nAfter paying, reply PAID to check the payment status.`,
+        );
+      } catch (error) {
+        await saveSession(db, sender, { state: "main_menu", lastOrderId: undefined });
+        await sendText(sender, String((error as Error)?.message ?? "The order could not be placed."));
+      }
       break;
     }
     case "awaiting_payment": {
@@ -602,15 +653,18 @@ async function handleMenuCommand(db: any, sender: string, text: string) {
         const pending = await collection(db, "orders").findOne({
           ...(mongoose.isValidObjectId(lastOrderId) ? { _id: new mongoose.Types.ObjectId(lastOrderId) } : { _id: null }),
           source: "whatsapp",
-          paymentStatus: "pending",
           isDeleted: { $ne: true },
         });
         if (!pending?.phonepeMerchantOrderId) {
           await sendText(sender, "There is no pending PhonePe payment for this chat. Reply MENU to place another order.");
           break;
         }
+        if (["paid", "completed"].includes(String(pending.paymentStatus ?? "").toLowerCase())) {
+          await sendText(sender, `Payment confirmed for ${pending.orderId}. Fresh Stock has received it.`);
+          break;
+        }
         const status = await getPhonePeOrderStatus(String(pending.phonepeMerchantOrderId));
-        const updated = await applyPhonePeStatus(db, pending, status);
+        await applyPhonePeStatus(db, pending, status);
         const state = String(status.state ?? "").toUpperCase();
         if (state === "COMPLETED") {
           await sendText(sender, `Payment confirmed for ${pending.orderId}. Fresh Stock has received it.`);
@@ -619,10 +673,13 @@ async function handleMenuCommand(db: any, sender: string, text: string) {
         } else {
           await sendText(sender, `PhonePe still shows ${pending.orderId} as pending. Please wait a moment and reply PAID to check again.`);
         }
-        if (updated) await saveSession(db, sender, { state: "main_menu", lastOrderId: undefined });
       } else {
         await sendText(sender, "Reply PAID to check your PhonePe payment, or MENU to start a new order.");
       }
+      break;
+    }
+    case "placing_order": {
+      await sendText(sender, "Your order is already being prepared. Please wait a moment or reply MENU to restart.");
       break;
     }
     default:
@@ -636,7 +693,10 @@ async function applyPhonePeStatus(db: any, order: any, status: any): Promise<boo
   const current = await orders.findOne({ _id: order._id }, { projection: { paymentStatus: 1, total: 1, orderId: 1 } });
   if (!current) return false;
   const paymentStatus = String(current.paymentStatus ?? "").toLowerCase();
-  if (["paid", "completed"].includes(paymentStatus)) return false;
+  if (["paid", "completed"].includes(paymentStatus)) {
+    await syncCompletedOrderPayment(orders, order._id);
+    return false;
+  }
   if (state === "COMPLETED") {
     const transaction = (status.paymentDetails ?? []).find((item: any) => String(item.state ?? "").toUpperCase() === "COMPLETED") ??
       (status.paymentDetails ?? [])[0] ?? {};
@@ -665,12 +725,7 @@ async function applyPhonePeStatus(db: any, order: any, status: any): Promise<boo
       },
     );
     if (result.modifiedCount > 0) {
-      await syncOrderBankPayments({
-        orderId: String(order._id),
-        customerName: String(order.customerName ?? ""),
-        payments: [{ mode: "phonepe", amount: paidAmount, reference, paidAt: new Date() }],
-        orderRef: String(order.orderId ?? ""),
-      });
+      await syncCompletedOrderPayment(orders, order._id);
       return true;
     }
     return false;
@@ -718,6 +773,7 @@ async function processPhonePeEvent(db: any, event: any) {
 }
 
 async function claimEvent(events: any, leaseId: string) {
+  const now = new Date();
   return events.findOneAndUpdate(
     {
       status: { $in: ["pending", "retry", "processing"] },
