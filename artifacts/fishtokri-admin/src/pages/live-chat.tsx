@@ -1,8 +1,8 @@
-import { useState, useEffect, useRef, useMemo, useCallback } from "react";
+import { useState, useEffect, useRef, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Search, RefreshCw, Send, MessageSquare, Check, CheckCheck,
-  Clock, X, ChevronLeft, Phone, AlertCircle, Paperclip,
+  Clock, X, ChevronLeft, Phone, AlertCircle,
   Image, Video, FileText, Music2,
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
@@ -57,9 +57,12 @@ interface MessageReaction {
 }
 
 interface Contact {
+  id: string;
   number: string;
   name: string;
   chatstate: string;
+  windowOpen?: boolean;
+  unread?: number;
   lastmessage?: {
     timestamp: string;
     template?: string;
@@ -146,7 +149,7 @@ function renderTemplateBody(body: string | undefined, variables?: TemplateVariab
     return value === undefined || value === null ? placeholder : String(value);
   });
 
-  // If Admark has no saved values for a placeholder, don't show template syntax
+  // If the provider has no saved values for a placeholder, don't show template syntax
   // to agents; the caller can fall back to the template name instead.
   return /\{\{\s*(?:body)?\d+\s*\}\}/i.test(rendered) ? null : rendered;
 }
@@ -191,10 +194,9 @@ function lastMessagePreview(c: Contact, templateMap: Record<string, string> = {}
 }
 
 const STATE_META: Record<string, { label: string; color: string; bg: string }> = {
-  ACTIVE: { label: "Active",   color: "text-green-700", bg: "bg-green-100" },
-  REQ:    { label: "Request",  color: "text-amber-700", bg: "bg-amber-100" },
-  CLOSED: { label: "Closed",   color: "text-gray-600",  bg: "bg-gray-100"  },
-  DOR:    { label: "DOR",      color: "text-blue-700",  bg: "bg-blue-100"  },
+  SENT:   { label: "Sent",     color: "text-blue-700",  bg: "bg-blue-100"  },
+  OPEN:   { label: "Open",     color: "text-green-700", bg: "bg-green-100" },
+  CLOSED: { label: "Closed",  color: "text-gray-600",  bg: "bg-gray-100"  },
 };
 function sm(s: string) { return STATE_META[s] ?? { label: s, color: "text-gray-600", bg: "bg-gray-100" }; }
 
@@ -428,35 +430,18 @@ function MessageBubble({ msg, contactName, templateMap = {} }: { msg: Message; c
 
 // ── Main page ─────────────────────────────────────────────────────────────────
 
-type Tab = "ACTIVE" | "REQ" | "CLOSED";
+type Tab = "SENT" | "OPEN" | "CLOSED";
 
 export default function LiveChatPage() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  const [tab, setTab] = useState<Tab>("ACTIVE");
+  const [tab, setTab] = useState<Tab>("CLOSED");
   const [search, setSearch] = useState("");
-  const [selectedNumber, setSelectedNumber] = useState<string | null>(null);
+  const [selectedContactId, setSelectedContactId] = useState<string | null>(null);
   const [message, setMessage] = useState("");
   const [mobileView, setMobileView] = useState<"list" | "chat">("list");
-  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
-  const [uploading, setUploading] = useState(false);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const initialScrollNumberRef = useRef<string | null>(null);
-  const imageInputRef  = useRef<HTMLInputElement>(null);
-  const videoInputRef  = useRef<HTMLInputElement>(null);
-  const docInputRef    = useRef<HTMLInputElement>(null);
-  const attachRef      = useRef<HTMLDivElement>(null);
-
-  // Close attach menu on outside click
-  useEffect(() => {
-    function handleClick(e: MouseEvent) {
-      if (attachRef.current && !attachRef.current.contains(e.target as Node)) {
-        setAttachMenuOpen(false);
-      }
-    }
-    document.addEventListener("mousedown", handleClick);
-    return () => document.removeEventListener("mousedown", handleClick);
-  }, []);
 
   // ── Templates (fetch once for body text lookup) ───────────────────────────
   const { data: templatesList = [] } = useQuery<{ name: string; body: string | null; footer: string | null }[]>({
@@ -471,7 +456,13 @@ export default function LiveChatPage() {
   }, [templatesList]);
 
   // ── Contacts ──────────────────────────────────────────────────────────────
-  const { data: contactsRaw = [], isLoading: loadingContacts, refetch: refetchContacts, isFetching: fetchingContacts } =
+  const {
+    data: contactsRaw = [],
+    isLoading: loadingContacts,
+    refetch: refetchContacts,
+    isFetching: fetchingContacts,
+    error: contactsError,
+  } =
     useQuery<Contact[]>({
       queryKey: ["live-chat-contacts"],
       queryFn: () => apiFetch("/api/live-chat/contacts"),
@@ -486,10 +477,7 @@ export default function LiveChatPage() {
   const tabContacts = useMemo(() => {
     const q = search.toLowerCase();
     return contactsSorted.filter((c) => {
-      const matchTab =
-        tab === "ACTIVE" ? c.chatstate === "ACTIVE" :
-        tab === "REQ"    ? c.chatstate === "REQ" :
-        c.chatstate === "CLOSED" || c.chatstate === "DOR";
+      const matchTab = c.chatstate === tab;
       if (!matchTab) return false;
       if (!q) return true;
       return (c.name || "").toLowerCase().includes(q) || c.number.includes(q);
@@ -497,21 +485,21 @@ export default function LiveChatPage() {
   }, [contactsSorted, tab, search]);
 
   const tabCounts = useMemo(() => ({
-    ACTIVE: contactsSorted.filter((c) => c.chatstate === "ACTIVE").length,
-    REQ:    contactsSorted.filter((c) => c.chatstate === "REQ").length,
-    CLOSED: contactsSorted.filter((c) => c.chatstate === "CLOSED" || c.chatstate === "DOR").length,
+    SENT: contactsSorted.filter((c) => c.chatstate === "SENT").length,
+    OPEN: contactsSorted.filter((c) => c.chatstate === "OPEN").length,
+    CLOSED: contactsSorted.filter((c) => c.chatstate === "CLOSED").length,
   }), [contactsSorted]);
 
   const selectedContact = useMemo(
-    () => contactsRaw.find((c) => c.number === selectedNumber) ?? null,
-    [contactsRaw, selectedNumber],
+    () => contactsRaw.find((c) => c.id === selectedContactId) ?? null,
+    [contactsRaw, selectedContactId],
   );
 
   // ── Messages ─────────────────────────────────────────────────────────────
-  const { data: messagesData, isLoading: loadingMessages, refetch: refetchMessages } = useQuery({
-    queryKey: ["live-chat-messages", selectedNumber],
-    queryFn: () => apiFetch(`/api/live-chat/messages/${selectedNumber}`),
-    enabled: !!selectedNumber,
+  const { data: messagesData, isLoading: loadingMessages, refetch: refetchMessages, error: messagesError } = useQuery({
+    queryKey: ["live-chat-messages", selectedContactId],
+    queryFn: () => apiFetch(`/api/live-chat/messages/${encodeURIComponent(selectedContactId!)}`),
+    enabled: !!selectedContactId,
     refetchInterval: 15_000,
   });
 
@@ -519,25 +507,25 @@ export default function LiveChatPage() {
 
   useEffect(() => {
     initialScrollNumberRef.current = null;
-  }, [selectedNumber]);
+  }, [selectedContactId]);
 
   // Match WhatsApp: jump to the latest message once when a chat opens.
   // Do not smooth-scroll on every message refresh, otherwise opening a long
   // chat visibly animates from the top to the bottom and can interrupt
   // someone who is reading older messages.
   useEffect(() => {
-    if (!selectedNumber) {
+    if (!selectedContactId) {
       initialScrollNumberRef.current = null;
       return;
     }
-    if (loadingMessages || initialScrollNumberRef.current === selectedNumber) return;
+    if (loadingMessages || initialScrollNumberRef.current === selectedContactId) return;
 
     const container = messagesContainerRef.current;
     if (container) {
       container.scrollTop = container.scrollHeight;
-      initialScrollNumberRef.current = selectedNumber;
+      initialScrollNumberRef.current = selectedContactId;
     }
-  }, [selectedNumber, loadingMessages]);
+  }, [selectedContactId, loadingMessages]);
 
   // ── Send text ─────────────────────────────────────────────────────────────
   const sendMutation = useMutation({
@@ -556,66 +544,21 @@ export default function LiveChatPage() {
   });
 
   const handleSend = () => {
-    if (!selectedNumber || !message.trim()) return;
-    sendMutation.mutate({ number: selectedNumber, message: message.trim() });
+    if (!selectedContact || !selectedContact.windowOpen || !message.trim()) return;
+    sendMutation.mutate({ number: selectedContact.number, message: message.trim() });
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(); }
   };
 
-  // ── Send media ────────────────────────────────────────────────────────────
-  const handleFileSelected = useCallback(async (file: File) => {
-    if (!selectedNumber) return;
-    setAttachMenuOpen(false);
-    setUploading(true);
-    try {
-      // 1. Upload to Admark via our proxy
-      const fd = new FormData();
-      fd.append("file", file);
-      const uploadRes = await apiFetch("/api/live-chat/upload-media", {
-        method: "POST",
-        body: fd,
-      });
-      if (!uploadRes.success && !uploadRes.url && !uploadRes.cloudUrl) throw new Error("Upload failed");
-
-      // 2. Send media message
-      const media = uploadRes.file || {
-        url: uploadRes.url || uploadRes.cloudUrl,
-        filename: file.name,
-        mimetype: file.type,
-        size: file.size,
-      };
-      await apiFetch("/api/live-chat/send-media", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ number: selectedNumber, media, caption: "" }),
-      });
-      setTimeout(() => refetchMessages(), 1200);
-      queryClient.invalidateQueries({ queryKey: ["live-chat-contacts"] });
-      toast({ title: "Media sent" });
-    } catch (err: any) {
-      toast({ title: "Upload failed", description: err.message, variant: "destructive" });
-    } finally {
-      setUploading(false);
-    }
-  }, [selectedNumber, refetchMessages, queryClient, toast]);
-
   // ── Render ────────────────────────────────────────────────────────────────
 
-  const isClosedChat = selectedContact?.chatstate === "CLOSED" || selectedContact?.chatstate === "DOR";
+  const isClosedChat = !selectedContact?.windowOpen;
 
   return (
     // h-full fills the flex-1 content area provided by layout (header already excluded)
     <div className="flex h-full overflow-hidden bg-[#F0F2F5]" style={{ fontFamily: "Poppins, sans-serif" }}>
-
-      {/* Hidden file inputs */}
-      <input ref={imageInputRef} type="file" accept="image/*" className="hidden"
-        onChange={(e) => { const f = e.target.files?.[0]; if (f) handleFileSelected(f); e.target.value = ""; }} />
-      <input ref={videoInputRef} type="file" accept="video/*" className="hidden"
-        onChange={(e) => { const f = e.target.files?.[0]; if (f) handleFileSelected(f); e.target.value = ""; }} />
-      <input ref={docInputRef} type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv" className="hidden"
-        onChange={(e) => { const f = e.target.files?.[0]; if (f) handleFileSelected(f); e.target.value = ""; }} />
 
       {/* ── LEFT: Contact list ──────────────────────────────────────────── */}
       <div className={`flex flex-col w-full md:w-[320px] flex-shrink-0 bg-white border-r border-gray-200 ${mobileView === "chat" ? "hidden md:flex" : "flex"}`}>
@@ -649,10 +592,10 @@ export default function LiveChatPage() {
 
         {/* Tabs */}
         <div className="flex border-b border-gray-100 flex-shrink-0">
-          {(["ACTIVE", "REQ", "CLOSED"] as const).map((t) => (
+          {(["SENT", "OPEN", "CLOSED"] as const).map((t) => (
             <button key={t} onClick={() => setTab(t)}
               className={`flex-1 py-2.5 text-[11px] font-bold uppercase tracking-wide transition-colors relative ${tab === t ? "text-[#25D366]" : "text-gray-400 hover:text-gray-600"}`}>
-              {t === "ACTIVE" ? "Active" : t === "REQ" ? "Requests" : "Closed"}
+              {STATE_META[t].label}
               {tabCounts[t] > 0 && (
                 <span className={`ml-1 inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full text-[9px] font-bold ${tab === t ? "bg-[#25D366] text-white" : "bg-gray-200 text-gray-600"}`}>
                   {tabCounts[t]}
@@ -670,16 +613,25 @@ export default function LiveChatPage() {
               <RefreshCw className="w-5 h-5 animate-spin text-gray-300 mx-auto mb-2" />
               <p className="text-xs text-gray-400">Loading…</p>
             </div>
+          ) : contactsError ? (
+            <div role="alert" className="px-4 py-10 text-center">
+              <AlertCircle className="w-6 h-6 text-amber-500 mx-auto mb-2" />
+              <p className="text-xs text-gray-700 font-medium">AtWassup inbox is unavailable</p>
+              <p className="text-[11px] text-gray-500 mt-1">{contactsError.message}</p>
+              <button onClick={() => refetchContacts()} className="mt-3 text-xs font-semibold text-[#16813b]">
+                Try again
+              </button>
+            </div>
           ) : tabContacts.length === 0 ? (
             <div className="py-12 text-center">
               <MessageSquare className="w-8 h-8 text-gray-200 mx-auto mb-2" />
               <p className="text-xs text-gray-400 font-medium">No conversations</p>
             </div>
           ) : tabContacts.map((c) => {
-            const isSelected = c.number === selectedNumber;
+            const isSelected = c.id === selectedContactId;
             const meta = sm(c.chatstate);
             return (
-              <button key={c.number} onClick={() => { setSelectedNumber(c.number); setMobileView("chat"); }}
+              <button key={c.id} onClick={() => { setSelectedContactId(c.id); setMobileView("chat"); }}
                 className={`w-full flex items-start gap-2.5 px-3.5 py-3 text-left transition-colors border-b border-gray-50 ${isSelected ? "bg-[#F0FFF4]" : "hover:bg-gray-50"}`}>
                 <div className={`w-10 h-10 rounded-full flex items-center justify-center text-white text-[12px] font-bold flex-shrink-0 ${avatarColor(c.name || c.number)}`}>
                   {getInitials(c.name || c.number)}
@@ -693,7 +645,7 @@ export default function LiveChatPage() {
                   </div>
                   <div className="flex items-center justify-between gap-1 mt-0.5">
                     <span className="text-[11px] text-gray-500 truncate flex-1">{lastMessagePreview(c, templateMap)}</span>
-                    {(c.lastmessage as any)?.from && <span className="w-2 h-2 rounded-full bg-[#25D366] flex-shrink-0" />}
+                   {c.unread ? <span className="w-2 h-2 rounded-full bg-[#25D366] flex-shrink-0" /> : (c.lastmessage as any)?.from && <span className="w-2 h-2 rounded-full bg-[#25D366] flex-shrink-0" />}
                   </div>
                   <span className={`inline-block mt-1 text-[9px] font-semibold px-1.5 py-0.5 rounded-full ${meta.bg} ${meta.color}`}>
                     {meta.label}
@@ -733,6 +685,9 @@ export default function LiveChatPage() {
                   <span className={`text-[9px] font-semibold px-1.5 py-0.5 rounded-full ${sm(selectedContact.chatstate).bg} ${sm(selectedContact.chatstate).color}`}>
                     {sm(selectedContact.chatstate).label}
                   </span>
+                  <span className={`text-[10px] font-medium ${selectedContact.windowOpen ? "text-green-600" : "text-red-500"}`}>
+                    • 24h Window {selectedContact.windowOpen ? "Open" : "Closed"}
+                  </span>
                 </div>
               </div>
               <button onClick={() => refetchMessages()} className="p-1.5 rounded-full hover:bg-gray-100" title="Refresh">
@@ -745,6 +700,11 @@ export default function LiveChatPage() {
               {loadingMessages ? (
                 <div className="flex items-center justify-center py-12">
                   <RefreshCw className="w-5 h-5 animate-spin text-gray-400" />
+                </div>
+              ) : messagesError ? (
+                <div role="alert" className="text-center py-12">
+                  <AlertCircle className="w-6 h-6 text-amber-500 mx-auto mb-2" />
+                  <p className="text-xs text-gray-600">{messagesError.message}</p>
                 </div>
               ) : messages.length === 0 ? (
                 <div className="text-center py-12">
@@ -759,42 +719,12 @@ export default function LiveChatPage() {
             {/* Input bar — fixed at bottom */}
             {isClosedChat ? (
               <div className="bg-white border-t border-gray-200 px-4 py-3 flex-shrink-0">
-                <div className="text-center text-[12px] text-gray-400 font-medium py-1">This chat is closed</div>
+                <div className="text-center text-[12px] text-gray-400 font-medium py-1">
+                  24-hour window closed. Free-form replies are unavailable.
+                </div>
               </div>
             ) : (
               <div className="bg-white border-t border-gray-200 px-3 py-2.5 flex items-end gap-2 flex-shrink-0">
-                {/* Attachment button */}
-                <div className="relative flex-shrink-0" ref={attachRef}>
-                  <button
-                    onClick={() => setAttachMenuOpen((o) => !o)}
-                    disabled={uploading}
-                    className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors ${attachMenuOpen ? "bg-[#25D366] text-white" : "bg-gray-100 text-gray-500 hover:bg-gray-200"}`}
-                    title="Attach media"
-                  >
-                    {uploading
-                      ? <RefreshCw className="w-4 h-4 animate-spin" />
-                      : <Paperclip className="w-4 h-4" />}
-                  </button>
-
-                  {/* Dropdown */}
-                  {attachMenuOpen && (
-                    <div className="absolute bottom-11 left-0 bg-white rounded-xl shadow-xl border border-gray-100 overflow-hidden z-20 w-36">
-                      <button onClick={() => imageInputRef.current?.click()}
-                        className="w-full flex items-center gap-2.5 px-4 py-2.5 hover:bg-gray-50 text-[13px] font-medium text-gray-700">
-                        <Image className="w-4 h-4 text-teal-500" /> Image
-                      </button>
-                      <button onClick={() => videoInputRef.current?.click()}
-                        className="w-full flex items-center gap-2.5 px-4 py-2.5 hover:bg-gray-50 text-[13px] font-medium text-gray-700 border-t border-gray-50">
-                        <Video className="w-4 h-4 text-purple-500" /> Video
-                      </button>
-                      <button onClick={() => docInputRef.current?.click()}
-                        className="w-full flex items-center gap-2.5 px-4 py-2.5 hover:bg-gray-50 text-[13px] font-medium text-gray-700 border-t border-gray-50">
-                        <FileText className="w-4 h-4 text-blue-500" /> Document
-                      </button>
-                    </div>
-                  )}
-                </div>
-
                 {/* Text input */}
                 <div className="flex-1 bg-[#F0F2F5] rounded-2xl px-3.5 py-2 flex items-end min-h-[36px]">
                   <textarea

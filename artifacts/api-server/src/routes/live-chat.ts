@@ -1,6 +1,11 @@
 import { Router } from "express";
-import multer from "multer";
+import { randomUUID } from "node:crypto";
 import { requireAuth } from "../middlewares/auth.js";
+import {
+  buildAtWassupUrl,
+  mapAtWassupConversation,
+  mapAtWassupMessage,
+} from "../services/atwassup-live-chat.mjs";
 
 const router = Router();
 router.use(requireAuth as any);
@@ -9,45 +14,122 @@ const WABA_BASE = "https://verifiedwhatsapp.admarksolution.com";
 const apiKey = () => process.env.WABA_API_KEY || "";
 const phoneId = () => process.env.WABA_PHONE_ID || "";
 
-// Multer: keep file in memory so we can re-upload to Admark
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024 } });
+class AtWassupRequestError extends Error {
+  status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function getAtWassupPhoneNumberId() {
+  const value = process.env.META_WHATSAPP_PHONE_NUMBER_ID;
+  if (!value) throw new AtWassupRequestError(503, "WhatsApp phone number ID is not configured");
+  return value;
+}
+
+async function requestAtWassup(
+  resource: string,
+  query: Record<string, string | number> = {},
+  options: { method?: string; body?: unknown } = {},
+) {
+  const baseUrl = process.env.AIRAVATA_API_BASE_URL;
+  const tenantKey = process.env.AIRAVATA_API_KEY;
+  const phoneNumberId = getAtWassupPhoneNumberId();
+  if (!baseUrl || !tenantKey) {
+    throw new AtWassupRequestError(503, "AtWassup Live Chat is not configured");
+  }
+
+  let url: URL;
+  try {
+    url = buildAtWassupUrl(baseUrl, phoneNumberId, resource, query);
+  } catch {
+    throw new AtWassupRequestError(503, "AtWassup Live Chat has an invalid service URL");
+  }
+
+  const response = await fetch(url, {
+    method: options.method ?? "GET",
+    headers: {
+      Authorization: `Bearer ${tenantKey}`,
+      Accept: "application/json",
+      ...(options.body === undefined ? {} : { "Content-Type": "application/json" }),
+    },
+    ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    const message = response.status === 401
+      ? "AtWassup rejected the server API key or phone number ID"
+      : response.status === 400
+        ? "AtWassup rejected the Live Chat request"
+        : "AtWassup Live Chat is temporarily unavailable";
+    throw new AtWassupRequestError(502, message);
+  }
+  if (!data || typeof data !== "object") {
+    throw new AtWassupRequestError(502, "AtWassup returned an invalid response");
+  }
+  return data as Record<string, any>;
+}
+
+function sendAtWassupError(res: any, error: unknown) {
+  if (error instanceof AtWassupRequestError) {
+    res.status(error.status).json({ error: error.message });
+    return;
+  }
+  res.status(502).json({ error: "Unable to connect to AtWassup Live Chat" });
+}
 
 // ── GET /api/live-chat/contacts ───────────────────────────────────────────────
 router.get("/contacts", async (req, res) => {
   try {
-    const url = new URL(`${WABA_BASE}/get-contacts`);
-    url.searchParams.set("api-key", apiKey());
-    url.searchParams.set("phoneNumberId", phoneId());
-    const resp = await fetch(url.toString());
-    if (!resp.ok) { res.status(resp.status).json({ error: `Admark ${resp.status}` }); return; }
-    res.json(await resp.json());
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    const statuses = ["SENT", "OPEN", "CLOSED"];
+    const responses = await Promise.all(statuses.map((status) =>
+      requestAtWassup("conversations", { status, limit: 50 }),
+    ));
+    const conversations = responses.flatMap((response) =>
+      Array.isArray(response.conversations) ? response.conversations : [],
+    );
+    const unique = new Map<string, ReturnType<typeof mapAtWassupConversation>>();
+    for (const conversation of conversations) {
+      const contact = mapAtWassupConversation(conversation);
+      if (contact.id && contact.number) unique.set(contact.id, contact);
+    }
+    res.setHeader("Cache-Control", "no-store");
+    res.json([...unique.values()].sort((a, b) =>
+      (b.lastmessage?.timestamp ?? "").localeCompare(a.lastmessage?.timestamp ?? ""),
+    ));
+  } catch (error) {
+    sendAtWassupError(res, error);
   }
 });
 
-// ── GET /api/live-chat/messages/:number ──────────────────────────────────────
-router.get("/messages/:number", async (req, res) => {
+// ── GET /api/live-chat/messages/:contactId ────────────────────────────────────
+router.get("/messages/:contactId", async (req, res) => {
   try {
-    const { number } = req.params;
-    const { page = "1", limit = "50" } = req.query as Record<string, string>;
-    const url = new URL(`${WABA_BASE}/get-messages`);
-    url.searchParams.set("api-key", apiKey());
-    url.searchParams.set("phoneNumberId", phoneId());
-    url.searchParams.set("number", number);
-    url.searchParams.set("page", page);
-    url.searchParams.set("limit", limit);
-    const resp = await fetch(url.toString());
-    if (!resp.ok) { res.status(resp.status).json({ error: `Admark ${resp.status}` }); return; }
-    res.json(await resp.json());
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    const contactId = String(req.params.contactId ?? "");
+    if (!contactId || contactId.length > 256 || contactId.includes("/")) {
+      res.status(400).json({ error: "Invalid conversation ID" });
+      return;
+    }
+    const response = await requestAtWassup(
+      `conversations/${encodeURIComponent(contactId)}/messages`,
+      { limit: 50 },
+    );
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      messages: Array.isArray(response.messages)
+        ? response.messages.map(mapAtWassupMessage)
+        : [],
+    });
+  } catch (error) {
+    sendAtWassupError(res, error);
   }
 });
 
 // ── GET /api/live-chat/media/:mediaId ─────────────────────────────────────────
-// Resolve inbound WhatsApp media through Admark without exposing its API key
-// to the browser. Admark returns base64Content as JSON; this route returns bytes.
+// Retrieve inbound WhatsApp media through Meta without exposing the access token.
 router.get("/media/:mediaId", async (req, res) => {
   try {
     const { mediaId } = req.params;
@@ -55,50 +137,54 @@ router.get("/media/:mediaId", async (req, res) => {
       res.status(400).json({ error: "Invalid media ID" });
       return;
     }
-    if (!apiKey()) {
+    const accessToken = process.env.META_WHATSAPP_ACCESS_TOKEN;
+    if (!accessToken) {
       res.status(503).json({ error: "Media service is not configured" });
       return;
     }
 
-    const url = new URL(`${WABA_BASE}/api/media-proxy/${encodeURIComponent(mediaId)}`);
-    const cloudUrl = typeof req.query.cloudUrl === "string" ? req.query.cloudUrl : "";
-    if (cloudUrl) {
-      try {
-        const parsedCloudUrl = new URL(cloudUrl);
-        if (parsedCloudUrl.protocol === "https:" && parsedCloudUrl.hostname === "verifiedwhatsapp.admarksolution.com") {
-          url.searchParams.set("cloudUrl", parsedCloudUrl.toString());
-        }
-      } catch {
-        // Ignore invalid or untrusted media URLs; Admark can resolve by media ID.
-      }
+    const version = process.env.META_WHATSAPP_GRAPH_API_VERSION || "v27.0";
+    if (!/^v\d+\.\d+$/.test(version)) {
+      res.status(503).json({ error: "Media service is not configured" });
+      return;
     }
-
-    const upstream = await fetch(url.toString(), {
-      headers: { "api-key": apiKey() },
+    const metadataUrl = new URL(`https://graph.facebook.com/${version}/${encodeURIComponent(mediaId)}`);
+    metadataUrl.searchParams.set("fields", "url,mime_type");
+    const metadataResponse = await fetch(metadataUrl, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!metadataResponse.ok) {
+      res.status(metadataResponse.status === 404 ? 404 : 502).json({ error: "Unable to retrieve media" });
+      return;
+    }
+    const metadata = await metadataResponse.json() as { url?: unknown; mime_type?: unknown };
+    if (typeof metadata.url !== "string") {
+      res.status(502).json({ error: "Media metadata is unavailable" });
+      return;
+    }
+    const downloadUrl = new URL(metadata.url);
+    if (downloadUrl.protocol !== "https:" ||
+      !(/(^|\.)fbcdn\.net$/i.test(downloadUrl.hostname) || /(^|\.)fbsbx\.com$/i.test(downloadUrl.hostname))) {
+      res.status(502).json({ error: "Media URL is not trusted" });
+      return;
+    }
+    const mediaResponse = await fetch(downloadUrl, {
+      headers: { Authorization: `Bearer ${accessToken}` },
       signal: AbortSignal.timeout(30_000),
     });
-    if (!upstream.ok) {
-      res.status(upstream.status === 404 ? 404 : 502).json({
-        error: upstream.status === 404 ? "Media not found or expired" : "Unable to retrieve media",
-      });
+    if (!mediaResponse.ok) {
+      res.status(mediaResponse.status === 404 ? 404 : 502).json({ error: "Unable to retrieve media" });
       return;
     }
-
-    const data = await upstream.json() as { base64Content?: unknown; mime_type?: unknown };
-    if (typeof data.base64Content !== "string" || !data.base64Content) {
-      res.status(502).json({ error: "Admark returned no media content" });
-      return;
-    }
-
-    const encodedContent = data.base64Content.replace(/^data:[^,]*;base64,/i, "");
-    const content = Buffer.from(encodedContent, "base64");
+    const content = Buffer.from(await mediaResponse.arrayBuffer());
     if (!content.length) {
-      res.status(502).json({ error: "Admark returned invalid media content" });
+      res.status(502).json({ error: "Media content is empty" });
       return;
     }
 
-    const mimeType = typeof data.mime_type === "string" && /^[a-zA-Z0-9.+-]+\/[a-zA-Z0-9.+-]+$/.test(data.mime_type)
-      ? data.mime_type
+    const mimeType = typeof metadata.mime_type === "string" && /^[a-zA-Z0-9.+-]+\/[a-zA-Z0-9.+-]+$/.test(metadata.mime_type)
+      ? metadata.mime_type
       : "application/octet-stream";
     res.setHeader("Content-Type", mimeType);
     res.setHeader("Content-Length", content.length);
@@ -115,77 +201,29 @@ router.get("/media/:mediaId", async (req, res) => {
 router.post("/send", async (req, res) => {
   try {
     const { number, message } = req.body ?? {};
-    if (!number || !message) { res.status(400).json({ error: "number and message required" }); return; }
-    const payload = {
-      phoneNumberId: phoneId(),
-      type: "text",
-      number: String(number),
-      tempId: `temp-${Date.now()}`,
-      message: String(message),
-    };
-    const resp = await fetch(`${WABA_BASE}/send-chat-message`, {
+    const recipient = String(number ?? "").replace(/[^\d+]/g, "");
+    const text = String(message ?? "").trim();
+    if (!/^\+?[1-9]\d{7,14}$/.test(recipient) || !text || text.length > 4096) {
+      res.status(400).json({ error: "A valid phone number and message are required" });
+      return;
+    }
+    await requestAtWassup("messages/text", {}, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "api-key": apiKey() },
-      body: JSON.stringify(payload),
+      body: {
+        phoneNumberId: getAtWassupPhoneNumberId(),
+        to: recipient,
+        text,
+        clientMessageId: randomUUID(),
+      },
     });
-    const data = await resp.json();
-    res.status(resp.ok ? 200 : resp.status).json(data);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// ── POST /api/live-chat/upload-media ─────────────────────────────────────────
-// multipart/form-data with field "file"
-// Returns: { success, url, file: { url, filename, mimetype, size } }
-router.post("/upload-media", upload.single("file"), async (req, res) => {
-  try {
-    if (!req.file) { res.status(400).json({ error: "No file uploaded" }); return; }
-
-    // Re-upload to Admark using FormData
-    const fd = new FormData();
-    fd.append(
-      "file",
-      new Blob([req.file.buffer], { type: req.file.mimetype }),
-      req.file.originalname,
-    );
-    fd.append("folder", "chatbot");
-    fd.append("phoneNumberId", phoneId());
-
-    const resp = await fetch(`${WABA_BASE}/api/media/upload`, {
-      method: "POST",
-      headers: { "api-key": apiKey() },
-      body: fd as any,
-    });
-    const data = await resp.json();
-    res.status(resp.ok ? 200 : resp.status).json(data);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.json({ success: true });
+  } catch (error) {
+    sendAtWassupError(res, error);
   }
 });
 
 // ── GET /api/live-chat/templates ─────────────────────────────────────────────
-// Returns all templates with body text fetched individually (cached 10 min).
-// The /templates list endpoint returns empty components[], so we must call
-// /template-byname for each template to get the actual body text.
 let templatesCache: { data: any[]; at: number } | null = null;
-
-async function fetchTemplateBody(name: string): Promise<{ name: string; body: string | null; footer: string | null }> {
-  try {
-    const url = new URL(`${WABA_BASE}/template-byname`);
-    url.searchParams.set("name", name);
-    url.searchParams.set("api-key", apiKey());
-    const resp = await fetch(url.toString());
-    if (!resp.ok) return { name, body: null, footer: null };
-    const t = await resp.json();
-    const comps: any[] = t.components ?? [];
-    const body = comps.find((c: any) => c.type === "BODY");
-    const footer = comps.find((c: any) => c.type === "FOOTER");
-    return { name, body: body?.text ?? null, footer: footer?.text ?? null };
-  } catch {
-    return { name, body: null, footer: null };
-  }
-}
 
 router.get("/templates", async (_req, res) => {
   try {
@@ -193,58 +231,23 @@ router.get("/templates", async (_req, res) => {
     if (templatesCache && now - templatesCache.at < 10 * 60 * 1000) {
       res.json(templatesCache.data); return;
     }
-    // Step 1: get names list
-    const listUrl = new URL(`${WABA_BASE}/templates`);
-    listUrl.searchParams.set("api-key", apiKey());
-    const listResp = await fetch(listUrl.toString());
-    if (!listResp.ok) { res.status(listResp.status).json({ error: `Admark ${listResp.status}` }); return; }
-    const listData = await listResp.json();
-    const names: string[] = Array.isArray(listData) ? listData.map((t: any) => t.name).filter(Boolean) : [];
-
-    // Step 2: fetch each template individually in parallel
-    const enriched = await Promise.all(names.map(fetchTemplateBody));
-
+    const response = await requestAtWassup("templates");
+    const templates = Array.isArray(response.templates) ? response.templates : [];
+    const enriched = templates.map((template: any) => {
+      const components: any[] = Array.isArray(template.components) ? template.components : [];
+      const body = components.find((component) => String(component.type).toUpperCase() === "BODY");
+      const footer = components.find((component) => String(component.type).toUpperCase() === "FOOTER");
+      return {
+        name: String(template.name ?? ""),
+        body: typeof template.body === "string" ? template.body : body?.text ?? null,
+        footer: footer?.text ?? null,
+      };
+    });
     templatesCache = { data: enriched, at: now };
+    res.setHeader("Cache-Control", "private, max-age=600");
     res.json(enriched);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// ── POST /api/live-chat/send-media ───────────────────────────────────────────
-// Body: { number, media: { url, filename, mimetype, size }, caption? }
-//
-// Admark's documented media endpoint is GET /api/send/bymedia. Do not send
-// the custom media object to /send-chat-message: that endpoint accepts text
-// chat payloads, but rejects attachments.
-router.post("/send-media", async (req, res) => {
-  try {
-    const { number, media, caption = "" } = req.body ?? {};
-    const mediaUrl = media?.url || media?.cloudUrl || media?.fileUrl;
-    if (!number || !mediaUrl) {
-      res.status(400).json({ error: "number and media URL required" });
-      return;
-    }
-
-    const mime = String(media?.mimetype || media?.mimeType || "").toLowerCase();
-    const mediaType = mime.startsWith("image/") ? "image"
-      : mime.startsWith("video/") ? "video"
-      : "document";
-
-    const url = new URL(`${WABA_BASE}/api/send/bymedia`);
-    url.searchParams.set("api-key", apiKey());
-    url.searchParams.set("phoneNumber", String(number));
-    url.searchParams.set("phoneNumberId", phoneId());
-    url.searchParams.set("mediaUrl", String(mediaUrl));
-    url.searchParams.set("mediaType", mediaType);
-    if (media?.filename) url.searchParams.set("documentName", String(media.filename));
-    if (caption) url.searchParams.set("caption", String(caption));
-
-    const resp = await fetch(url.toString());
-    const data = await resp.json().catch(() => ({ error: `Admark ${resp.status}` }));
-    res.status(resp.ok ? 200 : resp.status).json(data);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
+  } catch (error) {
+    sendAtWassupError(res, error);
   }
 });
 
