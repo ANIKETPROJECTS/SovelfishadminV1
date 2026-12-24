@@ -94,13 +94,6 @@ function normalizeDisplayPhone(sender: string): string {
   return `+${normalizeWhatsAppNumber(sender)}`;
 }
 
-function isTestSenderAllowed(sender: string): boolean {
-  const mode = String(process.env.WHATSAPP_BOT_MODE ?? "test").trim().toLowerCase();
-  if (mode === "live") return true;
-  const allowedNumber = normalizeWhatsAppNumber(process.env.WHATSAPP_BOT_TEST_PHONE_NUMBER);
-  return Boolean(allowedNumber && allowedNumber === normalizeWhatsAppNumber(sender));
-}
-
 function isExpiredSession(session: BotSession | null): boolean {
   if (!session?.updatedAt) return false;
   const updatedAt = new Date(session.updatedAt).getTime();
@@ -1222,7 +1215,6 @@ async function applyPhonePeStatus(db: any, order: any, status: any): Promise<boo
 }
 
 async function processMetaEvent(db: any, event: any) {
-  if (!isTestSenderAllowed(String(event.sender ?? ""))) return;
   await handleMenuCommand(db, String(event.sender), String(event.text ?? ""), event.location);
 }
 

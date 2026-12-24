@@ -38,15 +38,14 @@ The frontend proxies `/api` requests to the API at port 8080 (configured in `vit
 | `AIRAVATA_API_KEY` | Server-only AtWassup API key; never expose it to the browser |
 | `WHATSAPP_APP_SECRET` | Verifies Meta webhook signatures |
 | `WHATSAPP_WEBHOOK_VERIFY_TOKEN` | Verifies Meta webhook setup handshakes |
-| `WHATSAPP_BOT_TEST_PHONE_NUMBER` | Restricts test-mode order placement to one WhatsApp sender; store as digits with country code |
 | `PHONEPE_CLIENT_ID` | PhonePe Payment Gateway V2 client ID |
 | `PHONEPE_CLIENT_SECRET` | Server-only PhonePe Payment Gateway V2 client secret |
 | `PHONEPE_WEBHOOK_USERNAME` | PhonePe SHA webhook username configured in the PhonePe dashboard |
 | `PHONEPE_WEBHOOK_PASSWORD` | Server-only PhonePe SHA webhook password configured in the PhonePe dashboard |
 
-`META_WHATSAPP_PHONE_NUMBER_ID`, `PHONEPE_CLIENT_VERSION`, `PHONEPE_ENV`, `PHONEPE_REDIRECT_BASE_URL`, `WHATSAPP_BOT_MODE`, and `FRESHSTOCK_SUPPORT_PHONE_NUMBER` are non-secret configuration values. The PhonePe environment defaults to `sandbox`; bot mode defaults to `test` and requires `WHATSAPP_BOT_TEST_PHONE_NUMBER`. Do not switch to `live` until the flow is verified and approved. `PHONEPE_REDIRECT_BASE_URL` must be the public HTTPS URL ending in `/api/whatsapp-bot/payment-return`. PhonePe webhook username/password are separate from the PhonePe PG client credentials and the Meta webhook secrets.
+`META_WHATSAPP_PHONE_NUMBER_ID`, `PHONEPE_CLIENT_VERSION`, `PHONEPE_ENV`, `PHONEPE_REDIRECT_BASE_URL`, `WHATSAPP_BOT_MODE`, and `FRESHSTOCK_SUPPORT_PHONE_NUMBER` are non-secret configuration values. The PhonePe environment defaults to `sandbox`; bot mode defaults to `test` and prevents live PhonePe payments until explicitly changed. Do not switch to `live` until the flow is verified and approved. `PHONEPE_REDIRECT_BASE_URL` must be the public HTTPS URL ending in `/api/whatsapp-bot/payment-return`. PhonePe webhook username/password are separate from the PhonePe PG client credentials and the Meta webhook secrets.
 
-The scripted WhatsApp order flow uses no AI. Meta webhook URL: `/api/whatsapp-bot/webhook`; PhonePe webhook URL: `/api/whatsapp-bot/phonepe-webhook`. Test orders are real Admin-visible orders in the shared `orders` database and reserve stock, so test with a dedicated test product and the configured test sender number.
+The scripted WhatsApp order flow uses no AI and has no sender allowlist: any person messaging the connected WhatsApp number can use it. Meta webhook URL: `/api/whatsapp-bot/webhook`; PhonePe webhook URL: `/api/whatsapp-bot/phonepe-webhook`. Confirmed test orders are real Admin-visible orders in the shared `orders` database and regular orders reserve stock, so test with a dedicated test product.
 
 ## Project structure
 ```
