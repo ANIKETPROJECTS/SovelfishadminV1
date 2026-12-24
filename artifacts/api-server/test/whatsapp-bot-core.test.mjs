@@ -4,6 +4,7 @@ import { createHmac } from "node:crypto";
 import {
   createPhonePeWebhookEventId,
   createWhatsAppMerchantOrderId,
+  buildMetaWhatsAppInteractivePayload,
   normalizeIncomingCommand,
   normalizeWhatsAppNumber,
   parseMetaMessages,
@@ -52,6 +53,77 @@ test("Meta messages parse text and interactive selections without retaining unre
     { sender: "919876543210", messageId: "wamid.1", phoneNumberId: "business-phone-id", text: "1" },
     { sender: "919876543210", messageId: "wamid.2", phoneNumberId: "business-phone-id", text: "item-2" },
   ]);
+});
+
+test("Meta location messages preserve valid map pins and reject invalid coordinates", () => {
+  const result = parseMetaMessages({
+    entry: [{
+      changes: [{
+        value: {
+          metadata: { phone_number_id: "business-phone-id" },
+          messages: [
+            {
+              id: "wamid.location",
+              from: "919876543210",
+              type: "location",
+              location: {
+                latitude: 19.123456,
+                longitude: 72.654321,
+                name: "Customer pin",
+                address: "Near the market",
+              },
+            },
+            {
+              id: "wamid.invalid-location",
+              from: "919876543210",
+              type: "location",
+              location: { latitude: 100, longitude: 72.654321 },
+            },
+          ],
+        },
+      }],
+    }],
+  });
+
+  assert.deepEqual(result, [{
+    sender: "919876543210",
+    messageId: "wamid.location",
+    phoneNumberId: "business-phone-id",
+    text: "",
+    location: {
+      latitude: 19.123456,
+      longitude: 72.654321,
+      name: "Customer pin",
+      address: "Near the market",
+    },
+  }]);
+});
+
+test("Interactive WhatsApp button and list payloads enforce Meta row limits", () => {
+  const buttonPayload = buildMetaWhatsAppInteractivePayload("919876543210", {
+    type: "button",
+    body: { text: "Welcome" },
+    action: {
+      buttons: [{ type: "reply", reply: { id: "order:start", title: "Order now" } }],
+    },
+  });
+  assert.equal(buttonPayload.type, "interactive");
+  assert.equal(buttonPayload.interactive.type, "button");
+
+  const listPayload = buildMetaWhatsAppInteractivePayload("919876543210", {
+    type: "list",
+    body: { text: "Choose an item" },
+    action: {
+      button: "Browse",
+      sections: [{ title: "Products", rows: [{ id: "pick:0", title: "Fresh fish", description: "₹450 · 8 available" }] }],
+    },
+  });
+  assert.equal(listPayload.interactive.action.sections[0].rows.length, 1);
+  assert.throws(() => buildMetaWhatsAppInteractivePayload("919876543210", {
+    type: "button",
+    body: { text: "Welcome" },
+    action: { buttons: Array.from({ length: 4 }, (_, index) => ({ type: "reply", reply: { id: `id:${index}`, title: "Pick" } })) },
+  }), /one to three buttons/);
 });
 
 test("WhatsApp contact normalization and order IDs are stable and PhonePe-safe", () => {

@@ -2,12 +2,13 @@ import { randomUUID } from "node:crypto";
 import mongoose from "mongoose";
 import { SubHub } from "../db/models/sub-hub.js";
 import { getSubHubDbConnection } from "../db/sub-hub-connections.js";
+import { getCustomersConnection } from "../db/customers-connection.js";
 import { logger } from "../lib/logger.js";
 import { getTodayISODateIST, getTomorrowISODateIST, isAfterFivePMIST } from "../lib/next-day-order.mjs";
-import { resolveProductAvailability } from "./product-availability.mjs";
 import { createPhonePePayment, getPhonePeOrderStatus } from "./phonepe.js";
 import { ensureCityAreasInitialized } from "./city-areas.mjs";
-import { sendMetaWhatsAppText } from "./meta-whatsapp-sender.js";
+import { sendMetaWhatsAppInteractive, sendMetaWhatsAppText } from "./meta-whatsapp-sender.js";
+import { buildWhatsAppCatalogOptions } from "./whatsapp-bot-catalog.mjs";
 import {
   createPhonePeWebhookEventId,
   createWhatsAppMerchantOrderId,
@@ -22,22 +23,58 @@ import { FTW_PAYMENT_TIMEOUT_MINUTES } from "./ftw-order-lifecycle.js";
 const MAX_EVENT_ATTEMPTS = 8;
 const EVENT_LEASE_MS = 45_000;
 const MAX_EVENTS_PER_SWEEP = 10;
-const MAX_PRODUCTS = 10;
+const CATALOG_PAGE_SIZE = 8;
+const MAX_CATALOG_OPTIONS = 500;
 const MAX_CART_LINES = 8;
 const MAX_ORDER_QUANTITY = 30;
 
-type CartLine = { productId: string; quantity: number; quotedPrice?: number };
+type CatalogOption = {
+  optionKey: string;
+  kind: string;
+  productId: string;
+  name: string;
+  price: number;
+  unit: string;
+  availableQuantity: number;
+  allowDecimalQuantity: boolean;
+  inventoryBatchId?: string;
+  batchNumber?: string;
+  fishWeightKg?: number;
+  bulkWeightKg?: number;
+  bulkSourceWeightKg?: number;
+  fishPricePerKg?: number;
+  pieces?: string;
+  serves?: string;
+  isCombo?: boolean;
+  comboIncludes?: Array<{ productId: string; label: string; quantity: number; cuttingMethods: string[] }>;
+};
+type CartLine = { optionKey: string; quantity: number; quotedPrice?: number };
 type BotSession = {
   _id: string;
   state: string;
   subHubId?: string;
-  productOptions?: string[];
+  productOptions?: CatalogOption[];
+  hubOptions?: string[];
   areaOptions?: string[];
   cart?: CartLine[];
-  selectedProductId?: string;
+  selectedOptionKey?: string;
   selectedArea?: string;
-  deliveryAddress?: string;
   customerName?: string;
+  customerEmail?: string;
+  dateOfBirth?: string;
+  addressLabel?: string;
+  recipientName?: string;
+  recipientPhone?: string;
+  building?: string;
+  street?: string;
+  pincode?: string;
+  latitude?: number;
+  longitude?: number;
+  orderType?: "normal" | "preorder";
+  preorderDate?: string;
+  catalogPage?: number;
+  hubPage?: number;
+  areaPage?: number;
   lastOrderId?: string;
   updatedAt?: Date;
 };
@@ -113,43 +150,27 @@ async function getSubHubs(): Promise<any[]> {
     .exec();
 }
 
-async function getProducts(subHub: any): Promise<any[]> {
+async function getCatalogOptions(
+  subHub: any,
+  orderType: "normal" | "preorder",
+  deliveryDate?: string,
+): Promise<CatalogOption[]> {
   const connection = await getSubHubDbConnection(String(subHub.dbName));
   if (!connection.db) throw new Error("The selected hub catalog is unavailable.");
-  const products = await connection.db.collection("products")
-    .find({ isArchived: { $ne: true } })
-    .project({
-      name: 1,
-      price: 1,
-      quantity: 1,
-      unit: 1,
-      status: 1,
-      isAvailable: 1,
-      salesMode: 1,
-      isPreorderOnly: 1,
-      fishInventoryMode: 1,
-      wholeFishInventory: 1,
-      type: 1,
-      productType: 1,
-    })
-    .sort({ name: 1 })
-    .limit(250)
-    .toArray();
-
-  return products
-    .filter((product: any) => {
-      const salesMode = String(product.salesMode ?? "").trim().toLowerCase();
-      const kind = String(product.type ?? product.productType ?? "").trim().toLowerCase();
-      return resolveProductAvailability(product) &&
-        salesMode !== "preorder_only" &&
-        product.isPreorderOnly !== true &&
-        String(product.fishInventoryMode ?? "standard") === "standard" &&
-        product.wholeFishInventory !== true &&
-        kind !== "combo" &&
-        Number(product.quantity) > 0 &&
-        Number(product.price) > 0;
-    })
-    .slice(0, MAX_PRODUCTS);
+  const [products, combos] = await Promise.all([
+    connection.db.collection("products")
+      .find({ isArchived: { $ne: true } })
+      .sort({ sortOrder: 1, name: 1 })
+      .limit(1000)
+      .toArray(),
+    connection.db.collection("combos")
+      .find({ isArchived: { $ne: true } })
+      .sort({ sortOrder: 1, name: 1 })
+      .limit(500)
+      .toArray(),
+  ]);
+  return buildWhatsAppCatalogOptions(products, combos, orderType, deliveryDate)
+    .slice(0, MAX_CATALOG_OPTIONS);
 }
 
 async function getAreas(subHub: any): Promise<any[]> {
@@ -165,36 +186,104 @@ async function getAreas(subHub: any): Promise<any[]> {
   return areas.filter((area: any) => String(area.name ?? "").trim());
 }
 
-function productLabel(product: any): string {
-  const unit = String(product.unit ?? "").trim();
-  return `${String(product.name ?? "Product").trim()}${unit ? ` (${unit})` : ""}`;
-}
-
-function productMenuText(products: any[]): string {
-  if (products.length === 0) {
-    return "There are no standard in-stock products available in this hub right now. Reply MENU to start again.";
-  }
-  const rows = products.map((product, index) => {
-    const price = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 })
-      .format(Number(product.price));
-    return `${index + 1}. ${productLabel(product)} — ${price}`;
-  });
-  return `Choose a product by replying with its number:\n${rows.join("\n")}\n\nReply MENU to start again.`;
-}
-
 function formatRupees(value: number): string {
   return new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 }).format(value);
 }
 
-async function showProducts(db: any, sender: string, subHub: any) {
-  const products = await getProducts(subHub);
+function isIsoDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function truncateText(value: string, limit: number): string {
+  const text = String(value ?? "").trim();
+  return text.length <= limit ? text : `${text.slice(0, Math.max(1, limit - 1)).trimEnd()}…`;
+}
+
+async function sendButtons(sender: string, text: string, buttons: Array<{ id: string; title: string }>) {
+  const result = await sendMetaWhatsAppInteractive(sender, {
+    type: "button",
+    body: { text },
+    action: {
+      buttons: buttons.map(({ id, title }) => ({ type: "reply", reply: { id, title } })),
+    },
+  });
+  if (!result.ok) throw new Error(result.error);
+}
+
+async function sendList(
+  sender: string,
+  text: string,
+  button: string,
+  rows: Array<{ id: string; title: string; description?: string }>,
+) {
+  const result = await sendMetaWhatsAppInteractive(sender, {
+    type: "list",
+    body: { text },
+    action: {
+      button,
+      sections: [{ title: "Options", rows }],
+    },
+  });
+  if (!result.ok) throw new Error(result.error);
+}
+
+function catalogOptionDescription(option: CatalogOption): string {
+  const price = formatRupees(option.price);
+  if (option.kind === "whole_fish_preorder") return `Preorder · ${price} per kg`;
+  if (option.kind === "bulk_portion") return `Bulk portion · ${price} · ${option.availableQuantity} available`;
+  if (option.kind === "whole_fish") return `Whole fish · ${price} · ${option.availableQuantity} available`;
+  if (option.kind === "combo") return `Combo · ${price} · ${option.availableQuantity} available`;
+  return `${option.kind === "preorder_product" ? "Preorder" : "In stock"} · ${price}${option.unit ? ` / ${option.unit}` : ""}`;
+}
+
+async function showProducts(
+  db: any,
+  sender: string,
+  subHub: any,
+  orderType: "normal" | "preorder",
+  deliveryDate?: string,
+  requestedPage = 0,
+) {
+  const catalog = await getCatalogOptions(subHub, orderType, deliveryDate);
+  if (catalog.length === 0) {
+    await saveSession(db, sender, {
+      state: "products",
+      subHubId: String(subHub._id),
+      productOptions: [],
+      catalogPage: 0,
+      orderType,
+      preorderDate: deliveryDate,
+    });
+    await sendText(sender, orderType === "preorder"
+      ? "There are no products available for that preorder date. Reply MENU to start again."
+      : "There are no in-stock products available in this hub right now. Reply MENU to start again.");
+    return;
+  }
+  const maxPage = Math.max(0, Math.ceil(catalog.length / CATALOG_PAGE_SIZE) - 1);
+  const page = Math.max(0, Math.min(maxPage, Math.trunc(requestedPage)));
+  const pageOptions = catalog.slice(page * CATALOG_PAGE_SIZE, (page + 1) * CATALOG_PAGE_SIZE);
+  const rows: Array<{ id: string; title: string; description?: string }> = pageOptions.map((option, index) => ({
+    id: `pick:${index}`,
+    title: truncateText(option.name, 24),
+    description: truncateText(catalogOptionDescription(option), 72),
+  }));
+  if (page > 0) rows.push({ id: "catalog:prev", title: "Previous page" });
+  if (page < maxPage) rows.push({ id: "catalog:next", title: "More products" });
   await saveSession(db, sender, {
     state: "products",
     subHubId: String(subHub._id),
-    productOptions: products.map((product) => String(product._id)),
-    selectedProductId: undefined,
+    productOptions: pageOptions,
+    catalogPage: page,
+    selectedOptionKey: undefined,
+    orderType,
+    preorderDate: deliveryDate,
   });
-  await sendText(sender, productMenuText(products));
+  const heading = orderType === "preorder"
+    ? `Choose a preorder item for ${deliveryDate}.`
+    : "Choose a product. The menu includes available fish, bulk portions, whole fish, and combos.";
+  await sendList(sender, heading, "Choose item", rows);
 }
 
 async function getSelectedSubHub(session: BotSession) {
@@ -206,26 +295,6 @@ async function getSelectedSubHub(session: BotSession) {
   }).select("name dbName superHubId location").lean().exec();
 }
 
-async function findProduct(subHub: any, productId: string) {
-  const connection = await getSubHubDbConnection(String(subHub.dbName));
-  if (!connection.db) throw new Error("Product catalog is unavailable.");
-  if (!mongoose.isValidObjectId(productId)) return null;
-  const product = await connection.db.collection("products").findOne({
-    _id: new mongoose.Types.ObjectId(productId),
-    isArchived: { $ne: true },
-  });
-  if (!product || !resolveProductAvailability(product as any)) return null;
-  if (
-    String(product.salesMode ?? "").trim().toLowerCase() === "preorder_only" ||
-    product.isPreorderOnly === true ||
-    String(product.fishInventoryMode ?? "standard") !== "standard" ||
-    product.wholeFishInventory === true ||
-    Number(product.price) <= 0 ||
-    Number(product.quantity) <= 0
-  ) return null;
-  return product;
-}
-
 async function chooseDeliveryArea(db: any, sender: string, session: BotSession, subHub: any) {
   const areas = await getAreas(subHub);
   if (areas.length === 0) {
@@ -233,20 +302,109 @@ async function chooseDeliveryArea(db: any, sender: string, session: BotSession, 
     await saveSession(db, sender, { state: "main_menu" });
     return;
   }
+  const page = Math.max(0, Math.trunc(Number(session.areaPage) || 0));
+  const maxPage = Math.max(0, Math.ceil(areas.length / CATALOG_PAGE_SIZE) - 1);
+  const safePage = Math.min(page, maxPage);
+  const pageAreas = areas.slice(safePage * CATALOG_PAGE_SIZE, (safePage + 1) * CATALOG_PAGE_SIZE);
+  const rows: Array<{ id: string; title: string; description?: string }> = pageAreas.map((area, index) => {
+    const charge = Math.max(0, Number(area.charge) || 0);
+    return {
+      id: `area:${index}`,
+      title: truncateText(String(area.name), 24),
+      description: charge > 0 ? `Delivery fee ${formatRupees(charge)}` : "Free delivery",
+    };
+  });
+  if (safePage > 0) rows.push({ id: "area:prev", title: "Previous page" });
+  if (safePage < maxPage) rows.push({ id: "area:next", title: "More areas" });
   await saveSession(db, sender, {
     state: "area",
     areaOptions: areas.map((area) => String(area.name)),
+    areaPage: safePage,
   });
-  const rows = areas.map((area, index) => {
-    const charge = Math.max(0, Number(area.charge) || 0);
-    return `${index + 1}. ${String(area.name)}${charge > 0 ? ` — delivery ${formatRupees(charge)}` : " — free delivery"}`;
-  });
-  await sendText(sender, `Choose your delivery area/city:\n${rows.join("\n")}\n\nReply with the area number.`);
+  await sendList(sender, "Choose your delivery area or city.", "Choose area", rows);
+}
+
+function customerPhoneNumber(sender: string): string {
+  const digits = normalizeWhatsAppNumber(sender);
+  if (digits.length === 12 && digits.startsWith("91")) return digits.slice(2);
+  return digits;
+}
+
+function deliveryAddressFromSession(session: BotSession, areaName: string, sender: string) {
+  const phone = String(session.recipientPhone ?? customerPhoneNumber(sender)).replace(/\D/g, "");
+  const building = String(session.building ?? "").trim();
+  const street = String(session.street ?? "").trim();
+  const pincode = String(session.pincode ?? "").trim();
+  const latitude = Number(session.latitude);
+  const longitude = Number(session.longitude);
+  const hasCoordinates = Number.isFinite(latitude) && latitude >= -90 && latitude <= 90 &&
+    Number.isFinite(longitude) && longitude >= -180 && longitude <= 180;
+  const parts = [building, street, areaName, pincode].filter(Boolean);
+  return {
+    address: parts.join(", ").slice(0, 500),
+    detail: {
+      label: String(session.addressLabel ?? "Home"),
+      type: String(session.addressLabel ?? "Home").toLowerCase(),
+      name: String(session.recipientName ?? session.customerName ?? "").trim().slice(0, 100),
+      phone,
+      building: building.slice(0, 200),
+      street: street.slice(0, 300),
+      area: areaName,
+      cityArea: areaName,
+      city: areaName,
+      pincode,
+      ...(hasCoordinates ? { latitude, longitude } : {}),
+    },
+  };
+}
+
+async function createOrFindCustomer(session: BotSession, sender: string, addressDetail: any): Promise<string | undefined> {
+  const phone = customerPhoneNumber(sender);
+  if (!/^\d{10}$/.test(phone)) return undefined;
+  try {
+    const connection = await getCustomersConnection();
+    if (!connection.db) return undefined;
+    const customers = connection.db.collection("customers");
+    const existing = await customers.findOne({ phone }, { projection: { _id: 1 } });
+    if (existing) return String(existing._id);
+
+    const now = new Date();
+    let email = String(session.customerEmail ?? "").trim().toLowerCase();
+    if (email && await customers.findOne({ email }, { projection: { _id: 1 } })) email = "";
+    const inserted = await customers.insertOne({
+      name: String(session.customerName ?? "").trim().slice(0, 100),
+      email,
+      phone,
+      dateOfBirth: String(session.dateOfBirth ?? "").trim(),
+      addresses: [{ ...addressDetail }],
+      orders: [],
+      usedCoupons: [],
+      activeCoupons: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+    return String(inserted.insertedId);
+  } catch (error) {
+    logger.warn(
+      { error: String((error as Error)?.message ?? "Customer profile save failed") },
+      "WhatsApp order customer profile could not be saved",
+    );
+    return undefined;
+  }
 }
 
 async function createBotOrder(db: any, sender: string, session: BotSession): Promise<any> {
-  if (!session.subHubId || !session.selectedArea || !session.deliveryAddress || !session.customerName) {
+  const orderType = session.orderType === "preorder" ? "preorder" : "normal";
+  if (
+    !session.subHubId || !session.selectedArea || !session.customerName ||
+    !session.recipientName || !session.recipientPhone || !session.building ||
+    !session.pincode || !/^\d{6}$/.test(session.pincode)
+  ) {
     throw new Error("Some delivery details are missing. Reply MENU and try again.");
+  }
+  if (orderType === "preorder" &&
+    (!session.preorderDate || session.preorderDate <= getTodayISODateIST())) {
+    throw new Error("A preorder must have a future delivery date. Reply MENU and try again.");
   }
   const subHub = await getSelectedSubHub(session);
   if (!subHub) throw new Error("The selected delivery hub is no longer active.");
@@ -259,23 +417,40 @@ async function createBotOrder(db: any, sender: string, session: BotSession): Pro
   if (!area) throw new Error("That delivery area is no longer available. Reply MENU to start again.");
   if (!session.cart?.length || session.cart.length > MAX_CART_LINES) throw new Error("The cart is empty or too large.");
 
+  const catalog = await getCatalogOptions(subHub, orderType, session.preorderDate);
   const orderItems: any[] = [];
   for (const line of session.cart) {
-    const product = await findProduct(subHub, line.productId);
-    const quantity = Math.trunc(Number(line.quantity));
-    if (!product || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > MAX_ORDER_QUANTITY) {
-      throw new Error("One of the selected products is no longer available. Reply MENU to start again.");
+    const option = catalog.find((item) => item.optionKey === line.optionKey);
+    const quantity = Number(line.quantity);
+    const validQuantity = option?.allowDecimalQuantity
+      ? Number.isFinite(quantity) && quantity > 0 && quantity <= option.availableQuantity &&
+        Math.abs(quantity * 1000 - Math.round(quantity * 1000)) < 1e-7
+      : Number.isSafeInteger(quantity) && quantity >= 1 && quantity <= Math.min(MAX_ORDER_QUANTITY, option?.availableQuantity ?? 0);
+    if (!option || !validQuantity) {
+      throw new Error("One of the selected items is no longer available in that quantity. Reply MENU to review the catalog.");
     }
-    if (Number(line.quotedPrice) !== Number(product.price)) {
-      throw new Error("A product price changed while you were ordering. Reply MENU to review the latest prices.");
+    if (Number(line.quotedPrice) !== Number(option.price)) {
+      throw new Error("An item price changed while you were ordering. Reply MENU to review the latest prices.");
     }
     orderItems.push({
-      productId: String(product._id),
-      name: String(product.name ?? "").trim(),
-      price: Number(product.price),
-      basePrice: Number(product.price),
+      productId: option.productId,
+      name: option.name,
+      price: option.price,
+      basePrice: option.price,
       quantity,
-      unit: String(product.unit ?? ""),
+      unit: option.unit,
+      ...(option.inventoryBatchId ? {
+        inventoryBatchId: option.inventoryBatchId,
+        batchNumber: option.batchNumber ?? "",
+        fishWeightKg: option.fishWeightKg,
+      } : {}),
+      ...(option.bulkWeightKg ? {
+        bulkWeightKg: option.bulkWeightKg,
+        bulkSourceWeightKg: option.bulkSourceWeightKg ?? option.bulkWeightKg,
+        ...(option.pieces ? { pieces: option.pieces } : {}),
+        ...(option.serves ? { serves: option.serves } : {}),
+      } : {}),
+      ...(option.isCombo ? { comboIncludes: option.comboIncludes ?? [] } : {}),
     });
   }
 
@@ -300,18 +475,20 @@ async function createBotOrder(db: any, sender: string, session: BotSession): Pro
     throw new Error("PhonePe Payment Gateway credentials are not configured.");
   }
 
+  const deliveryAddress = deliveryAddressFromSession(session, String(area.name), sender);
   const orders = collection(db, "orders");
   const today = getTodayISODateIST();
   const merchantOrderId = createWhatsAppMerchantOrderId(today.replace(/-/g, ""), randomUUID().replace(/-/g, "").slice(-8));
   const orderId = `#${merchantOrderId}`;
   const now = new Date();
-  const nextDay = isAfterFivePMIST(now);
+  const nextDay = orderType === "normal" && isAfterFivePMIST(now);
+  const phone = customerPhoneNumber(sender);
   const order = {
     orderId,
     phonepeMerchantOrderId: merchantOrderId,
     customerName: String(session.customerName).trim().slice(0, 100),
-    phone: normalizeDisplayPhone(sender),
-    email: "",
+    phone: /^\d{10}$/.test(phone) ? phone : normalizeDisplayPhone(sender),
+    email: String(session.customerEmail ?? "").trim().toLowerCase(),
     items: orderItems,
     subtotal,
     discount: 0,
@@ -321,19 +498,11 @@ async function createBotOrder(db: any, sender: string, session: BotSession): Pro
     cityAreaCharge: areaCharge,
     total,
     deliveryType: "delivery",
-    orderType: "normal",
-    address: String(session.deliveryAddress).trim().slice(0, 500),
+    orderType,
+    address: deliveryAddress.address,
     deliveryArea: String(area.name),
     cityArea: String(area.name),
-    deliveryAddressDetail: {
-      label: "WhatsApp",
-      name: String(session.customerName).trim().slice(0, 100),
-      address: String(session.deliveryAddress).trim().slice(0, 500),
-      area: String(area.name),
-      cityArea: String(area.name),
-      city: String(area.name),
-      phone: normalizeDisplayPhone(sender),
-    },
+    deliveryAddressDetail: deliveryAddress.detail,
     status: "pending",
     source: "whatsapp",
     subHubId: String(subHub._id),
@@ -346,48 +515,56 @@ async function createBotOrder(db: any, sender: string, session: BotSession): Pro
     paymentMode: "phonepe",
     scheduleType: "instant",
     isExpress: false,
-    deliveryDate: nextDay ? getTomorrowISODateIST(now) : today,
+    deliveryDate: orderType === "preorder"
+      ? session.preorderDate
+      : nextDay ? getTomorrowISODateIST(now) : today,
     ...(nextDay ? { nextDayOrder: true } : {}),
     paymentExpiresAt: new Date(now.getTime() + FTW_PAYMENT_TIMEOUT_MINUTES * 60_000),
     ftwPaymentLifecycleVersion: 2,
-    inventoryDeducted: true,
+    inventoryDeducted: orderType !== "preorder",
     createdAt: now,
     updatedAt: now,
   };
 
   const inserted = await orders.insertOne(order);
-  try {
-    const deducted = await applyOrderInventoryOnCreate({
-      _id: inserted.insertedId,
-      subHubId: order.subHubId,
-      subHubName: order.subHubName,
-      status: order.status,
-      orderType: order.orderType,
-      items: order.items,
-    });
-    if (!deducted) throw new Error("Inventory could not be reserved for this order.");
-  } catch (error) {
-    await orders.updateOne(
-      { _id: inserted.insertedId },
-      {
-        $set: {
-          status: "cancelled",
-          paymentStatus: "failed",
-          paymentFailedAt: new Date(),
-          cancelReason: "whatsapp_inventory_reservation_failed",
-          inventoryDeducted: false,
-          updatedAt: new Date(),
+  if (orderType !== "preorder") {
+    try {
+      const deducted = await applyOrderInventoryOnCreate({
+        _id: inserted.insertedId,
+        subHubId: order.subHubId,
+        subHubName: order.subHubName,
+        status: order.status,
+        orderType: order.orderType,
+        items: order.items,
+      });
+      if (!deducted) throw new Error("Inventory could not be reserved for this order.");
+    } catch (error) {
+      await orders.updateOne(
+        { _id: inserted.insertedId },
+        {
+          $set: {
+            status: "cancelled",
+            paymentStatus: "failed",
+            paymentFailedAt: new Date(),
+            cancelReason: "whatsapp_inventory_reservation_failed",
+            inventoryDeducted: false,
+            updatedAt: new Date(),
+          },
         },
-      },
-    );
-    if (error instanceof InsufficientStockError) {
-      throw new Error(`Sorry, ${error.productName} is no longer in stock. Please start again.`);
+      );
+      if (error instanceof InsufficientStockError) {
+        throw new Error(`Sorry, ${error.productName} is no longer in stock. Please start again.`);
+      }
+      throw new Error("Stock could not be reserved. Please contact Fresh Stock support.");
     }
-    throw new Error("Stock could not be reserved. Please contact Fresh Stock support.");
+  }
+
+  const customerId = await createOrFindCustomer(session, sender, deliveryAddress.detail);
+  if (customerId) {
+    await orders.updateOne({ _id: inserted.insertedId }, { $set: { customerId, updatedAt: new Date() } });
   }
 
   redirectUrl.searchParams.set("merchantOrderId", merchantOrderId);
-
   try {
     const payment = await createPhonePePayment({
       merchantOrderId,
@@ -420,8 +597,103 @@ async function createBotOrder(db: any, sender: string, session: BotSession): Pro
       },
     );
     logger.error({ orderId, error: String((error as Error)?.message ?? "PhonePe error") }, "WhatsApp order PhonePe initiation failed");
-    throw new Error("The order was saved, but PhonePe could not create a payment link. Please contact Fresh Stock support.");
+    throw new Error("The order was saved, but PhonePe could not create a payment. Please contact Fresh Stock support.");
   }
+}
+
+async function showHubOptions(db: any, sender: string, hubs: any[], requestedPage = 0) {
+  const maxPage = Math.max(0, Math.ceil(hubs.length / CATALOG_PAGE_SIZE) - 1);
+  const page = Math.max(0, Math.min(maxPage, Math.trunc(requestedPage)));
+  const pageHubs = hubs.slice(page * CATALOG_PAGE_SIZE, (page + 1) * CATALOG_PAGE_SIZE);
+  const rows = pageHubs.map((hub, index) => ({
+    id: `hub:${index}`,
+    title: truncateText(String(hub.name ?? "Delivery hub"), 24),
+  }));
+  if (page > 0) rows.push({ id: "hub:prev", title: "Previous page" });
+  if (page < maxPage) rows.push({ id: "hub:next", title: "More hubs" });
+  await saveSession(db, sender, {
+    state: "hubs",
+    hubOptions: hubs.map((hub) => String(hub._id)),
+    hubPage: page,
+  });
+  await sendList(sender, "Choose the delivery hub for this order.", "Choose hub", rows);
+}
+
+async function startCatalogForOrder(db: any, sender: string, session: BotSession) {
+  const hubs = await getSubHubs();
+  if (hubs.length === 0) {
+    await sendText(sender, "Ordering is not available right now. Please contact Fresh Stock support.");
+    return;
+  }
+  if (hubs.length === 1) {
+    await showProducts(db, sender, hubs[0], session.orderType ?? "normal", session.preorderDate);
+    return;
+  }
+  await showHubOptions(db, sender, hubs);
+}
+
+async function showOrderConfirmation(db: any, sender: string, session: BotSession) {
+  const subHub = await getSelectedSubHub(session);
+  if (!subHub || !session.selectedArea || !session.cart?.length) {
+    await sendText(sender, "Your cart or delivery area is no longer available. Reply MENU to start again.");
+    await renderMainMenu(db, sender);
+    return;
+  }
+  const connection = await getSubHubDbConnection(String(subHub.dbName));
+  if (!connection.db) throw new Error("The selected hub is unavailable.");
+  const area = await connection.db.collection("city_areas").findOne({
+    nameKey: session.selectedArea.trim().toLocaleLowerCase("en-IN"),
+    isActive: { $ne: false },
+  });
+  if (!area) {
+    await sendText(sender, "That delivery area is no longer available. Reply MENU to choose a different area.");
+    await chooseDeliveryArea(db, sender, session, subHub);
+    return;
+  }
+
+  const orderType = session.orderType === "preorder" ? "preorder" : "normal";
+  const catalog = await getCatalogOptions(subHub, orderType, session.preorderDate);
+  const cart: CartLine[] = [];
+  const itemLines: string[] = [];
+  let staleItemFound = false;
+  for (const line of session.cart) {
+    const option = catalog.find((item) => item.optionKey === line.optionKey);
+    if (!option || Number(line.quotedPrice) !== Number(option.price)) {
+      staleItemFound = true;
+      continue;
+    }
+    cart.push({ ...line, quotedPrice: option.price });
+    const quantity = option.allowDecimalQuantity
+      ? Number(line.quantity).toLocaleString("en-IN", { maximumFractionDigits: 3 })
+      : String(line.quantity);
+    itemLines.push(`${option.name} × ${quantity}: ${formatRupees(option.price * line.quantity)}`);
+  }
+  if (staleItemFound) {
+    await saveSession(db, sender, { cart });
+    await sendText(sender, "An item is no longer available or its price changed, so it was removed. Review your remaining items.");
+    if (cart.length > 0) await showOrderConfirmation(db, sender, { ...session, cart });
+    else await showProducts(db, sender, subHub, orderType, session.preorderDate);
+    return;
+  }
+
+  const areaCharge = Math.max(0, Number(area.charge) || 0);
+  const subtotal = cart.reduce((sum, line) => sum + Number(line.quotedPrice) * line.quantity, 0);
+  const total = subtotal + areaCharge;
+  const address = deliveryAddressFromSession(session, String(area.name), sender).detail;
+  const deliveryDate = orderType === "preorder"
+    ? `Preorder delivery date: ${session.preorderDate}`
+    : isAfterFivePMIST()
+      ? `Delivery date: ${getTomorrowISODateIST()} (next day after 5:00 PM IST)`
+      : `Delivery date: ${getTodayISODateIST()}`;
+  await saveSession(db, sender, { state: "confirm", cart });
+  await sendButtons(
+    sender,
+    `Order summary\n${itemLines.join("\n")}\nDelivery area: ${String(area.name)} (${formatRupees(areaCharge)})\nRecipient: ${address.name} · ${address.phone}\nAddress: ${[address.building, address.street, address.area, address.pincode].filter(Boolean).join(", ")}\n${deliveryDate}\nTotal: ${formatRupees(total)}\n\nConfirm to create the order and get a PhonePe payment link.`,
+    [
+      { id: "order:pay", title: "Confirm order" },
+      { id: "order:cancel", title: "Cancel" },
+    ],
+  );
 }
 
 async function renderMainMenu(db: any, sender: string) {
@@ -429,17 +701,33 @@ async function renderMainMenu(db: any, sender: string) {
     state: "main_menu",
     subHubId: undefined,
     productOptions: [],
+    hubOptions: [],
     areaOptions: [],
     cart: [],
-    selectedProductId: undefined,
+    selectedOptionKey: undefined,
     selectedArea: undefined,
-    deliveryAddress: undefined,
     customerName: undefined,
+    customerEmail: undefined,
+    dateOfBirth: undefined,
+    addressLabel: undefined,
+    recipientName: undefined,
+    recipientPhone: undefined,
+    building: undefined,
+    street: undefined,
+    pincode: undefined,
+    latitude: undefined,
+    longitude: undefined,
+    orderType: undefined,
+    preorderDate: undefined,
+    lastOrderId: undefined,
   });
-  await sendText(sender, "Welcome to Fresh Stock Xchange.\nReply 1 to place a delivery order.\nReply 2 to connect with Fresh Stock support.");
+  await sendButtons(sender, "Welcome to Fresh Stock Xchange. What would you like to do?", [
+    { id: "order:start", title: "I want to order" },
+    { id: "support:start", title: "Connect with staff" },
+  ]);
 }
 
-async function handleMenuCommand(db: any, sender: string, text: string) {
+async function handleMenuCommand(db: any, sender: string, text: string, location?: any) {
   const command = normalizeIncomingCommand(text);
   if (["menu", "start", "hi", "hello", "hey"].includes(command)) {
     await renderMainMenu(db, sender);
@@ -452,26 +740,42 @@ async function handleMenuCommand(db: any, sender: string, text: string) {
   }
   if (["cancel", "stop"].includes(command)) {
     await renderMainMenu(db, sender);
-    await sendText(sender, "Your current order draft was cancelled. Reply 1 to start a new order.");
+    await sendText(sender, "Your current order draft was cancelled.");
+    return;
+  }
+
+  if (session.state === "location" && location) {
+    const latitude = Number(location.latitude);
+    const longitude = Number(location.longitude);
+    if (
+      !Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
+      !Number.isFinite(longitude) || longitude < -180 || longitude > 180
+    ) {
+      await sendText(sender, "That location pin is invalid. Share a valid WhatsApp location or reply SKIP.");
+      return;
+    }
+    const street = String(session.street ?? "").trim() ||
+      String(location.address ?? location.name ?? "").trim().slice(0, 300);
+    const updated = { ...session, latitude, longitude, street };
+    await saveSession(db, sender, { latitude, longitude, street });
+    await showOrderConfirmation(db, sender, updated);
     return;
   }
 
   switch (session.state) {
     case "main_menu": {
-      if (command === "1") {
-        const hubs = await getSubHubs();
-        if (hubs.length === 0) {
-          await sendText(sender, "Ordering is not available right now. Please contact Fresh Stock support.");
-        } else if (hubs.length === 1) {
-          await showProducts(db, sender, hubs[0]);
-        } else {
-          await saveSession(db, sender, {
-            state: "hubs",
-            productOptions: hubs.map((hub) => String(hub._id)),
-          });
-          await sendText(sender, `Choose your delivery hub:\n${hubs.map((hub, index) => `${index + 1}. ${hub.name}`).join("\n")}`);
-        }
-      } else if (command === "2") {
+      if (["order:start", "1", "order", "i want to order"].includes(command)) {
+        await saveSession(db, sender, {
+          state: "order_mode",
+          orderType: "normal",
+          cart: [],
+          selectedArea: undefined,
+        });
+        await sendButtons(sender, "Choose what kind of delivery order to place.", [
+          { id: "mode:normal", title: "Regular order" },
+          { id: "mode:preorder", title: "Preorder" },
+        ]);
+      } else if (["support:start", "2", "support", "staff"].includes(command)) {
         const supportPhone = normalizeWhatsAppNumber(process.env.FRESHSTOCK_SUPPORT_PHONE_NUMBER);
         if (!supportPhone) {
           await sendText(sender, "Fresh Stock support contact is not configured yet. Please contact the store directly.");
@@ -479,20 +783,57 @@ async function handleMenuCommand(db: any, sender: string, text: string) {
           await sendText(sender, `Fresh Stock support: +${supportPhone}\nYou can call or WhatsApp this number.`);
         }
       } else {
-        await sendText(sender, "Reply 1 to place a delivery order or 2 to connect with support.");
+        await sendButtons(sender, "Choose an option to continue.", [
+          { id: "order:start", title: "I want to order" },
+          { id: "support:start", title: "Connect with staff" },
+        ]);
       }
       break;
     }
-    case "hubs": {
-      const hubs = await getSubHubs();
-      const index = Number(command) - 1;
-      const hubId = session.productOptions?.[index];
-      const hub = hubs.find((item) => String(item._id) === hubId);
-      if (!hub) {
-        await sendText(sender, "Choose one of the listed hub numbers.");
+    case "order_mode": {
+      if (["mode:preorder", "2", "preorder"].includes(command)) {
+        await saveSession(db, sender, { state: "preorder_date", orderType: "preorder" });
+        await sendText(sender, "What future delivery date do you want? Send it as YYYY-MM-DD.");
+      } else if (["mode:normal", "1", "normal", "regular"].includes(command)) {
+        const next = { ...session, orderType: "normal" as const, preorderDate: undefined };
+        await saveSession(db, sender, { orderType: "normal", preorderDate: undefined });
+        await startCatalogForOrder(db, sender, next);
+      } else {
+        await sendButtons(sender, "Choose a regular order or preorder.", [
+          { id: "mode:normal", title: "Regular order" },
+          { id: "mode:preorder", title: "Preorder" },
+        ]);
+      }
+      break;
+    }
+    case "preorder_date": {
+      const today = getTodayISODateIST();
+      const isRealDate = isIsoDate(command);
+      if (!isRealDate || command <= today) {
+        await sendText(sender, "Enter a real future date in YYYY-MM-DD format. For example: 2027-01-02.");
         break;
       }
-      await showProducts(db, sender, hub);
+      const next = { ...session, orderType: "preorder" as const, preorderDate: command };
+      await saveSession(db, sender, { orderType: "preorder", preorderDate: command });
+      await startCatalogForOrder(db, sender, next);
+      break;
+    }
+    case "hubs": {
+      if (command === "hub:next" || command === "hub:prev") {
+        const page = Math.max(0, Number(session.hubPage) + (command === "hub:next" ? 1 : -1));
+        await showHubOptions(db, sender, await getSubHubs(), page);
+        break;
+      }
+      const match = /^(?:hub:)?(\d+)$/.exec(command);
+      const index = match ? Number(match[1]) - (command.startsWith("hub:") ? 0 : 1) : -1;
+      const hubId = session.hubOptions?.[Math.max(0, Number(session.hubPage) || 0) * CATALOG_PAGE_SIZE + index];
+      const hub = (await getSubHubs()).find((item) => String(item._id) === hubId);
+      if (!hub || index < 0 || index >= CATALOG_PAGE_SIZE) {
+        await sendText(sender, "Choose one of the delivery hubs in the list.");
+        break;
+      }
+      await saveSession(db, sender, { subHubId: String(hub._id) });
+      await showProducts(db, sender, hub, session.orderType ?? "normal", session.preorderDate);
       break;
     }
     case "products": {
@@ -501,78 +842,111 @@ async function handleMenuCommand(db: any, sender: string, text: string) {
         await renderMainMenu(db, sender);
         break;
       }
-      const productId = session.productOptions?.[Number(command) - 1];
-      const product = productId ? await findProduct(subHub, productId) : null;
-      if (!product) {
-        const products = await getProducts(subHub);
-        await saveSession(db, sender, { productOptions: products.map((item) => String(item._id)) });
-        await sendText(sender, productMenuText(products));
+      if (command === "catalog:next" || command === "catalog:prev") {
+        const page = Math.max(0, Number(session.catalogPage) + (command === "catalog:next" ? 1 : -1));
+        await showProducts(db, sender, subHub, session.orderType ?? "normal", session.preorderDate, page);
         break;
       }
-      await saveSession(db, sender, { state: "quantity", selectedProductId: String(product._id) });
-      await sendText(sender, `How many ${productLabel(product)} would you like? Reply with a whole number (1–${MAX_ORDER_QUANTITY}).`);
+      const match = /^(?:pick:)?(\d+)$/.exec(command);
+      const index = match ? Number(match[1]) - (command.startsWith("pick:") ? 0 : 1) : -1;
+      const option = session.productOptions?.[index];
+      if (!option || index < 0 || index >= CATALOG_PAGE_SIZE) {
+        await sendText(sender, "Choose an item from the catalog list.");
+        break;
+      }
+      await saveSession(db, sender, { state: "quantity", selectedOptionKey: option.optionKey });
+      await sendText(
+        sender,
+        option.allowDecimalQuantity
+          ? `How many kg of ${option.name} would you like? Send a quantity from 0.1 to 100 kg.`
+          : `How many ${option.unit || "item"} of ${option.name} would you like? Send a whole number from 1 to ${Math.min(MAX_ORDER_QUANTITY, option.availableQuantity)}.`,
+      );
       break;
     }
     case "quantity": {
-      const quantity = Number(command);
-      if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > MAX_ORDER_QUANTITY || !session.selectedProductId) {
-        await sendText(sender, `Please reply with a whole number from 1 to ${MAX_ORDER_QUANTITY}.`);
+      const subHub = await getSelectedSubHub(session);
+      if (!subHub || !session.selectedOptionKey) {
+        await renderMainMenu(db, sender);
         break;
       }
-      const selectedHub = await getSelectedSubHub(session);
-      const selectedProduct = selectedHub ? await findProduct(selectedHub, session.selectedProductId) : null;
-      if (!selectedProduct) {
-        await sendText(sender, "That product is no longer available. Reply MENU to start again.");
+      const catalog = await getCatalogOptions(subHub, session.orderType ?? "normal", session.preorderDate);
+      const option = catalog.find((item) => item.optionKey === session.selectedOptionKey);
+      const quantity = Number(command);
+      const validQuantity = option?.allowDecimalQuantity
+        ? Number.isFinite(quantity) && quantity >= 0.1 && quantity <= Math.min(100, option.availableQuantity) &&
+          Math.abs(quantity * 1000 - Math.round(quantity * 1000)) < 1e-7
+        : Number.isSafeInteger(quantity) && quantity >= 1 && quantity <= Math.min(MAX_ORDER_QUANTITY, option?.availableQuantity ?? 0);
+      if (!option || !validQuantity) {
+        await sendText(sender, option?.allowDecimalQuantity
+          ? "Enter a quantity from 0.1 to 100 kg, using up to three decimal places."
+          : `Enter a whole number from 1 to ${Math.min(MAX_ORDER_QUANTITY, option?.availableQuantity ?? 0)}.`);
         break;
       }
       const cart = Array.isArray(session.cart) ? [...session.cart] : [];
-      const existing = cart.find((line) => line.productId === session.selectedProductId);
+      const existing = cart.find((line) => line.optionKey === option.optionKey);
       if (existing) {
         existing.quantity += quantity;
-        existing.quotedPrice = Number(selectedProduct.price);
+        if (existing.quantity > option.availableQuantity) {
+          await sendText(sender, "That quantity is more than the current stock. Send a smaller quantity.");
+          existing.quantity -= quantity;
+          break;
+        }
+        existing.quotedPrice = option.price;
       } else if (cart.length < MAX_CART_LINES) {
-        cart.push({ productId: session.selectedProductId, quantity, quotedPrice: Number(selectedProduct.price) });
-      }
-      else {
-        await sendText(sender, "Your cart has reached its item limit. Reply 2 to continue to delivery details.");
+        cart.push({ optionKey: option.optionKey, quantity, quotedPrice: option.price });
+      } else {
+        await sendButtons(sender, "Your cart has reached its item limit. Continue to delivery details or cancel.", [
+          { id: "cart:checkout", title: "Continue" },
+          { id: "cart:cancel", title: "Cancel" },
+        ]);
         break;
       }
-      await saveSession(db, sender, { state: "add_more", cart, selectedProductId: undefined });
-      await sendText(sender, "Added to your cart. Reply 1 to add another product or 2 to continue to delivery details.");
+      await saveSession(db, sender, { state: "add_more", cart, selectedOptionKey: undefined });
+      await sendButtons(sender, "Added to your cart. What next?", [
+        { id: "cart:add", title: "Add another" },
+        { id: "cart:checkout", title: "Continue" },
+        { id: "cart:cancel", title: "Cancel" },
+      ]);
       break;
     }
     case "add_more": {
-      if (command === "1") {
+      if (["cart:add", "1"].includes(command)) {
         const subHub = await getSelectedSubHub(session);
         if (!subHub) await renderMainMenu(db, sender);
-        else await showProducts(db, sender, subHub);
-      } else if (command === "2") {
+        else await showProducts(db, sender, subHub, session.orderType ?? "normal", session.preorderDate);
+      } else if (["cart:checkout", "2"].includes(command)) {
         const subHub = await getSelectedSubHub(session);
         if (!subHub) await renderMainMenu(db, sender);
-        else await chooseDeliveryArea(db, sender, session, subHub);
+        else await chooseDeliveryArea(db, sender, { ...session, areaPage: 0 }, subHub);
+      } else if (["cart:cancel", "3"].includes(command)) {
+        await renderMainMenu(db, sender);
+        await sendText(sender, "Your order draft was cancelled.");
       } else {
-        await sendText(sender, "Reply 1 to add a product or 2 to continue.");
+        await sendButtons(sender, "Added to your cart. What next?", [
+          { id: "cart:add", title: "Add another" },
+          { id: "cart:checkout", title: "Continue" },
+          { id: "cart:cancel", title: "Cancel" },
+        ]);
       }
       break;
     }
     case "area": {
-      const areaName = session.areaOptions?.[Number(command) - 1];
-      const subHub = await getSelectedSubHub(session);
-      if (!areaName || !subHub) {
-        await sendText(sender, "Choose one of the listed area numbers.");
+      if (command === "area:next" || command === "area:prev") {
+        const page = Math.max(0, Number(session.areaPage) + (command === "area:next" ? 1 : -1));
+        const subHub = await getSelectedSubHub(session);
+        if (!subHub) await renderMainMenu(db, sender);
+        else await chooseDeliveryArea(db, sender, { ...session, areaPage: page }, subHub);
         break;
       }
-      await saveSession(db, sender, { state: "address", selectedArea: areaName });
-      await sendText(sender, "Send your full delivery address, including building/flat and landmark.");
-      break;
-    }
-    case "address": {
-      if (command.length < 8) {
-        await sendText(sender, "Please send a fuller delivery address (at least 8 characters).");
+      const match = /^(?:area:)?(\d+)$/.exec(command);
+      const index = match ? Number(match[1]) - (command.startsWith("area:") ? 0 : 1) : -1;
+      const areaName = session.areaOptions?.[Math.max(0, Number(session.areaPage) || 0) * CATALOG_PAGE_SIZE + index];
+      if (!areaName || index < 0 || index >= CATALOG_PAGE_SIZE) {
+        await sendText(sender, "Choose a delivery area or city from the list.");
         break;
       }
-      await saveSession(db, sender, { state: "customer_name", deliveryAddress: text.trim().slice(0, 500) });
-      await sendText(sender, "What name should we put on the order?");
+      await saveSession(db, sender, { state: "customer_name", selectedArea: areaName });
+      await sendText(sender, "What is the customer's full name for the order?");
       break;
     }
     case "customer_name": {
@@ -580,48 +954,148 @@ async function handleMenuCommand(db: any, sender: string, text: string) {
         await sendText(sender, "Please send a name between 2 and 100 characters.");
         break;
       }
-      const updatedSession = { ...session, customerName: text.trim().slice(0, 100) };
-      const subHub = await getSelectedSubHub(updatedSession);
-      if (!subHub) {
-        await renderMainMenu(db, sender);
+      await saveSession(db, sender, { state: "customer_email", customerName: text.trim().slice(0, 100) });
+      await sendText(sender, "Customer email? Send an email address or reply SKIP.");
+      break;
+    }
+    case "customer_email": {
+      const email = ["skip", "none", "no"].includes(command) ? "" : text.trim().toLowerCase();
+      if (email && (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+        await sendText(sender, "Send a valid email address or reply SKIP.");
         break;
       }
-      const connection = await getSubHubDbConnection(String(subHub.dbName));
-      const area = await connection.db!.collection("city_areas").findOne({
-        nameKey: String(updatedSession.selectedArea).trim().toLocaleLowerCase("en-IN"),
-        isActive: { $ne: false },
-      });
-      const items = [];
-      const quotedCart: CartLine[] = [];
-      for (const line of updatedSession.cart ?? []) {
-        const product = await findProduct(subHub, line.productId);
-        if (product) {
-          items.push(`${productLabel(product)} × ${line.quantity}: ${formatRupees(Number(product.price) * line.quantity)}`);
-          quotedCart.push({ productId: line.productId, quantity: line.quantity, quotedPrice: Number(product.price) });
+      await saveSession(db, sender, { state: "customer_dob", customerEmail: email });
+      await sendText(sender, "Date of birth is optional. Send YYYY-MM-DD or reply SKIP.");
+      break;
+    }
+    case "customer_dob": {
+      const dateOfBirth = ["skip", "none", "no"].includes(command) ? "" : command;
+      const validDob = !dateOfBirth ||
+        (isIsoDate(dateOfBirth) && dateOfBirth <= getTodayISODateIST());
+      if (!validDob) {
+        await sendText(sender, "Send a valid past date as YYYY-MM-DD or reply SKIP.");
+        break;
+      }
+      await saveSession(db, sender, { state: "address_label", dateOfBirth });
+      await sendButtons(sender, "Choose a label for this delivery address.", [
+        { id: "addr:home", title: "Home" },
+        { id: "addr:work", title: "Work" },
+        { id: "addr:other", title: "Other" },
+      ]);
+      break;
+    }
+    case "address_label": {
+      const labels: Record<string, string> = {
+        "addr:home": "Home", "1": "Home",
+        "addr:work": "Work", "2": "Work",
+        "addr:other": "Other", "3": "Other",
+      };
+      const addressLabel = labels[command];
+      if (!addressLabel) {
+        await sendButtons(sender, "Choose Home, Work, or Other.", [
+          { id: "addr:home", title: "Home" },
+          { id: "addr:work", title: "Work" },
+          { id: "addr:other", title: "Other" },
+        ]);
+        break;
+      }
+      await saveSession(db, sender, { state: "recipient_choice", addressLabel });
+      await sendButtons(sender, "Is the delivery recipient the same person using this WhatsApp number?", [
+        { id: "recipient:same", title: "Same contact" },
+        { id: "recipient:different", title: "Different person" },
+      ]);
+      break;
+    }
+    case "recipient_choice": {
+      if (["recipient:same", "1", "yes"].includes(command)) {
+        const phone = customerPhoneNumber(sender);
+        if (!/^\d{10}$/.test(phone)) {
+          await sendText(sender, "Please send the recipient's 10-digit Indian phone number.");
+          await saveSession(db, sender, { state: "recipient_phone", recipientName: session.customerName });
+          break;
         }
+        await saveSession(db, sender, {
+          state: "building",
+          recipientName: session.customerName,
+          recipientPhone: phone,
+        });
+        await sendText(sender, "Send the building or flat number.");
+      } else if (["recipient:different", "2", "no"].includes(command)) {
+        await saveSession(db, sender, { state: "recipient_name" });
+        await sendText(sender, "Send the delivery recipient's full name.");
+      } else {
+        await sendButtons(sender, "Choose whether the delivery recipient is the same person.", [
+          { id: "recipient:same", title: "Same contact" },
+          { id: "recipient:different", title: "Different person" },
+        ]);
       }
-      const itemSubtotal = quotedCart.reduce((sum, line) => sum + Number(line.quotedPrice) * line.quantity, 0);
-      if (items.length === 0 || !area) {
-        await sendText(sender, "Your cart or delivery area is no longer available. Reply MENU to start again.");
-        await renderMainMenu(db, sender);
+      break;
+    }
+    case "recipient_name": {
+      if (command.length < 2 || command.length > 100) {
+        await sendText(sender, "Please send a recipient name between 2 and 100 characters.");
         break;
       }
-      const total = itemSubtotal + Math.max(0, Number(area.charge) || 0);
-      await saveSession(db, sender, { state: "confirm", customerName: updatedSession.customerName, cart: quotedCart });
-      const nextDayMessage = isAfterFivePMIST() ? "\nDelivery is scheduled for tomorrow because it is after 5:00 PM IST." : "";
-      await sendText(
-        sender,
-        `Order summary:\n${items.join("\n")}\nDelivery: ${String(area.name)} (${formatRupees(Number(area.charge) || 0)})\nTotal: ${formatRupees(total)}${nextDayMessage}\n\nReply 1 to place this order and get a PhonePe payment link, or 2 to cancel.`,
-      );
+      await saveSession(db, sender, { state: "recipient_phone", recipientName: text.trim().slice(0, 100) });
+      await sendText(sender, "Send the recipient's 10-digit phone number.");
+      break;
+    }
+    case "recipient_phone": {
+      let phone = normalizeWhatsAppNumber(text);
+      if (phone.length === 12 && phone.startsWith("91")) phone = phone.slice(2);
+      if (!/^\d{10}$/.test(phone)) {
+        await sendText(sender, "Send exactly 10 digits, or include +91 before the 10-digit number.");
+        break;
+      }
+      await saveSession(db, sender, { state: "building", recipientPhone: phone });
+      await sendText(sender, "Send the building or flat number.");
+      break;
+    }
+    case "building": {
+      if (!text.trim() || text.trim().length > 200) {
+        await sendText(sender, "Send a building or flat number up to 200 characters.");
+        break;
+      }
+      await saveSession(db, sender, { state: "street", building: text.trim() });
+      await sendText(sender, "Send the street or landmark, or reply SKIP.");
+      break;
+    }
+    case "street": {
+      const street = ["skip", "none", "no"].includes(command) ? "" : text.trim().slice(0, 300);
+      await saveSession(db, sender, { state: "pincode", street });
+      await sendText(sender, "Send the 6-digit delivery pincode.");
+      break;
+    }
+    case "pincode": {
+      const pincode = command.replace(/\D/g, "");
+      if (!/^\d{6}$/.test(pincode)) {
+        await sendText(sender, "Send a valid 6-digit delivery pincode.");
+        break;
+      }
+      await saveSession(db, sender, { state: "location", pincode });
+      await sendText(sender, "Share the delivery location pin in WhatsApp (attach → Location), or reply SKIP. The pin is optional.");
+      break;
+    }
+    case "location": {
+      if (!["skip", "none", "no"].includes(command)) {
+        await sendText(sender, "Share a WhatsApp location pin, or reply SKIP to continue without map coordinates.");
+        break;
+      }
+      const updated = { ...session, latitude: undefined, longitude: undefined };
+      await saveSession(db, sender, { latitude: undefined, longitude: undefined });
+      await showOrderConfirmation(db, sender, updated);
       break;
     }
     case "confirm": {
-      if (command !== "1") {
-        if (command === "2") {
+      if (!["order:pay", "1", "confirm", "yes"].includes(command)) {
+        if (["order:cancel", "2", "cancel"].includes(command)) {
           await renderMainMenu(db, sender);
           await sendText(sender, "Your order draft was cancelled.");
         } else {
-          await sendText(sender, "Reply 1 to place the order or 2 to cancel.");
+          await sendButtons(sender, "Confirm the order to continue to PhonePe, or cancel it.", [
+            { id: "order:pay", title: "Confirm order" },
+            { id: "order:cancel", title: "Cancel" },
+          ]);
         }
         break;
       }
@@ -674,7 +1148,7 @@ async function handleMenuCommand(db: any, sender: string, text: string) {
           await sendText(sender, `PhonePe still shows ${pending.orderId} as pending. Please wait a moment and reply PAID to check again.`);
         }
       } else {
-        await sendText(sender, "Reply PAID to check your PhonePe payment, or MENU to start a new order.");
+        await sendText(sender, "Reply PAID to check your PhonePe payment, or MENU to place a new order.");
       }
       break;
     }
@@ -749,7 +1223,7 @@ async function applyPhonePeStatus(db: any, order: any, status: any): Promise<boo
 
 async function processMetaEvent(db: any, event: any) {
   if (!isTestSenderAllowed(String(event.sender ?? ""))) return;
-  await handleMenuCommand(db, String(event.sender), String(event.text ?? ""));
+  await handleMenuCommand(db, String(event.sender), String(event.text ?? ""), event.location);
 }
 
 async function processPhonePeEvent(db: any, event: any) {
@@ -808,7 +1282,7 @@ async function sweepEventCollection(
       await processor(db, event);
       await events.updateOne(
         { _id: event._id, leaseId },
-        { $set: { status: "processed", processedAt: new Date() }, $unset: { text: "", sender: "", leaseId: "", leaseUntil: "", nextAttemptAt: "", lastError: "" } },
+        { $set: { status: "processed", processedAt: new Date() }, $unset: { text: "", sender: "", location: "", leaseId: "", leaseUntil: "", nextAttemptAt: "", lastError: "" } },
       );
     } catch (error) {
       const message = String((error as Error)?.message ?? "Processing failed").slice(0, 160);
@@ -859,6 +1333,7 @@ export async function enqueueMetaWebhookPayload(payload: any): Promise<number> {
         _id: message.messageId,
         sender: message.sender,
         text: message.text.slice(0, 4096),
+        ...(message.location ? { location: message.location } : {}),
         status: "pending",
         attempts: 0,
         createdAt: new Date(),
@@ -896,7 +1371,7 @@ export async function checkPhonePePaymentForSender(sender: string, merchantOrder
   const order = await collection(db, "orders").findOne({
     phonepeMerchantOrderId: merchantOrderId,
     source: "whatsapp",
-    phone: normalizeDisplayPhone(sender),
+    phone: { $in: [customerPhoneNumber(sender), normalizeDisplayPhone(sender)] },
     isDeleted: { $ne: true },
   });
   if (!order) throw new Error("That payment could not be found for this WhatsApp number.");

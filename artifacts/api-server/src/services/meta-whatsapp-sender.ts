@@ -1,5 +1,6 @@
 import { logger as appLogger } from "../lib/logger.js";
 import { buildMetaWhatsAppTemplatePayload } from "./meta-whatsapp-template.mjs";
+import { buildMetaWhatsAppInteractivePayload } from "./whatsapp-bot-core.mjs";
 
 const META_GRAPH_VERSION = process.env.META_WHATSAPP_GRAPH_API_VERSION || "v27.0";
 const META_TEMPLATE_LANGUAGE = process.env.META_WHATSAPP_TEMPLATE_LANGUAGE || "en_US";
@@ -75,6 +76,62 @@ export async function sendMetaWhatsAppText(
     const reason = (error as Error)?.name === "AbortError" ? "request timeout" : "request failure";
     logger.error({ reason }, "[WhatsApp bot] Text message request failed");
     return { ok: false, error: "WhatsApp could not send the message." };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export async function sendMetaWhatsAppInteractive(
+  phoneNumber: string,
+  interactive: Record<string, unknown>,
+  log?: MetaWhatsAppLogger,
+): Promise<MetaWhatsAppSendResult> {
+  const logger = log ?? appLogger;
+  const accessToken = process.env.META_WHATSAPP_ACCESS_TOKEN;
+  const phoneNumberId = process.env.META_WHATSAPP_PHONE_NUMBER_ID;
+  const phone = formatPhone(phoneNumber);
+
+  if (!accessToken || !phoneNumberId) {
+    return { ok: false, error: "WhatsApp sender is not configured." };
+  }
+  if (!phone) return { ok: false, error: "WhatsApp recipient is invalid." };
+
+  let payload: Record<string, unknown>;
+  try {
+    payload = buildMetaWhatsAppInteractivePayload(phone, interactive);
+  } catch (error) {
+    logger.warn({ error: String((error as Error)?.message ?? "Invalid interactive payload") }, "[WhatsApp bot] Interactive message rejected");
+    return { ok: false, error: "WhatsApp interactive message is invalid." };
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), SEND_TIMEOUT_MS);
+  try {
+    const response = await fetch(
+      `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(phoneNumberId)}/messages`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+        redirect: "error",
+      },
+    );
+    const responseData: any = await response.json().catch(() => null);
+    const messageId = String(responseData?.messages?.[0]?.id ?? "");
+    if (!response.ok || !messageId) {
+      const errorCode = String(responseData?.error?.code ?? `HTTP_${response.status}`).slice(0, 80);
+      logger.error({ httpStatus: response.status, errorCode }, "[WhatsApp bot] Interactive message send failed");
+      return { ok: false, error: "WhatsApp could not send the interactive message." };
+    }
+    return { ok: true, messageId };
+  } catch (error) {
+    const reason = (error as Error)?.name === "AbortError" ? "request timeout" : "request failure";
+    logger.error({ reason }, "[WhatsApp bot] Interactive message request failed");
+    return { ok: false, error: "WhatsApp could not send the interactive message." };
   } finally {
     clearTimeout(timeout);
   }

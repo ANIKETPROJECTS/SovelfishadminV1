@@ -46,11 +46,86 @@ export function parseMetaMessages(payload) {
             "",
           ).trim();
         }
+        if (message?.type === "location") {
+          const rawLocation = message?.location ?? {};
+          const latitude = Number(rawLocation.latitude);
+          const longitude = Number(rawLocation.longitude);
+          const hasValidCoordinates =
+            Number.isFinite(latitude) && latitude >= -90 && latitude <= 90 &&
+            Number.isFinite(longitude) && longitude >= -180 && longitude <= 180;
+          if (sender && messageId && hasValidCoordinates) {
+            messages.push({
+              sender,
+              messageId,
+              phoneNumberId,
+              text: "",
+              location: {
+                latitude,
+                longitude,
+                ...(String(rawLocation.name ?? "").trim()
+                  ? { name: String(rawLocation.name).trim().slice(0, 160) }
+                  : {}),
+                ...(String(rawLocation.address ?? "").trim()
+                  ? { address: String(rawLocation.address).trim().slice(0, 500) }
+                  : {}),
+              },
+            });
+            continue;
+          }
+        }
         if (sender && messageId && text) messages.push({ sender, messageId, phoneNumberId, text });
       }
     }
   }
   return messages;
+}
+
+export function buildMetaWhatsAppInteractivePayload(to, interactive) {
+  const recipient = String(to ?? "").trim();
+  const type = String(interactive?.type ?? "").trim();
+  const body = String(interactive?.body?.text ?? "").trim();
+  if (!recipient || !body || body.length > 1024) {
+    throw new Error("An interactive WhatsApp message needs a recipient and body text.");
+  }
+
+  if (type === "button") {
+    const buttons = Array.isArray(interactive?.action?.buttons) ? interactive.action.buttons : [];
+    if (buttons.length < 1 || buttons.length > 3) {
+      throw new Error("WhatsApp button messages must contain one to three buttons.");
+    }
+    for (const button of buttons) {
+      const id = String(button?.reply?.id ?? "").trim();
+      const title = String(button?.reply?.title ?? "").trim();
+      if (!id || id.length > 256 || !title || title.length > 20) {
+        throw new Error("WhatsApp reply buttons need an ID and a title of at most 20 characters.");
+      }
+    }
+  } else if (type === "list") {
+    const sections = Array.isArray(interactive?.action?.sections) ? interactive.action.sections : [];
+    const rows = sections.flatMap((section) => Array.isArray(section?.rows) ? section.rows : []);
+    const listButton = String(interactive?.action?.button ?? "").trim();
+    if (!listButton || listButton.length > 20 || rows.length < 1 || rows.length > 10) {
+      throw new Error("WhatsApp lists need a button title and one to ten rows.");
+    }
+    for (const row of rows) {
+      const id = String(row?.id ?? "").trim();
+      const title = String(row?.title ?? "").trim();
+      const description = String(row?.description ?? "").trim();
+      if (!id || id.length > 200 || !title || title.length > 24 || description.length > 72) {
+        throw new Error("WhatsApp list rows exceed Meta's supported ID, title, or description length.");
+      }
+    }
+  } else {
+    throw new Error("Unsupported WhatsApp interactive message type.");
+  }
+
+  return {
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to: recipient,
+    type: "interactive",
+    interactive,
+  };
 }
 
 export function createPhonePeWebhookEventId(rawBody) {
