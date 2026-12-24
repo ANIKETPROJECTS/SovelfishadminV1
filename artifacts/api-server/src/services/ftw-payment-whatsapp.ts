@@ -67,6 +67,7 @@ async function initializeNotificationBaseline(connection: any, orders: any): Pro
       await orders.updateMany(
         {
           orderId: FTW_ORDER_ID_FILTER,
+          source: { $ne: "whatsapp" },
           isDeleted: { $ne: true },
           paymentStatus: { $regex: "^completed$", $options: "i" },
           createdAt: { $lt: historicalOrderCutoff },
@@ -78,6 +79,7 @@ async function initializeNotificationBaseline(connection: any, orders: any): Pro
       await orders.updateMany(
         {
           orderId: FTW_ORDER_ID_FILTER,
+          source: { $ne: "whatsapp" },
           isDeleted: { $ne: true },
           paymentStatus: { $regex: "^failed$", $options: "i" },
           createdAt: { $lt: historicalOrderCutoff },
@@ -129,6 +131,7 @@ async function claimNotification(
     {
       _id: candidateId,
       orderId: FTW_ORDER_ID_FILTER,
+      source: { $ne: "whatsapp" },
       isDeleted: { $ne: true },
       ...paymentStatusFilter(templateName),
       ...retryAndLeaseEligibility(path),
@@ -236,6 +239,7 @@ export async function runFtwPaymentWhatsAppSweep(): Promise<void> {
       const candidates = await orders
         .find({
           orderId: FTW_ORDER_ID_FILTER,
+          source: { $ne: "whatsapp" },
           isDeleted: { $ne: true },
           ...paymentStatusFilter(templateName),
           ...retryAndLeaseEligibility(path),

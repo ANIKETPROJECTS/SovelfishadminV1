@@ -29,7 +29,13 @@ app.use(
   }),
 );
 app.use(cors());
-app.use(express.json());
+app.use(express.json({
+  verify(req, _res, buffer) {
+    if (req.originalUrl?.startsWith("/api/whatsapp-bot/")) {
+      (req as typeof req & { rawBody?: Buffer }).rawBody = Buffer.from(buffer);
+    }
+  },
+}));
 app.use(express.urlencoded({ extended: true }));
 app.use(express.text());
 

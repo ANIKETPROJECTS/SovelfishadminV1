@@ -23,6 +23,63 @@ export type MetaWhatsAppSendResult =
   | { ok: true; messageId: string }
   | { ok: false; error: string };
 
+export async function sendMetaWhatsAppText(
+  phoneNumber: string,
+  text: string,
+  log?: MetaWhatsAppLogger,
+): Promise<MetaWhatsAppSendResult> {
+  const logger = log ?? appLogger;
+  const accessToken = process.env.META_WHATSAPP_ACCESS_TOKEN;
+  const phoneNumberId = process.env.META_WHATSAPP_PHONE_NUMBER_ID;
+  const phone = formatPhone(phoneNumber);
+  const message = String(text ?? "").trim().slice(0, 4096);
+
+  if (!accessToken || !phoneNumberId) {
+    return { ok: false, error: "WhatsApp sender is not configured." };
+  }
+  if (!phone || !message) {
+    return { ok: false, error: "WhatsApp recipient or message is invalid." };
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), SEND_TIMEOUT_MS);
+  try {
+    const response = await fetch(
+      `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(phoneNumberId)}/messages`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          messaging_product: "whatsapp",
+          recipient_type: "individual",
+          to: phone,
+          type: "text",
+          text: { preview_url: false, body: message },
+        }),
+        signal: controller.signal,
+        redirect: "error",
+      },
+    );
+    const responseData = await response.json().catch(() => null);
+    const messageId = String(responseData?.messages?.[0]?.id ?? "");
+    if (!response.ok || !messageId) {
+      const errorCode = String(responseData?.error?.code ?? `HTTP_${response.status}`).slice(0, 80);
+      logger.error({ httpStatus: response.status, errorCode }, "[WhatsApp bot] Text message send failed");
+      return { ok: false, error: "WhatsApp could not send the message." };
+    }
+    return { ok: true, messageId };
+  } catch (error) {
+    const reason = (error as Error)?.name === "AbortError" ? "request timeout" : "request failure";
+    logger.error({ reason }, "[WhatsApp bot] Text message request failed");
+    return { ok: false, error: "WhatsApp could not send the message." };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 function formatPhone(phone: unknown): string | null {
   const digits = String(phone ?? "").replace(/\D/g, "");
   if (digits.startsWith("91") && digits.length === 12) return digits;

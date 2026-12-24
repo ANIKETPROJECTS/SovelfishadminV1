@@ -1,0 +1,92 @@
+import { Router, type Request } from "express";
+import {
+  enqueueMetaWebhookPayload,
+  enqueuePhonePeWebhookPayload,
+  refreshPhonePeOrder,
+} from "../services/whatsapp-order-bot.js";
+import {
+  verifyMetaWebhookSignature,
+  verifyPhonePeShaAuthorization,
+} from "../services/whatsapp-bot-core.mjs";
+import { logger } from "../lib/logger.js";
+
+type WebhookRequest = Request & { rawBody?: Buffer };
+
+const router = Router();
+
+router.get("/webhook", (req, res) => {
+  const verifyToken = process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN;
+  if (!verifyToken) {
+    res.status(503).send("WhatsApp webhook verification is not configured.");
+    return;
+  }
+  const mode = String(req.query["hub.mode"] ?? "");
+  const token = String(req.query["hub.verify_token"] ?? "");
+  const challenge = String(req.query["hub.challenge"] ?? "");
+  if (mode !== "subscribe" || token !== verifyToken || !challenge) {
+    res.sendStatus(403);
+    return;
+  }
+  res.status(200).type("text/plain").send(challenge);
+});
+
+router.post("/webhook", async (req: WebhookRequest, res) => {
+  const appSecret = process.env.WHATSAPP_APP_SECRET;
+  if (!appSecret || !req.rawBody) {
+    res.status(503).json({ error: "WhatsApp webhook signature verification is not configured." });
+    return;
+  }
+  if (!verifyMetaWebhookSignature(req.rawBody, req.get("x-hub-signature-256"), appSecret)) {
+    res.sendStatus(401);
+    return;
+  }
+  try {
+    const queued = await enqueueMetaWebhookPayload(req.body);
+    res.status(200).json({ received: true, queued });
+  } catch (error) {
+    logger.error({ error: String((error as Error)?.message ?? "Unknown error") }, "WhatsApp bot webhook could not queue messages");
+    res.sendStatus(500);
+  }
+});
+
+router.post("/phonepe-webhook", async (req: WebhookRequest, res) => {
+  const username = process.env.PHONEPE_WEBHOOK_USERNAME;
+  const password = process.env.PHONEPE_WEBHOOK_PASSWORD;
+  if (!username || !password || !req.rawBody) {
+    res.status(503).json({ error: "PhonePe webhook authentication is not configured." });
+    return;
+  }
+  if (!verifyPhonePeShaAuthorization(req.get("authorization"), username, password)) {
+    res.sendStatus(401);
+    return;
+  }
+  try {
+    await enqueuePhonePeWebhookPayload(req.body, req.rawBody);
+    res.status(200).json({ received: true });
+  } catch (error) {
+    logger.error({ error: String((error as Error)?.message ?? "Unknown error") }, "PhonePe webhook could not queue payment status");
+    res.sendStatus(500);
+  }
+});
+
+router.get("/payment-return", async (req, res) => {
+  const merchantOrderId = String(req.query.merchantOrderId ?? "").trim();
+  if (!/^[A-Za-z0-9_-]{2,63}$/.test(merchantOrderId)) {
+    res.status(400).send("Invalid payment reference.");
+    return;
+  }
+  try {
+    const state = await refreshPhonePeOrder(merchantOrderId);
+    const message = state === "COMPLETED"
+      ? "Payment confirmed. You can return to WhatsApp."
+      : state === "FAILED"
+        ? "PhonePe reports that this payment failed. You can return to WhatsApp."
+        : "Payment is still processing. You can return to WhatsApp and send PAID to check again.";
+    res.status(200).type("text/plain").send(message);
+  } catch (error) {
+    logger.warn({ error: String((error as Error)?.message ?? "Unknown error") }, "PhonePe return status check failed");
+    res.status(503).type("text/plain").send("We could not check the payment right now. Return to WhatsApp and send PAID to check again.");
+  }
+});
+
+export default router;

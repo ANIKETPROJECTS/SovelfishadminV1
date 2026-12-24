@@ -8,6 +8,7 @@ import {
 import { getSubHubDbConnection } from "./db/sub-hub-connections.js";
 import { runFtwPaymentLifecycleSweep } from "./services/ftw-order-lifecycle.js";
 import { runFtwPaymentWhatsAppSweep } from "./services/ftw-payment-whatsapp.js";
+import { runWhatsAppBotEventSweep } from "./services/whatsapp-order-bot.js";
 
 /**
  * Background job: auto-set paymentMode="upi" and upiVariant="RZPAY" on
@@ -27,13 +28,14 @@ async function autoFixStorefrontPaymentMode() {
         status: { $nin: ["delivered", "cancelled", "rejected"] },
         isDeleted: { $ne: true },
       })
-      .project({ _id: 1, orderId: 1, paymentMode: 1, upiVariant: 1, paymentStatus: 1 })
+      .project({ _id: 1, orderId: 1, paymentMode: 1, upiVariant: 1, paymentStatus: 1, source: 1 })
       .toArray();
 
     // Keep only storefront orders: orderId starts with FT but NOT FTS
     const toFix = candidates.filter((o: any) => {
       const oid = String(o.orderId ?? "").replace(/^#+/, "").toUpperCase();
       if (!oid.startsWith("FT") || oid.startsWith("FTS")) return false;
+      if (String(o.source ?? "").trim().toLowerCase() === "whatsapp") return false;
       if (oid.startsWith("FTW") && ["pending", "failed"].includes(String(o.paymentStatus ?? "").trim().toLowerCase())) return false;
       const alreadyUpi = String(o.paymentMode ?? "").toLowerCase() === "upi";
       const alreadyRzpay = String(o.upiVariant ?? "") === "RZPAY";
@@ -175,6 +177,13 @@ connectDB()
           logger.error({ err: e }, "FTW payment WhatsApp sweep failed")
         );
       }, 5_000);
+
+      runWhatsAppBotEventSweep().catch(() => {});
+      setInterval(() => {
+        runWhatsAppBotEventSweep().catch((e) =>
+          logger.error({ err: e }, "WhatsApp bot event sweep failed")
+        );
+      }, 2_000);
 
       // Migration: fix paid orders that still have dueAmount > 0 (old takeaway bug).
       fixPaidOrdersDueAmount().catch(() => {});
