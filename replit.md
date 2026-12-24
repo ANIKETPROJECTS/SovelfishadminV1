@@ -33,6 +33,8 @@ The frontend proxies `/api` requests to the API at port 8080 (configured in `vit
 | `QZ_CERTIFICATE` | Optional: QZ Tray print certificate |
 | `QZ_PRIVATE_KEY` | Optional: QZ Tray print signing key |
 | `META_WHATSAPP_ACCESS_TOKEN` | Server-only token for Meta WhatsApp payment templates |
+| `AIRAVATA_API_BASE_URL` | AtWassup base URL used by the Admin Live Chat embed |
+| `AIRAVATA_API_KEY` | Server-only AtWassup API key for future provider API calls; not exposed to the browser |
 
 `META_WHATSAPP_PHONE_NUMBER_ID` is a non-secret shared environment variable. The current payment templates use language `en_US`; their Graph API version defaults to `v27.0`.
 

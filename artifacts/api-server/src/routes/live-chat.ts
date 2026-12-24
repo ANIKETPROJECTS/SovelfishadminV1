@@ -1,9 +1,22 @@
 import { Router } from "express";
 import multer from "multer";
 import { requireAuth } from "../middlewares/auth.js";
+import { buildAtWassupLiveChatUrl } from "../services/atwassup-url.mjs";
 
 const router = Router();
 router.use(requireAuth as any);
+
+// Keep the provider URL on the server. The browser receives only the page URL,
+// never the AtWassup tenant key or other provider credentials.
+router.get("/provider-url", (_req, res) => {
+  const liveChatUrl = buildAtWassupLiveChatUrl(process.env.AIRAVATA_API_BASE_URL);
+  if (!liveChatUrl) {
+    res.status(503).json({ error: "AtWassup Live Chat is not configured with a valid HTTPS URL." });
+    return;
+  }
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ liveChatUrl });
+});
 
 const WABA_BASE = "https://verifiedwhatsapp.admarksolution.com";
 const apiKey = () => process.env.WABA_API_KEY || "";

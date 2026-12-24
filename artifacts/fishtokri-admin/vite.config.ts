@@ -5,9 +5,24 @@ import path from "path";
 
 const port = Number(process.env.PORT) || 3000;
 const basePath = process.env.BASE_PATH || "/";
+const atWassupLiveChatUrl = (() => {
+  const value = process.env.AIRAVATA_API_BASE_URL;
+  if (!value) return "";
+  try {
+    const base = new URL(value);
+    if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) return "";
+    return new URL("/live-chat", base.origin).toString();
+  } catch {
+    return "";
+  }
+})();
 
 export default defineConfig({
   base: basePath,
+  // The provider page URL is public; credentials remain server-side.
+  define: {
+    "import.meta.env.VITE_ATWASSUP_LIVE_CHAT_URL": JSON.stringify(atWassupLiveChatUrl),
+  },
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
