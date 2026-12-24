@@ -35,7 +35,7 @@ import InventoryProductUsage from "@/pages/inventory-product-usage";
 import PurchaseHistory from "@/pages/purchase-history";
 import DayEndReport from "@/pages/day-end-report";
 import WastageReport from "@/pages/wastage-report";
-import LiveChat from "@/pages/atwassup-live-chat";
+import LiveChat from "@/pages/live-chat";
 import WaContacts from "@/pages/wa-contacts";
 import { Layout } from "@/components/layout";
 
