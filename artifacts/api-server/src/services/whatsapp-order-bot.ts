@@ -338,6 +338,10 @@ async function showCategoryProducts(
     orderType,
     preorderDate: deliveryDate,
   });
+  const heading = orderType === "preorder"
+    ? `Choose an item in ${category} for ${deliveryDate}.`
+    : `Choose an available item in ${category}.`;
+  await sendList(sender, heading, "Choose product", rows);
 }
 
 async function showCuttingMethods(
