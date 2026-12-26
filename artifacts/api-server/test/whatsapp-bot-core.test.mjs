@@ -141,6 +141,41 @@ test("Meta location messages preserve valid map pins and reject invalid coordina
   }]);
 });
 
+test("Meta Flow completion parses only the flow token from response_json", () => {
+  const result = parseMetaMessages({
+    entry: [{
+      changes: [{
+        value: {
+          metadata: { phone_number_id: "business-phone-id" },
+          messages: [{
+            id: "wamid.flow",
+            from: "919876543210",
+            type: "interactive",
+            interactive: {
+              type: "nfm_reply",
+              nfm_reply: {
+                name: "flow",
+                response_json: JSON.stringify({
+                  flow_token: "order-flow-token",
+                  recipient_phone: "9876543210",
+                  address: "not retained in the webhook event",
+                }),
+              },
+            },
+          }],
+        },
+      }],
+    }],
+  });
+  assert.deepEqual(result, [{
+    sender: "919876543210",
+    messageId: "wamid.flow",
+    phoneNumberId: "business-phone-id",
+    text: "",
+    flowSubmission: { flow_token: "order-flow-token" },
+  }]);
+});
+
 test("Interactive WhatsApp button and list payloads enforce Meta row limits", () => {
   const buttonPayload = buildMetaWhatsAppInteractivePayload("919876543210", {
     type: "button",
@@ -175,6 +210,27 @@ test("Interactive WhatsApp button and list payloads enforce Meta row limits", ()
   });
   assert.equal(productListPayload.interactive.type, "product_list");
   assert.equal(productListPayload.interactive.action.catalog_id, "1928261248361456");
+  const flowPayload = buildMetaWhatsAppInteractivePayload("919876543210", {
+    type: "flow",
+    body: { text: "Fill out your order" },
+    action: {
+      name: "flow",
+      parameters: {
+        flow_message_version: "3",
+        flow_id: "1234567890",
+        flow_cta: "Fill order form",
+        flow_token: "order-flow-token",
+        flow_action: "data_exchange",
+      },
+    },
+  });
+  assert.equal(flowPayload.interactive.type, "flow");
+  assert.equal(flowPayload.interactive.action.parameters.flow_id, "1234567890");
+  assert.throws(() => buildMetaWhatsAppInteractivePayload("919876543210", {
+    type: "flow",
+    body: { text: "Fill out your order" },
+    action: { name: "flow", parameters: { flow_id: "bad" } },
+  }));
   assert.throws(() => buildMetaWhatsAppInteractivePayload("919876543210", {
     type: "button",
     body: { text: "Welcome" },

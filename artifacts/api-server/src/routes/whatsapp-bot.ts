@@ -2,8 +2,13 @@ import { Router, type Request } from "express";
 import {
   enqueueMetaWebhookPayload,
   enqueuePhonePeWebhookPayload,
+  handleWhatsAppOrderFlowDataExchange,
   refreshPhonePeOrder,
 } from "../services/whatsapp-order-bot.js";
+import {
+  decryptWhatsAppFlowRequest,
+  encryptWhatsAppFlowResponse,
+} from "../services/whatsapp-flow-crypto.mjs";
 import {
   verifyMetaWebhookSignature,
   verifyPhonePeShaAuthorization,
@@ -46,6 +51,29 @@ router.post("/webhook", async (req: WebhookRequest, res) => {
   } catch (error) {
     logger.error({ error: String((error as Error)?.message ?? "Unknown error") }, "WhatsApp bot webhook could not queue messages");
     res.sendStatus(500);
+  }
+});
+
+router.post("/flow-endpoint", async (req: WebhookRequest, res) => {
+  const appSecret = process.env.WHATSAPP_APP_SECRET;
+  const privateKey = process.env.META_WHATSAPP_FLOW_PRIVATE_KEY;
+  if (!appSecret || !privateKey || !req.rawBody) {
+    res.status(503).type("text/plain").send("WhatsApp Flow endpoint is not configured.");
+    return;
+  }
+  if (!verifyMetaWebhookSignature(req.rawBody, req.get("x-hub-signature-256"), appSecret)) {
+    res.sendStatus(401);
+    return;
+  }
+  try {
+    const { data, aesKey, iv } = decryptWhatsAppFlowRequest(req.body, privateKey);
+    const response = await handleWhatsAppOrderFlowDataExchange(data);
+    res.status(200).type("text/plain").send(encryptWhatsAppFlowResponse(response, aesKey, iv));
+  } catch (error) {
+    logger.warn({
+      error: String((error as Error)?.message ?? "Flow endpoint request failed").slice(0, 160),
+    }, "WhatsApp Flow data exchange failed");
+    res.status(500).type("text/plain").send("Unable to process this WhatsApp order form.");
   }
 });
 

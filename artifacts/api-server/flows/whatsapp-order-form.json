@@ -1,0 +1,284 @@
+{
+  "version": "7.3",
+  "data_api_version": "3.0",
+  "routing_model": {
+    "ORDER_ITEM": ["ORDER_ITEM_ADDED"],
+    "ORDER_ITEM_ADDED": ["ORDER_ITEM", "ORDER_DELIVERY"],
+    "ORDER_DELIVERY": ["ORDER_REVIEW"],
+    "ORDER_REVIEW": []
+  },
+  "screens": [
+    {
+      "id": "ORDER_ITEM",
+      "title": "Add an item",
+      "data": {
+        "flow_token": { "type": "string", "__example__": "flow-token" },
+        "categories": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "title": { "type": "string" },
+              "description": { "type": "string" }
+            }
+          },
+          "__example__": [{ "id": "Fish", "title": "Fish", "description": "5 available items" }]
+        },
+        "products": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "title": { "type": "string" },
+              "description": { "type": "string" }
+            }
+          },
+          "__example__": [{ "id": "product-1", "title": "Fresh fish", "description": "In stock · ₹450 / kg" }]
+        },
+        "cutting_options": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "title": { "type": "string" },
+              "description": { "type": "string" }
+            }
+          },
+          "__example__": [{ "id": "none", "title": "No cutting" }]
+        },
+        "show_product": { "type": "boolean", "__example__": false },
+        "show_cutting": { "type": "boolean", "__example__": false },
+        "error_message": { "type": "string", "__example__": "" }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "Form",
+            "name": "item_form",
+            "children": [
+              { "type": "TextBody", "text": "Choose a category and product, then set quantity and cutting if available." },
+              {
+                "type": "Dropdown",
+                "label": "Category",
+                "name": "category",
+                "required": true,
+                "data-source": "${data.categories}",
+                "on-select-action": {
+                  "name": "data_exchange",
+                  "payload": { "event": "select_category", "category": "${form.category}" }
+                }
+              },
+              {
+                "type": "Dropdown",
+                "label": "Product",
+                "name": "product_key",
+                "required": true,
+                "visible": "${data.show_product}",
+                "data-source": "${data.products}",
+                "on-select-action": {
+                  "name": "data_exchange",
+                  "payload": {
+                    "event": "select_product",
+                    "category": "${form.category}",
+                    "product_key": "${form.product_key}"
+                  }
+                }
+              },
+              {
+                "type": "Dropdown",
+                "label": "Cutting method",
+                "name": "cutting_method",
+                "required": false,
+                "visible": "${data.show_cutting}",
+                "data-source": "${data.cutting_options}"
+              },
+              {
+                "type": "TextInput",
+                "label": "Quantity",
+                "name": "quantity",
+                "required": true,
+                "input-type": "number",
+                "helper-text": "Enter a whole number, or kg quantity when shown in kg."
+              }
+            ]
+          },
+          {
+            "type": "Footer",
+            "label": "Add item",
+            "on-click-action": {
+              "name": "data_exchange",
+              "payload": {
+                "event": "add_item",
+                "category": "${form.category}",
+                "product_key": "${form.product_key}",
+                "cutting_method": "${form.cutting_method}",
+                "quantity": "${form.quantity}"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "ORDER_ITEM_ADDED",
+      "title": "Your cart",
+      "data": {
+        "flow_token": { "type": "string", "__example__": "flow-token" },
+        "cart_summary": { "type": "string", "__example__": "Fresh fish × 2 kg — ₹900" },
+        "item_count": { "type": "string", "__example__": "1" },
+        "error_message": { "type": "string", "__example__": "" }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "Form",
+            "name": "cart_form",
+            "children": [
+              { "type": "TextHeading", "text": "Added to your order" },
+              { "type": "TextBody", "text": "${data.cart_summary}" },
+              {
+                "type": "RadioButtonsGroup",
+                "label": "What would you like to do?",
+                "name": "next_step",
+                "required": true,
+                "data-source": [
+                  { "id": "add", "title": "Add another item" },
+                  { "id": "continue", "title": "Continue to delivery" }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "Footer",
+            "label": "Continue",
+            "on-click-action": {
+              "name": "data_exchange",
+              "payload": {
+                "event": "item_continue",
+                "next_step": "${form.next_step}"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "ORDER_DELIVERY",
+      "title": "Delivery details",
+      "data": {
+        "flow_token": { "type": "string", "__example__": "flow-token" },
+        "areas": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "title": { "type": "string" }
+            }
+          },
+          "__example__": [{ "id": "Mumbai", "title": "Mumbai" }]
+        },
+        "error_message": { "type": "string", "__example__": "" }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "Form",
+            "name": "delivery_form",
+            "children": [
+              {
+                "type": "Dropdown",
+                "label": "Delivery area",
+                "name": "area",
+                "required": true,
+                "data-source": "${data.areas}"
+              },
+              {
+                "type": "TextInput",
+                "label": "Recipient name",
+                "name": "recipient_name",
+                "required": true,
+                "input-type": "text"
+              },
+              {
+                "type": "TextInput",
+                "label": "Recipient phone",
+                "name": "recipient_phone",
+                "required": true,
+                "input-type": "phone"
+              },
+              {
+                "type": "TextInput",
+                "label": "Building or flat",
+                "name": "building",
+                "required": true,
+                "input-type": "text"
+              },
+              {
+                "type": "TextInput",
+                "label": "Street or landmark",
+                "name": "street",
+                "required": false,
+                "input-type": "text"
+              },
+              {
+                "type": "TextInput",
+                "label": "6-digit pincode",
+                "name": "pincode",
+                "required": true,
+                "input-type": "number"
+              }
+            ]
+          },
+          {
+            "type": "Footer",
+            "label": "Review order",
+            "on-click-action": {
+              "name": "data_exchange",
+              "payload": {
+                "event": "delivery_submit",
+                "area": "${form.area}",
+                "recipient_name": "${form.recipient_name}",
+                "recipient_phone": "${form.recipient_phone}",
+                "building": "${form.building}",
+                "street": "${form.street}",
+                "pincode": "${form.pincode}"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "ORDER_REVIEW",
+      "title": "Review order",
+      "terminal": true,
+      "success": true,
+      "data": {
+        "flow_token": { "type": "string", "__example__": "flow-token" },
+        "order_summary": { "type": "string", "__example__": "Fresh fish × 2 kg — ₹900\nDelivery area: Mumbai · Free delivery\nTotal: ₹900" }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          { "type": "TextHeading", "text": "Review your order" },
+          { "type": "TextBody", "text": "${data.order_summary}" },
+          {
+            "type": "Footer",
+            "label": "Send order",
+            "on-click-action": {
+              "name": "complete",
+              "payload": { "flow_token": "${data.flow_token}" }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

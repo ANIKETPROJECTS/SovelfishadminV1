@@ -8,6 +8,7 @@ export function parseMetaMessages(payload: any): Array<{
   phoneNumberId: string;
   text: string;
   location?: { latitude: number; longitude: number; name?: string; address?: string };
+  flowSubmission?: Record<string, any>;
   catalogOrder?: {
     catalogId: string;
     productItems: Array<{

@@ -63,6 +63,36 @@ export function parseMetaMessages(payload) {
           }
         }
         if (message?.type === "interactive") {
+          const rawFlowReply = message?.interactive?.nfm_reply?.response_json;
+          let flowSubmission;
+          if (typeof rawFlowReply === "string") {
+            try {
+              const parsed = JSON.parse(rawFlowReply);
+              if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+                const flowToken = String(
+                  parsed.flow_token ?? parsed.extension_message_response?.params?.flow_token ?? "",
+                ).trim().slice(0, 200);
+                if (flowToken) flowSubmission = { flow_token: flowToken };
+              }
+            } catch {
+              flowSubmission = undefined;
+            }
+          } else if (rawFlowReply && typeof rawFlowReply === "object" && !Array.isArray(rawFlowReply)) {
+            const flowToken = String(
+              rawFlowReply.flow_token ?? rawFlowReply.extension_message_response?.params?.flow_token ?? "",
+            ).trim().slice(0, 200);
+            if (flowToken) flowSubmission = { flow_token: flowToken };
+          }
+          if (sender && messageId && flowSubmission) {
+            messages.push({
+              sender,
+              messageId,
+              phoneNumberId,
+              text: "",
+              flowSubmission,
+            });
+            continue;
+          }
           text = String(
             message?.interactive?.button_reply?.id ??
             message?.interactive?.list_reply?.id ??
@@ -164,6 +194,18 @@ export function buildMetaWhatsAppInteractivePayload(to, interactive) {
           throw new Error("WhatsApp catalog product IDs must be at most 100 characters.");
         }
       }
+    }
+  } else if (type === "flow") {
+    const parameters = interactive?.action?.parameters ?? {};
+    const flowId = String(parameters.flow_id ?? "").trim();
+    const version = String(parameters.flow_message_version ?? "").trim();
+    const cta = String(parameters.flow_cta ?? "").trim();
+    const token = String(parameters.flow_token ?? "").trim();
+    if (interactive?.action?.name !== "flow" ||
+      !/^\d+$/.test(flowId) || version !== "3" || !cta || cta.length > 20 ||
+      !token || token.length > 200 ||
+      !["navigate", "data_exchange"].includes(String(parameters.flow_action ?? ""))) {
+      throw new Error("WhatsApp Flow messages need a valid Flow ID, version, button, token, and action.");
     }
   } else {
     throw new Error("Unsupported WhatsApp interactive message type.");
