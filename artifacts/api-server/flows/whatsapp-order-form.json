@@ -105,7 +105,7 @@
                 "type": "Dropdown",
                 "label": "Product",
                 "name": "product_key",
-                "required": true,
+                "required": "${data.show_product}",
                 "visible": "${data.show_product}",
                 "data-source": "${data.products}",
                 "init-value": "${data.product_value}",

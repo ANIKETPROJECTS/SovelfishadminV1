@@ -63,6 +63,10 @@ test("ORDER_ITEM shows the cart, resets item fields, and offers add-item and che
     "${data.product_value}",
   );
   assert.equal(
+    components.find((component) => component.name === "product_key").required,
+    "${data.show_product}",
+  );
+  assert.equal(
     components.find((component) => component.name === "quantity")["init-value"],
     "${data.quantity_value}",
   );
