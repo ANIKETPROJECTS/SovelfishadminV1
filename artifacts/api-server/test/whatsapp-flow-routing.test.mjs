@@ -71,6 +71,10 @@ test("ORDER_ITEM shows the cart, resets item fields, and offers add-item and che
     "continue_to_delivery",
   );
   assert.equal(
+    "init-value" in components.find((component) => component.name === "continue_order"),
+    false,
+  );
+  assert.equal(
     components.find((component) => component.type === "Footer")["on-click-action"].payload.event,
     "add_item",
   );

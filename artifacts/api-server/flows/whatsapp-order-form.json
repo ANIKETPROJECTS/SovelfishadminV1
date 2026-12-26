@@ -57,7 +57,6 @@
         "show_product": { "type": "boolean", "__example__": false },
         "show_cutting": { "type": "boolean", "__example__": false },
         "show_continue": { "type": "boolean", "__example__": false },
-        "continue_value": { "type": "array", "items": { "type": "string" }, "__example__": [] },
         "cart_summary": { "type": "string", "__example__": "Your cart is empty." },
         "item_count": { "type": "string", "__example__": "0 / 8 item types" },
         "error_message": { "type": "string", "__example__": "" }
@@ -148,7 +147,6 @@
             "data-source": [
               { "id": "continue", "title": "Continue to delivery" }
             ],
-            "init-value": "${data.continue_value}",
             "on-select-action": {
               "name": "data_exchange",
               "payload": { "event": "continue_to_delivery" }
