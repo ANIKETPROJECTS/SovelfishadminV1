@@ -55,6 +55,48 @@ test("Meta messages parse text and interactive selections without retaining unre
   ]);
 });
 
+test("Meta catalog orders preserve retailer IDs, quantity, and catalog ID", () => {
+  const result = parseMetaMessages({
+    entry: [{
+      changes: [{
+        value: {
+          metadata: { phone_number_id: "business-phone-id" },
+          messages: [{
+            id: "wamid.order",
+            from: "919876543210",
+            type: "order",
+            order: {
+              catalog_id: "1928261248361456",
+              product_items: [{
+                product_retailer_id: "fsx_abc123",
+                quantity: "2",
+                item_price: "450.00",
+                currency: "INR",
+              }],
+            },
+          }],
+        },
+      }],
+    }],
+  });
+
+  assert.deepEqual(result, [{
+    sender: "919876543210",
+    messageId: "wamid.order",
+    phoneNumberId: "business-phone-id",
+    text: "",
+    catalogOrder: {
+      catalogId: "1928261248361456",
+      productItems: [{
+        retailerId: "fsx_abc123",
+        quantity: "2",
+        itemPrice: "450.00",
+        currency: "INR",
+      }],
+    },
+  }]);
+});
+
 test("Meta location messages preserve valid map pins and reject invalid coordinates", () => {
   const result = parseMetaMessages({
     entry: [{
@@ -119,11 +161,34 @@ test("Interactive WhatsApp button and list payloads enforce Meta row limits", ()
     },
   });
   assert.equal(listPayload.interactive.action.sections[0].rows.length, 1);
+  const productListPayload = buildMetaWhatsAppInteractivePayload("919876543210", {
+    type: "product_list",
+    header: { type: "text", text: "Fresh Stock Xchange" },
+    body: { text: "Choose products for your order." },
+    action: {
+      catalog_id: "1928261248361456",
+      sections: [{
+        title: "Available products",
+        product_items: [{ product_retailer_id: "fsx_abc123" }],
+      }],
+    },
+  });
+  assert.equal(productListPayload.interactive.type, "product_list");
+  assert.equal(productListPayload.interactive.action.catalog_id, "1928261248361456");
   assert.throws(() => buildMetaWhatsAppInteractivePayload("919876543210", {
     type: "button",
     body: { text: "Welcome" },
     action: { buttons: Array.from({ length: 4 }, (_, index) => ({ type: "reply", reply: { id: `id:${index}`, title: "Pick" } })) },
   }), /one to three buttons/);
+  assert.throws(() => buildMetaWhatsAppInteractivePayload("919876543210", {
+    type: "product_list",
+    header: { type: "text", text: "Fresh Stock" },
+    body: { text: "Choose products." },
+    action: {
+      catalog_id: "not-a-catalog",
+      sections: [{ title: "Products", product_items: [{ product_retailer_id: "fsx_abc123" }] }],
+    },
+  }), /catalog, text header/);
 });
 
 test("WhatsApp contact normalization and order IDs are stable and PhonePe-safe", () => {

@@ -37,6 +37,31 @@ export function parseMetaMessages(payload) {
         const messageId = String(message?.id ?? "");
         let text = "";
         if (message?.type === "text") text = String(message?.text?.body ?? "").trim();
+        if (message?.type === "order") {
+          const order = message?.order ?? {};
+          const productItems = (Array.isArray(order?.product_items) ? order.product_items : [])
+            .slice(0, 50)
+            .map((item) => ({
+              retailerId: String(item?.product_retailer_id ?? "").trim().slice(0, 100),
+              quantity: String(item?.quantity ?? "").trim().slice(0, 24),
+              itemPrice: String(item?.item_price ?? "").trim().slice(0, 32),
+              currency: String(item?.currency ?? "").trim().slice(0, 8).toUpperCase(),
+            }))
+            .filter((item) => item.retailerId && item.quantity);
+          if (sender && messageId && productItems.length > 0) {
+            messages.push({
+              sender,
+              messageId,
+              phoneNumberId,
+              text: "",
+              catalogOrder: {
+                catalogId: String(order?.catalog_id ?? "").trim().slice(0, 64),
+                productItems,
+              },
+            });
+            continue;
+          }
+        }
         if (message?.type === "interactive") {
           text = String(
             message?.interactive?.button_reply?.id ??
@@ -113,6 +138,31 @@ export function buildMetaWhatsAppInteractivePayload(to, interactive) {
       const description = String(row?.description ?? "").trim();
       if (!id || id.length > 200 || !title || title.length > 24 || description.length > 72) {
         throw new Error("WhatsApp list rows exceed Meta's supported ID, title, or description length.");
+      }
+    }
+  } else if (type === "product_list") {
+    const catalogId = String(interactive?.action?.catalog_id ?? "").trim();
+    const header = interactive?.header ?? {};
+    const sections = Array.isArray(interactive?.action?.sections) ? interactive.action.sections : [];
+    const products = sections.flatMap((section) =>
+      Array.isArray(section?.product_items) ? section.product_items : [],
+    );
+    if (!/^\d+$/.test(catalogId) || header?.type !== "text" ||
+      !String(header?.text ?? "").trim() || String(header.text).length > 60 ||
+      sections.length < 1 || sections.length > 10 || products.length < 1 || products.length > 30) {
+      throw new Error("WhatsApp product lists need a catalog, text header, and one to thirty products.");
+    }
+    for (const section of sections) {
+      const title = String(section?.title ?? "").trim();
+      const sectionProducts = Array.isArray(section?.product_items) ? section.product_items : [];
+      if (!title || title.length > 24 || sectionProducts.length < 1 || sectionProducts.length > 30) {
+        throw new Error("WhatsApp product-list sections need a title and one to thirty products.");
+      }
+      for (const product of sectionProducts) {
+        const retailerId = String(product?.product_retailer_id ?? "").trim();
+        if (!retailerId || retailerId.length > 100) {
+          throw new Error("WhatsApp catalog product IDs must be at most 100 characters.");
+        }
       }
     }
   } else {

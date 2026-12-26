@@ -84,6 +84,21 @@ function displayName(product) {
     : name;
 }
 
+function catalogMedia(product) {
+  const imageUrl = String(
+    product?.imageUrl ??
+    product?.image_url ??
+    product?.image ??
+    product?.photoUrl ??
+    "",
+  ).trim();
+  const description = String(product?.description ?? product?.details ?? "").trim();
+  return {
+    ...(imageUrl ? { imageUrl } : {}),
+    ...(description ? { description: description.slice(0, 5000) } : {}),
+  };
+}
+
 function stockForCombo(combo, productById) {
   const includes = Array.isArray(combo?.includes) ? combo.includes : [];
   if (includes.length === 0) return 0;
@@ -167,7 +182,7 @@ export function buildWhatsAppCatalogOptions(
           unit: "kg",
           availableQuantity: 100,
           allowDecimalQuantity: true,
-          extras: { fishPricePerKg: pricePerKg },
+          extras: { fishPricePerKg: pricePerKg, ...catalogMedia(product) },
         });
         if (option) options.push(option);
       } else {
@@ -192,6 +207,7 @@ export function buildWhatsAppCatalogOptions(
               inventoryBatchId: batchId,
               batchNumber: String(batch?.batchNumber ?? ""),
               fishWeightKg: weightKg,
+              ...catalogMedia(product),
               ...(String(batch?.pieces ?? "").trim() ? { pieces: String(batch.pieces).trim() } : {}),
               ...(String(batch?.serves ?? "").trim() ? { serves: String(batch.serves).trim() } : {}),
             },
@@ -228,6 +244,7 @@ export function buildWhatsAppCatalogOptions(
             bulkWeightKg: portion.weightKg,
             bulkSourceWeightKg: portion.weightKg,
             fishPricePerKg,
+            ...catalogMedia(product),
             ...(portion.pieces ? { pieces: portion.pieces } : {}),
             ...(portion.serves ? { serves: portion.serves } : {}),
           },
@@ -247,6 +264,7 @@ export function buildWhatsAppCatalogOptions(
       price: Number(product.price),
       unit: String(product.unit ?? "unit"),
       availableQuantity: quantity,
+      extras: catalogMedia(product),
     });
     if (option) options.push(option);
   }
@@ -281,6 +299,7 @@ export function buildWhatsAppCatalogOptions(
       availableQuantity: preorder ? 30 : stockForCombo(combo, productById),
       extras: {
         isCombo: true,
+        ...catalogMedia(combo),
         comboIncludes: includes.map((include) => ({
           productId: String(include?.productId?.$oid ?? include?.productId?._id ?? include?.productId ?? include?.id ?? ""),
           label: String(include?.label ?? ""),
