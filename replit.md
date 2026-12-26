@@ -34,6 +34,7 @@ The frontend proxies `/api` requests to the API at port 8080 (configured in `vit
 | `QZ_PRIVATE_KEY` | Optional: QZ Tray print signing key |
 | `META_WHATSAPP_ACCESS_TOKEN` | Server-only token for Meta WhatsApp payment templates |
 | `META_WHATSAPP_PHONE_NUMBER_ID` | Meta WhatsApp Cloud API sender ID |
+| `META_WHATSAPP_CATALOG_ACCESS_TOKEN` | Separate server-only Meta token with catalog-management permission for live product sync |
 | `AIRAVATA_API_BASE_URL` | AtWassup service base URL used by the server |
 | `AIRAVATA_API_KEY` | Server-only AtWassup API key; never expose it to the browser |
 | `WHATSAPP_APP_SECRET` | Verifies Meta webhook signatures |
@@ -43,7 +44,7 @@ The frontend proxies `/api` requests to the API at port 8080 (configured in `vit
 | `PHONEPE_WEBHOOK_USERNAME` | PhonePe SHA webhook username configured in the PhonePe dashboard |
 | `PHONEPE_WEBHOOK_PASSWORD` | Server-only PhonePe SHA webhook password configured in the PhonePe dashboard |
 
-`META_WHATSAPP_PHONE_NUMBER_ID`, `PHONEPE_CLIENT_VERSION`, `PHONEPE_ENV`, `PHONEPE_REDIRECT_BASE_URL`, `WHATSAPP_BOT_MODE`, and `FRESHSTOCK_SUPPORT_PHONE_NUMBER` are non-secret configuration values. The PhonePe environment defaults to `sandbox`; bot mode defaults to `test` and prevents live PhonePe payments until explicitly changed. Do not switch to `live` until the flow is verified and approved. `PHONEPE_REDIRECT_BASE_URL` must be the public HTTPS URL ending in `/api/whatsapp-bot/payment-return`. PhonePe webhook username/password are separate from the PhonePe PG client credentials and the Meta webhook secrets.
+`META_WHATSAPP_CATALOG_ID=1928261248361456` is the connected FSX WhatsApp catalog. Optional catalog values are `META_WHATSAPP_CATALOG_PRODUCT_LINK` (defaults to the WhatsApp support number) and `META_WHATSAPP_CATALOG_IMAGE_BASE_URL` (defaults to the public origin in `PHONEPE_REDIRECT_BASE_URL`). The catalog access token is separate from `META_WHATSAPP_ACCESS_TOKEN` and must remain server-side. `META_WHATSAPP_PHONE_NUMBER_ID`, `PHONEPE_CLIENT_VERSION`, `PHONEPE_ENV`, `PHONEPE_REDIRECT_BASE_URL`, `WHATSAPP_BOT_MODE`, and `FRESHSTOCK_SUPPORT_PHONE_NUMBER` are non-secret configuration values. The PhonePe environment defaults to `sandbox`; bot mode defaults to `test` and prevents live PhonePe payments until explicitly changed. Do not switch to `live` until the flow is verified and approved. `PHONEPE_REDIRECT_BASE_URL` must be the public HTTPS URL ending in `/api/whatsapp-bot/payment-return`. PhonePe webhook username/password are separate from the PhonePe PG client credentials and the Meta webhook secrets.
 
 The scripted WhatsApp order flow uses no AI and has no sender allowlist: any person messaging the connected WhatsApp number can use it. Meta webhook URL: `/api/whatsapp-bot/webhook`; PhonePe webhook URL: `/api/whatsapp-bot/phonepe-webhook`. Confirmed test orders are real Admin-visible orders in the shared `orders` database and regular orders reserve stock, so test with a dedicated test product.
 

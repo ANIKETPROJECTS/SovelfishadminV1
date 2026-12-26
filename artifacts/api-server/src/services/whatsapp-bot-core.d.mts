@@ -8,6 +8,15 @@ export function parseMetaMessages(payload: any): Array<{
   phoneNumberId: string;
   text: string;
   location?: { latitude: number; longitude: number; name?: string; address?: string };
+  catalogOrder?: {
+    catalogId: string;
+    productItems: Array<{
+      retailerId: string;
+      quantity: string;
+      itemPrice: string;
+      currency: string;
+    }>;
+  };
 }>;
 export function buildMetaWhatsAppInteractivePayload(to: string, interactive: any): Record<string, any>;
 export function createPhonePeWebhookEventId(rawBody: Buffer): string;

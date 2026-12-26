@@ -1467,7 +1467,7 @@ async function handleCatalogOrder(db: any, sender: string, catalogOrder: any) {
   const cachedOptions = Array.isArray(session.catalogOptions) ? session.catalogOptions : [];
   const optionByRetailerId = new Map(
     cachedOptions.map((option) => [
-      createMetaCatalogRetailerId(session.subHubId, orderType, option.optionKey),
+      createMetaCatalogRetailerId(String(session.subHubId ?? subHub._id), orderType, option.optionKey),
       option,
     ]),
   );
@@ -1662,7 +1662,7 @@ export async function runWhatsAppBotEventSweep(): Promise<void> {
 
 let catalogSyncSweepRunning = false;
 
-function isCatalogJobSession(session: BotSession | null, job: any): boolean {
+function isCatalogJobSession(session: BotSession | null, job: any): session is BotSession {
   return Boolean(
     session &&
     session.state === "products" &&

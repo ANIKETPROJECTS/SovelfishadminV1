@@ -47,7 +47,7 @@ test("catalog product payload requires public image and link URLs", () => {
     productLink: "https://wa.me/919999999999",
   }), null);
   assert.equal(resolveMetaCatalogImageUrl("http://insecure.example/fish.jpg"), null);
-  assert.equal(resolveMetaCatalogProductLink("", "+91 99999 99999"), "https://wa.me/91999999999");
+  assert.equal(resolveMetaCatalogProductLink("", "+91 99999 99999"), "https://wa.me/919999999999");
 });
 
 test("catalog digest ignores input order but changes when a price changes", () => {
