@@ -11,6 +11,8 @@ const products = [
     price: 400,
     quantity: 5,
     unit: "kg",
+    category: "Seafood",
+    cuttingMethods: ["Clean and cut", "Fillet"],
     status: "available",
   },
   {
@@ -67,10 +69,16 @@ const combos = [{
 test("normal WhatsApp catalog includes stocked products, bulk portions, whole-fish batches, and combos", () => {
   const options = buildWhatsAppCatalogOptions(products, combos, "normal", "", NOW);
 
-  assert.ok(options.some((item) => item.optionKey === "product:standard-1" && item.price === 400));
-  assert.ok(options.some((item) => item.optionKey === "bulk:bulk-1:0.500" && item.price === 150 && item.availableQuantity === 4));
-  assert.ok(options.some((item) => item.optionKey === "fish:whole-1:whole-batch" && item.price === 900 && item.fishWeightKg === 1.5));
-  assert.ok(options.some((item) => item.optionKey === "combo:combo-1" && item.price === 1200));
+  assert.ok(options.some((item) => item.optionKey === "product:standard-1" &&
+    item.price === 400 && item.category === "Seafood" &&
+    item.cuttingMethods.join(",") === "Clean and cut,Fillet"));
+  assert.ok(options.some((item) => item.optionKey === "bulk:bulk-1:0.500" &&
+    item.price === 150 && item.availableQuantity === 4 && item.category === "Fish"));
+  assert.ok(options.some((item) => item.optionKey === "fish:whole-1:whole-batch" &&
+    item.price === 900 && item.fishWeightKg === 1.5 && item.category === "Fish"));
+  assert.ok(options.some((item) => item.optionKey === "combo:combo-1" &&
+    item.price === 1200 && item.category === "Combos" &&
+    Array.isArray(item.cuttingMethods) && item.cuttingMethods.length === 0));
   assert.ok(!options.some((item) => item.productId === "preorder-1"));
 });
 

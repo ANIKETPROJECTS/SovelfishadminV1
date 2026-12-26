@@ -99,6 +99,29 @@ function catalogMedia(product) {
   };
 }
 
+function catalogCategory(product, fallback) {
+  const raw = product?.category;
+  const value = typeof raw === "string"
+    ? raw
+    : Array.isArray(raw)
+      ? raw.find((item) => typeof item === "string")
+      : raw?.name ?? raw?.label;
+  return String(value ?? "").trim().slice(0, 100) || fallback;
+}
+
+function productCuttingMethods(product) {
+  const methods = Array.isArray(product?.cuttingMethods) ? product.cuttingMethods : [];
+  const seen = new Set();
+  return methods
+    .map((method) => String(method ?? "").trim().slice(0, 80))
+    .filter((method) => {
+      const key = method.toLocaleLowerCase("en-IN");
+      if (!method || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+}
+
 function stockForCombo(combo, productById) {
   const includes = Array.isArray(combo?.includes) ? combo.includes : [];
   if (includes.length === 0) return 0;
@@ -182,7 +205,12 @@ export function buildWhatsAppCatalogOptions(
           unit: "kg",
           availableQuantity: 100,
           allowDecimalQuantity: true,
-          extras: { fishPricePerKg: pricePerKg, ...catalogMedia(product) },
+          extras: {
+            category: catalogCategory(product, "Fish"),
+            cuttingMethods: productCuttingMethods(product),
+            fishPricePerKg: pricePerKg,
+            ...catalogMedia(product),
+          },
         });
         if (option) options.push(option);
       } else {
@@ -207,6 +235,8 @@ export function buildWhatsAppCatalogOptions(
               inventoryBatchId: batchId,
               batchNumber: String(batch?.batchNumber ?? ""),
               fishWeightKg: weightKg,
+              category: catalogCategory(product, "Fish"),
+              cuttingMethods: productCuttingMethods(product),
               ...catalogMedia(product),
               ...(String(batch?.pieces ?? "").trim() ? { pieces: String(batch.pieces).trim() } : {}),
               ...(String(batch?.serves ?? "").trim() ? { serves: String(batch.serves).trim() } : {}),
@@ -244,6 +274,8 @@ export function buildWhatsAppCatalogOptions(
             bulkWeightKg: portion.weightKg,
             bulkSourceWeightKg: portion.weightKg,
             fishPricePerKg,
+            category: catalogCategory(product, "Fish"),
+            cuttingMethods: productCuttingMethods(product),
             ...catalogMedia(product),
             ...(portion.pieces ? { pieces: portion.pieces } : {}),
             ...(portion.serves ? { serves: portion.serves } : {}),
@@ -264,7 +296,11 @@ export function buildWhatsAppCatalogOptions(
       price: Number(product.price),
       unit: String(product.unit ?? "unit"),
       availableQuantity: quantity,
-      extras: catalogMedia(product),
+      extras: {
+        category: catalogCategory(product, "Other"),
+        cuttingMethods: productCuttingMethods(product),
+        ...catalogMedia(product),
+      },
     });
     if (option) options.push(option);
   }
@@ -299,6 +335,8 @@ export function buildWhatsAppCatalogOptions(
       availableQuantity: preorder ? 30 : stockForCombo(combo, productById),
       extras: {
         isCombo: true,
+        category: catalogCategory(combo, "Combos"),
+        cuttingMethods: [],
         ...catalogMedia(combo),
         comboIncludes: includes.map((include) => ({
           productId: String(include?.productId?.$oid ?? include?.productId?._id ?? include?.productId ?? include?.id ?? ""),

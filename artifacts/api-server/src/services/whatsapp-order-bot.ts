@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import mongoose from "mongoose";
 import { SubHub } from "../db/models/sub-hub.js";
 import { getSubHubDbConnection } from "../db/sub-hub-connections.js";
@@ -8,13 +8,6 @@ import { getTodayISODateIST, getTomorrowISODateIST, isAfterFivePMIST } from "../
 import { createPhonePePayment, getPhonePeOrderStatus } from "./phonepe.js";
 import { ensureCityAreasInitialized } from "./city-areas.mjs";
 import { sendMetaWhatsAppInteractive, sendMetaWhatsAppText } from "./meta-whatsapp-sender.js";
-import {
-  buildMetaCatalogProduct,
-  createMetaCatalogDigest,
-  createMetaCatalogRetailerId,
-  resolveMetaCatalogProductLink,
-  syncMetaCatalogProducts,
-} from "./meta-whatsapp-catalog.mjs";
 import { buildWhatsAppCatalogOptions } from "./whatsapp-bot-catalog.mjs";
 import {
   createPhonePeWebhookEventId,
@@ -31,7 +24,8 @@ const MAX_EVENT_ATTEMPTS = 8;
 const EVENT_LEASE_MS = 45_000;
 const MAX_EVENTS_PER_SWEEP = 10;
 const CATALOG_PAGE_SIZE = 8;
-const CATALOG_PRODUCT_LIST_PAGE_SIZE = 30;
+const PRODUCT_PAGE_SIZE = 7;
+const CUTTING_METHOD_PAGE_SIZE = 7;
 const MAX_CATALOG_OPTIONS = 500;
 const MAX_CART_LINES = 8;
 const MAX_ORDER_QUANTITY = 30;
@@ -42,10 +36,12 @@ type CatalogOption = {
   kind: string;
   productId: string;
   name: string;
+  category: string;
   price: number;
   unit: string;
   availableQuantity: number;
   allowDecimalQuantity: boolean;
+  cuttingMethods: string[];
   imageUrl?: string;
   description?: string;
   inventoryBatchId?: string;
@@ -59,18 +55,22 @@ type CatalogOption = {
   isCombo?: boolean;
   comboIncludes?: Array<{ productId: string; label: string; quantity: number; cuttingMethods: string[] }>;
 };
-type CartLine = { optionKey: string; quantity: number; quotedPrice?: number };
+type CartLine = { optionKey: string; quantity: number; quotedPrice?: number; cuttingMethod?: string };
 type BotSession = {
   _id: string;
   state: string;
   subHubId?: string;
   productOptions?: CatalogOption[];
-  catalogOptions?: CatalogOption[];
-  catalogMode?: "legacy" | "meta";
+  categoryOptions?: string[];
+  selectedCategory?: string;
+  categoryPage?: number;
+  cuttingMethodOptions?: string[];
+  cuttingMethodPage?: number;
   hubOptions?: string[];
   areaOptions?: string[];
   cart?: CartLine[];
   selectedOptionKey?: string;
+  selectedCuttingMethod?: string;
   selectedArea?: string;
   customerName?: string;
   customerEmail?: string;
@@ -235,44 +235,6 @@ async function sendList(
   if (!result.ok) throw new Error(result.error);
 }
 
-function metaCatalogConfig() {
-  const catalogId = String(process.env.META_WHATSAPP_CATALOG_ID ?? "").trim();
-  const accessToken = String(process.env.META_WHATSAPP_CATALOG_ACCESS_TOKEN ?? "").trim();
-  const productLink = resolveMetaCatalogProductLink(
-    process.env.META_WHATSAPP_CATALOG_PRODUCT_LINK,
-    process.env.FRESHSTOCK_SUPPORT_PHONE_NUMBER,
-  );
-  let imageBaseUrl = String(process.env.META_WHATSAPP_CATALOG_IMAGE_BASE_URL ?? "").trim();
-  if (!imageBaseUrl) {
-    try {
-      imageBaseUrl = new URL(String(process.env.PHONEPE_REDIRECT_BASE_URL ?? "")).origin;
-    } catch {
-      imageBaseUrl = "";
-    }
-  }
-  return { catalogId, accessToken, productLink, imageBaseUrl };
-}
-
-function catalogContextKey(catalogId: string, subHubId: string, orderType: string, deliveryDate?: string) {
-  const value = `${catalogId}|${subHubId}|${orderType}|${String(deliveryDate ?? "")}`;
-  return `meta_catalog_${createHash("sha256").update(value).digest("hex")}`;
-}
-
-function buildMetaCatalogEntries(options: CatalogOption[], subHubId: string, orderType: "normal" | "preorder") {
-  const config = metaCatalogConfig();
-  const entries = options.flatMap((option) => {
-    const product = buildMetaCatalogProduct({
-      option,
-      subHubId,
-      orderType,
-      imageBaseUrl: config.imageBaseUrl,
-      productLink: config.productLink,
-    });
-    return product ? [{ option, product }] : [];
-  });
-  return { ...config, entries, skipped: options.length - entries.length };
-}
-
 function catalogOptionDescription(option: CatalogOption): string {
   const price = formatRupees(option.price);
   if (option.kind === "whole_fish_preorder") return `Preorder · ${price} per kg`;
@@ -282,7 +244,17 @@ function catalogOptionDescription(option: CatalogOption): string {
   return `${option.kind === "preorder_product" ? "Preorder" : "In stock"} · ${price}${option.unit ? ` / ${option.unit}` : ""}`;
 }
 
-async function showLegacyProducts(
+function getProductCategories(catalog: CatalogOption[]): string[] {
+  const byKey = new Map<string, string>();
+  for (const option of catalog) {
+    const label = String(option.category ?? "").trim() || "Other";
+    const key = label.toLocaleLowerCase("en-IN");
+    if (!byKey.has(key)) byKey.set(key, label);
+  }
+  return [...byKey.values()].sort((left, right) => left.localeCompare(right, "en-IN"));
+}
+
+async function showProductCategories(
   db: any,
   sender: string,
   subHub: any,
@@ -290,128 +262,129 @@ async function showLegacyProducts(
   deliveryDate: string | undefined,
   catalog: CatalogOption[],
   requestedPage: number,
-  notice?: string,
 ) {
-  const maxPage = Math.max(0, Math.ceil(catalog.length / CATALOG_PAGE_SIZE) - 1);
+  const categories = getProductCategories(catalog);
+  const maxPage = Math.max(0, Math.ceil(categories.length / CATALOG_PAGE_SIZE) - 1);
   const page = Math.max(0, Math.min(maxPage, Math.trunc(requestedPage)));
-  const pageOptions = catalog.slice(page * CATALOG_PAGE_SIZE, (page + 1) * CATALOG_PAGE_SIZE);
+  const pageCategories = categories.slice(page * CATALOG_PAGE_SIZE, (page + 1) * CATALOG_PAGE_SIZE);
+  const rows: Array<{ id: string; title: string; description?: string }> = pageCategories.map((category, index) => ({
+    id: `category:${index}`,
+    title: truncateText(category, 24),
+    description: `${catalog.filter((option) =>
+      String(option.category ?? "Other").toLocaleLowerCase("en-IN") === category.toLocaleLowerCase("en-IN"),
+    ).length} available items`,
+  }));
+  if (page > 0) rows.push({ id: "category:prev", title: "Previous categories" });
+  if (page < maxPage) rows.push({ id: "category:next", title: "More categories" });
+  await saveSession(db, sender, {
+    state: "categories",
+    subHubId: String(subHub._id),
+    productOptions: [],
+    categoryOptions: categories,
+    categoryPage: page,
+    selectedCategory: undefined,
+    catalogPage: 0,
+    selectedOptionKey: undefined,
+    selectedCuttingMethod: undefined,
+    orderType,
+    preorderDate: deliveryDate,
+  });
+  const heading = orderType === "preorder"
+    ? `Choose a category for products available on ${deliveryDate}.`
+    : "Choose a product category to browse available items.";
+  await sendList(sender, heading, "Choose category", rows);
+}
+
+async function showCategoryProducts(
+  db: any,
+  sender: string,
+  subHub: any,
+  orderType: "normal" | "preorder",
+  deliveryDate: string | undefined,
+  catalog: CatalogOption[],
+  category: string,
+  categoryPage: number,
+  requestedPage: number,
+) {
+  const categoryOptions = catalog.filter((option) =>
+    String(option.category ?? "Other").toLocaleLowerCase("en-IN") === category.toLocaleLowerCase("en-IN"),
+  );
+  if (categoryOptions.length === 0) {
+    await sendText(sender, "There are no products in that category now. Choose another category.");
+    await showProductCategories(db, sender, subHub, orderType, deliveryDate, catalog, categoryPage);
+    return;
+  }
+  const maxPage = Math.max(0, Math.ceil(categoryOptions.length / PRODUCT_PAGE_SIZE) - 1);
+  const page = Math.max(0, Math.min(maxPage, Math.trunc(requestedPage)));
+  const pageOptions = categoryOptions.slice(page * PRODUCT_PAGE_SIZE, (page + 1) * PRODUCT_PAGE_SIZE);
   const rows: Array<{ id: string; title: string; description?: string }> = pageOptions.map((option, index) => ({
     id: `pick:${index}`,
     title: truncateText(option.name, 24),
     description: truncateText(catalogOptionDescription(option), 72),
   }));
-  if (page > 0) rows.push({ id: "catalog:prev", title: "Previous page" });
+  rows.push({ id: "category:back", title: "Choose another category" });
+  if (page > 0) rows.push({ id: "catalog:prev", title: "Previous products" });
   if (page < maxPage) rows.push({ id: "catalog:next", title: "More products" });
   await saveSession(db, sender, {
     state: "products",
     subHubId: String(subHub._id),
     productOptions: pageOptions,
-    catalogOptions: catalog,
-    catalogMode: "legacy",
+    categoryOptions: getProductCategories(catalog),
+    selectedCategory: category,
+    categoryPage,
     catalogPage: page,
     selectedOptionKey: undefined,
+    selectedCuttingMethod: undefined,
     orderType,
     preorderDate: deliveryDate,
   });
-  if (notice) await sendText(sender, notice);
-  const heading = orderType === "preorder"
-    ? `Choose a preorder item for ${deliveryDate}.`
-    : "Choose a product. The menu includes available fish, bulk portions, whole fish, and combos.";
-  await sendList(sender, heading, "Choose item", rows);
 }
 
-async function showMetaCatalogProducts(
+async function showCuttingMethods(
   db: any,
   sender: string,
-  subHub: any,
-  orderType: "normal" | "preorder",
-  deliveryDate: string | undefined,
-  catalog: CatalogOption[],
-  entries: Array<{ option: CatalogOption; product: any }>,
-  requestedPage: number,
-  skippedCount: number,
+  option: CatalogOption,
+  requestedPage = 0,
 ) {
-  const maxPage = Math.max(0, Math.ceil(entries.length / CATALOG_PRODUCT_LIST_PAGE_SIZE) - 1);
+  const methods = Array.isArray(option.cuttingMethods) ? option.cuttingMethods : [];
+  const maxPage = Math.max(0, Math.ceil(methods.length / CUTTING_METHOD_PAGE_SIZE) - 1);
   const page = Math.max(0, Math.min(maxPage, Math.trunc(requestedPage)));
-  const pageEntries = entries.slice(
-    page * CATALOG_PRODUCT_LIST_PAGE_SIZE,
-    (page + 1) * CATALOG_PRODUCT_LIST_PAGE_SIZE,
-  );
-  const config = metaCatalogConfig();
+  const pageMethods = methods.slice(page * CUTTING_METHOD_PAGE_SIZE, (page + 1) * CUTTING_METHOD_PAGE_SIZE);
+  const rows: Array<{ id: string; title: string; description?: string }> = pageMethods.map((method, index) => ({
+    id: `cut:${index}`,
+    title: truncateText(method, 24),
+  }));
+  rows.push({ id: "cut:none", title: "No cutting" });
+  if (page > 0) rows.push({ id: "cut:prev", title: "Previous methods" });
+  if (page < maxPage) rows.push({ id: "cut:next", title: "More methods" });
   await saveSession(db, sender, {
-    state: "products",
-    subHubId: String(subHub._id),
-    productOptions: pageEntries.map((entry) => entry.option),
-    catalogOptions: catalog,
-    catalogMode: "meta",
-    catalogPage: page,
-    selectedOptionKey: undefined,
-    orderType,
-    preorderDate: deliveryDate,
+    state: "cutting_method",
+    productOptions: [option],
+    selectedOptionKey: option.optionKey,
+    selectedCuttingMethod: undefined,
+    cuttingMethodOptions: methods,
+    cuttingMethodPage: page,
   });
-  const body = orderType === "preorder"
-    ? `Browse products available for ${deliveryDate} and add them to your WhatsApp cart.`
-    : "Browse available products and add items to your WhatsApp cart.";
-  const result = await sendMetaWhatsAppInteractive(sender, {
-    type: "product_list",
-    header: { type: "text", text: "Fresh Stock Xchange" },
-    body: { text: body },
-    action: {
-      catalog_id: config.catalogId,
-      sections: [{
-        title: "Available products",
-        product_items: pageEntries.map(({ product }) => ({
-          product_retailer_id: product.id,
-        })),
-      }],
-    },
-  });
-  if (!result.ok) throw new Error(result.error);
-  const navigationButtons: Array<{ id: string; title: string }> = [];
-  if (page > 0) navigationButtons.push({ id: "catalog:prev", title: "Previous page" });
-  if (page < maxPage) navigationButtons.push({ id: "catalog:next", title: "More products" });
-  if (navigationButtons.length > 0) {
-    await sendButtons(sender, `Showing products ${page * CATALOG_PRODUCT_LIST_PAGE_SIZE + 1}–${Math.min(
-      (page + 1) * CATALOG_PRODUCT_LIST_PAGE_SIZE,
-      entries.length,
-    )} of ${entries.length}.`, navigationButtons);
-  }
-  if (skippedCount > 0) {
-    await sendText(sender, `${skippedCount} product${skippedCount === 1 ? " is" : "s are"} missing a public image and cannot appear in the WhatsApp catalog yet. Add an image in Admin to include ${skippedCount === 1 ? "it" : "them"}.`);
-  }
+  await sendList(sender, `Choose one cutting method for ${option.name}, or choose No cutting.`, "Choose method", rows);
 }
 
-async function queueMetaCatalogSync(
+async function askQuantity(
   db: any,
   sender: string,
-  subHub: any,
-  orderType: "normal" | "preorder",
-  deliveryDate: string | undefined,
-  page: number,
+  option: CatalogOption,
+  cuttingMethod?: string,
 ) {
-  const { catalogId } = metaCatalogConfig();
-  const contextKey = catalogContextKey(catalogId, String(subHub._id), orderType, deliveryDate);
-  const jobs = collection(db, "whatsapp_catalog_sync_jobs");
-  const pending = await jobs.findOne({
-    sender,
-    contextKey,
-    status: { $in: ["pending", "processing"] },
+  await saveSession(db, sender, {
+    state: "quantity",
+    selectedOptionKey: option.optionKey,
+    selectedCuttingMethod: cuttingMethod,
   });
-  if (!pending) {
-    await jobs.insertOne({
-      _id: randomUUID(),
-      sender,
-      subHubId: String(subHub._id),
-      orderType,
-      deliveryDate: deliveryDate ?? "",
-      contextKey,
-      page,
-      status: "pending",
-      attempts: 0,
-      createdAt: new Date(),
-    });
-  }
-  await sendText(sender, "I'm preparing the WhatsApp product catalog with current prices. I'll send the product list here shortly.");
+  await sendText(
+    sender,
+    option.allowDecimalQuantity
+      ? `How many kg of ${option.name} would you like? Send a quantity from 0.1 to 100 kg.`
+      : `How many ${option.unit || "item"} of ${option.name} would you like? Send a whole number from 1 to ${Math.min(MAX_ORDER_QUANTITY, option.availableQuantity)}.`,
+  );
 }
 
 async function showProducts(
@@ -437,54 +410,7 @@ async function showProducts(
       : "There are no in-stock products available in this hub right now. Reply MENU to start again.");
     return;
   }
-  const config = metaCatalogConfig();
-  if (!config.catalogId || !/^\d+$/.test(config.catalogId) || !config.accessToken || !config.productLink) {
-    await showLegacyProducts(
-      db,
-      sender,
-      subHub,
-      orderType,
-      deliveryDate,
-      catalog,
-      requestedPage,
-      "The live WhatsApp catalog sync is not configured yet, so I'm showing the current product list for now.",
-    );
-    return;
-  }
-  const { entries, skipped } = buildMetaCatalogEntries(catalog, String(subHub._id), orderType);
-  if (entries.length === 0) {
-    await showLegacyProducts(
-      db,
-      sender,
-      subHub,
-      orderType,
-      deliveryDate,
-      catalog,
-      requestedPage,
-      "Products need public images before WhatsApp can show the catalog. I'm showing the current product list for now.",
-    );
-    return;
-  }
-  const contextKey = catalogContextKey(config.catalogId, String(subHub._id), orderType, deliveryDate);
-  const digest = createMetaCatalogDigest(entries.map((entry) => entry.product));
-  const syncState = await collection(db, "whatsapp_catalog_sync_states").findOne({ _id: contextKey });
-  if (syncState?.digest === digest) {
-    await showMetaCatalogProducts(db, sender, subHub, orderType, deliveryDate, catalog, entries, requestedPage, skipped);
-    return;
-  }
-
-  await saveSession(db, sender, {
-    state: "products",
-    subHubId: String(subHub._id),
-    productOptions: [],
-    catalogOptions: catalog,
-    catalogMode: "meta",
-    catalogPage: requestedPage,
-    selectedOptionKey: undefined,
-    orderType,
-    preorderDate: deliveryDate,
-  });
-  await queueMetaCatalogSync(db, sender, subHub, orderType, deliveryDate, requestedPage);
+  await showProductCategories(db, sender, subHub, orderType, deliveryDate, catalog, requestedPage);
 }
 
 async function getSelectedSubHub(session: BotSession) {
@@ -627,8 +553,9 @@ async function createBotOrder(db: any, sender: string, session: BotSession): Pro
       ? Number.isFinite(quantity) && quantity > 0 && quantity <= option.availableQuantity &&
         Math.abs(quantity * 1000 - Math.round(quantity * 1000)) < 1e-7
       : Number.isSafeInteger(quantity) && quantity >= 1 && quantity <= Math.min(MAX_ORDER_QUANTITY, option?.availableQuantity ?? 0);
-    if (!option || !validQuantity) {
-      throw new Error("One of the selected items is no longer available in that quantity. Reply MENU to review the catalog.");
+    if (!option || !validQuantity ||
+      (line.cuttingMethod && !option.cuttingMethods.includes(line.cuttingMethod))) {
+      throw new Error("One of the selected items, quantity, or cutting method is no longer available. Reply MENU to review your choices.");
     }
     if (Number(line.quotedPrice) !== Number(option.price)) {
       throw new Error("An item price changed while you were ordering. Reply MENU to review the latest prices.");
@@ -651,6 +578,7 @@ async function createBotOrder(db: any, sender: string, session: BotSession): Pro
         ...(option.pieces ? { pieces: option.pieces } : {}),
         ...(option.serves ? { serves: option.serves } : {}),
       } : {}),
+      ...(line.cuttingMethod ? { cuttingMethods: [line.cuttingMethod] } : {}),
       ...(option.isCombo ? { comboIncludes: option.comboIncludes ?? [] } : {}),
     });
   }
@@ -859,7 +787,9 @@ async function showOrderConfirmation(db: any, sender: string, session: BotSessio
   let staleItemFound = false;
   for (const line of session.cart) {
     const option = catalog.find((item) => item.optionKey === line.optionKey);
-    if (!option || Number(line.quotedPrice) !== Number(option.price)) {
+    if (!option ||
+      Number(line.quotedPrice) !== Number(option.price) ||
+      (line.cuttingMethod && !option.cuttingMethods.includes(line.cuttingMethod))) {
       staleItemFound = true;
       continue;
     }
@@ -867,11 +797,13 @@ async function showOrderConfirmation(db: any, sender: string, session: BotSessio
     const quantity = option.allowDecimalQuantity
       ? Number(line.quantity).toLocaleString("en-IN", { maximumFractionDigits: 3 })
       : String(line.quantity);
-    itemLines.push(`${option.name} × ${quantity}: ${formatRupees(option.price * line.quantity)}`);
+    itemLines.push(
+      `${option.name} × ${quantity}${line.cuttingMethod ? ` · ${line.cuttingMethod}` : ""}: ${formatRupees(option.price * line.quantity)}`,
+    );
   }
   if (staleItemFound) {
     await saveSession(db, sender, { cart });
-    await sendText(sender, "An item is no longer available or its price changed, so it was removed. Review your remaining items.");
+    await sendText(sender, "An item, price, or cutting method changed, so that cart line was removed. Review your remaining items.");
     if (cart.length > 0) await showOrderConfirmation(db, sender, { ...session, cart });
     else await showProducts(db, sender, subHub, orderType, session.preorderDate);
     return;
@@ -902,12 +834,16 @@ async function renderMainMenu(db: any, sender: string) {
     state: "main_menu",
     subHubId: undefined,
     productOptions: [],
-    catalogOptions: [],
-    catalogMode: undefined,
+    categoryOptions: [],
+    selectedCategory: undefined,
+    categoryPage: 0,
+    cuttingMethodOptions: [],
+    cuttingMethodPage: 0,
     hubOptions: [],
     areaOptions: [],
     cart: [],
     selectedOptionKey: undefined,
+    selectedCuttingMethod: undefined,
     selectedArea: undefined,
     customerName: undefined,
     customerEmail: undefined,
@@ -967,13 +903,21 @@ async function handleMenuCommand(db: any, sender: string, text: string, location
 
   switch (session.state) {
     case "main_menu": {
-      if (["order:start", "1", "order", "i want to order"].includes(command)) {
+      const wantsToOrder = ["order:start", "1", "order", "buy", "purchase"].includes(command) ||
+        command.startsWith("i want to order") ||
+        command.startsWith("i want to buy") ||
+        command.startsWith("buy ") ||
+        command.startsWith("order ");
+      if (wantsToOrder) {
         await saveSession(db, sender, {
           state: "order_mode",
           orderType: "normal",
           cart: [],
-          catalogOptions: [],
-          catalogMode: undefined,
+          categoryOptions: [],
+          selectedCategory: undefined,
+          categoryPage: 0,
+          cuttingMethodOptions: [],
+          cuttingMethodPage: 0,
           selectedArea: undefined,
         });
         await sendButtons(sender, "Choose what kind of delivery order to place.", [
@@ -1041,32 +985,113 @@ async function handleMenuCommand(db: any, sender: string, text: string, location
       await showProducts(db, sender, hub, session.orderType ?? "normal", session.preorderDate);
       break;
     }
+    case "categories": {
+      const subHub = await getSelectedSubHub(session);
+      if (!subHub) {
+        await renderMainMenu(db, sender);
+        break;
+      }
+      if (command === "category:next" || command === "category:prev") {
+        const page = Math.max(0, Number(session.categoryPage) + (command === "category:next" ? 1 : -1));
+        await showProducts(db, sender, subHub, session.orderType ?? "normal", session.preorderDate, page);
+        break;
+      }
+      const match = /^(?:category:)?(\d+)$/.exec(command);
+      const index = match ? Number(match[1]) - (command.startsWith("category:") ? 0 : 1) : -1;
+      const page = Math.max(0, Number(session.categoryPage) || 0);
+      const category = session.categoryOptions?.[page * CATALOG_PAGE_SIZE + index];
+      if (!category || index < 0 || index >= CATALOG_PAGE_SIZE) {
+        await sendText(sender, "Choose a product category from the list.");
+        break;
+      }
+      const catalog = await getCatalogOptions(subHub, session.orderType ?? "normal", session.preorderDate);
+      await showCategoryProducts(
+        db,
+        sender,
+        subHub,
+        session.orderType ?? "normal",
+        session.preorderDate,
+        catalog,
+        category,
+        page,
+        0,
+      );
+      break;
+    }
     case "products": {
       const subHub = await getSelectedSubHub(session);
       if (!subHub) {
         await renderMainMenu(db, sender);
         break;
       }
+      if (!session.selectedCategory) {
+        await showProducts(db, sender, subHub, session.orderType ?? "normal", session.preorderDate);
+        break;
+      }
+      if (command === "category:back") {
+        await showProducts(db, sender, subHub, session.orderType ?? "normal", session.preorderDate, session.categoryPage ?? 0);
+        break;
+      }
       if (command === "catalog:next" || command === "catalog:prev") {
         const page = Math.max(0, Number(session.catalogPage) + (command === "catalog:next" ? 1 : -1));
-        await showProducts(db, sender, subHub, session.orderType ?? "normal", session.preorderDate, page);
+        const catalog = await getCatalogOptions(subHub, session.orderType ?? "normal", session.preorderDate);
+        if (!session.selectedCategory) {
+          await showProducts(db, sender, subHub, session.orderType ?? "normal", session.preorderDate, session.categoryPage ?? 0);
+        } else {
+          await showCategoryProducts(
+            db,
+            sender,
+            subHub,
+            session.orderType ?? "normal",
+            session.preorderDate,
+            catalog,
+            session.selectedCategory,
+            session.categoryPage ?? 0,
+            page,
+          );
+        }
         break;
       }
       const match = /^(?:pick:)?(\d+)$/.exec(command);
       const index = match ? Number(match[1]) - (command.startsWith("pick:") ? 0 : 1) : -1;
       const option = session.productOptions?.[index];
-      const productPageSize = session.catalogMode === "meta" ? CATALOG_PRODUCT_LIST_PAGE_SIZE : CATALOG_PAGE_SIZE;
-      if (!option || index < 0 || index >= productPageSize) {
-        await sendText(sender, "Choose an item from the catalog list.");
+      if (!option || index < 0 || index >= PRODUCT_PAGE_SIZE) {
+        await sendText(sender, "Choose a product from the category list.");
         break;
       }
-      await saveSession(db, sender, { state: "quantity", selectedOptionKey: option.optionKey });
-      await sendText(
-        sender,
-        option.allowDecimalQuantity
-          ? `How many kg of ${option.name} would you like? Send a quantity from 0.1 to 100 kg.`
-          : `How many ${option.unit || "item"} of ${option.name} would you like? Send a whole number from 1 to ${Math.min(MAX_ORDER_QUANTITY, option.availableQuantity)}.`,
-      );
+      const cuttingMethods = Array.isArray(option.cuttingMethods) ? option.cuttingMethods : [];
+      if (cuttingMethods.length > 0) {
+        await showCuttingMethods(db, sender, option);
+      } else {
+        await askQuantity(db, sender, option);
+      }
+      break;
+    }
+    case "cutting_method": {
+      const option = session.productOptions?.[0];
+      if (!option || !session.selectedOptionKey) {
+        await renderMainMenu(db, sender);
+        break;
+      }
+      if (command === "cut:next" || command === "cut:prev") {
+        const page = Math.max(0, Number(session.cuttingMethodPage) + (command === "cut:next" ? 1 : -1));
+        await showCuttingMethods(db, sender, option, page);
+        break;
+      }
+      if (command === "cut:none") {
+        await askQuantity(db, sender, option);
+        break;
+      }
+      const cutMatch = /^cut:(\d+)$/.exec(command);
+      const cutIndex = cutMatch ? Number(cutMatch[1]) : -1;
+      const method = session.cuttingMethodOptions?.[
+        Math.max(0, Number(session.cuttingMethodPage) || 0) * CUTTING_METHOD_PAGE_SIZE + cutIndex
+      ];
+      if (!method || cutIndex < 0 || cutIndex >= CUTTING_METHOD_PAGE_SIZE) {
+        await sendText(sender, "Choose one cutting method from the list, or choose No cutting.");
+        break;
+      }
+      await askQuantity(db, sender, option, method);
       break;
     }
     case "quantity": {
@@ -1082,14 +1107,23 @@ async function handleMenuCommand(db: any, sender: string, text: string, location
         ? Number.isFinite(quantity) && quantity >= 0.1 && quantity <= Math.min(100, option.availableQuantity) &&
           Math.abs(quantity * 1000 - Math.round(quantity * 1000)) < 1e-7
         : Number.isSafeInteger(quantity) && quantity >= 1 && quantity <= Math.min(MAX_ORDER_QUANTITY, option?.availableQuantity ?? 0);
-      if (!option || !validQuantity) {
+      if (!option || (session.selectedCuttingMethod &&
+        !option.cuttingMethods.includes(session.selectedCuttingMethod))) {
+        await sendText(sender, "That cutting method is no longer available. Choose the product again.");
+        await showProducts(db, sender, subHub, session.orderType ?? "normal", session.preorderDate);
+        break;
+      }
+      if (!validQuantity) {
         await sendText(sender, option?.allowDecimalQuantity
           ? "Enter a quantity from 0.1 to 100 kg, using up to three decimal places."
           : `Enter a whole number from 1 to ${Math.min(MAX_ORDER_QUANTITY, option?.availableQuantity ?? 0)}.`);
         break;
       }
       const cart = Array.isArray(session.cart) ? [...session.cart] : [];
-      const existing = cart.find((line) => line.optionKey === option.optionKey);
+      const existing = cart.find((line) =>
+        line.optionKey === option.optionKey &&
+        String(line.cuttingMethod ?? "") === String(session.selectedCuttingMethod ?? ""),
+      );
       if (existing) {
         existing.quantity += quantity;
         if (existing.quantity > option.availableQuantity) {
@@ -1099,7 +1133,12 @@ async function handleMenuCommand(db: any, sender: string, text: string, location
         }
         existing.quotedPrice = option.price;
       } else if (cart.length < MAX_CART_LINES) {
-        cart.push({ optionKey: option.optionKey, quantity, quotedPrice: option.price });
+        cart.push({
+          optionKey: option.optionKey,
+          quantity,
+          quotedPrice: option.price,
+          ...(session.selectedCuttingMethod ? { cuttingMethod: session.selectedCuttingMethod } : {}),
+        });
       } else {
         await sendButtons(sender, "Your cart has reached its item limit. Continue to delivery details or cancel.", [
           { id: "cart:checkout", title: "Continue" },
@@ -1107,7 +1146,12 @@ async function handleMenuCommand(db: any, sender: string, text: string, location
         ]);
         break;
       }
-      await saveSession(db, sender, { state: "add_more", cart, selectedOptionKey: undefined });
+      await saveSession(db, sender, {
+        state: "add_more",
+        cart,
+        selectedOptionKey: undefined,
+        selectedCuttingMethod: undefined,
+      });
       await sendButtons(sender, "Added to your cart. What next?", [
         { id: "cart:add", title: "Add another" },
         { id: "cart:checkout", title: "Continue" },
@@ -1116,7 +1160,7 @@ async function handleMenuCommand(db: any, sender: string, text: string, location
       break;
     }
     case "add_more": {
-      if (["cart:add", "1"].includes(command)) {
+      if (["cart:add", "1", "add another", "add another product", "another product"].includes(command)) {
         const subHub = await getSelectedSubHub(session);
         if (!subHub) await renderMainMenu(db, sender);
         else await showProducts(db, sender, subHub, session.orderType ?? "normal", session.preorderDate);
@@ -1427,142 +1471,12 @@ async function applyPhonePeStatus(db: any, order: any, status: any): Promise<boo
   return false;
 }
 
-function parseMetaOrderPrice(value: unknown): number | null {
-  const raw = String(value ?? "").trim();
-  if (!raw) return null;
-  const amount = Number(raw.replace(/[^\d.-]/g, ""));
-  return Number.isFinite(amount) && amount >= 0
-    ? Math.round(amount * 100) / 100
-    : null;
-}
-
-async function handleCatalogOrder(db: any, sender: string, catalogOrder: any) {
-  const session = await collection(db, "whatsapp_bot_sessions")
-    .findOne({ _id: sender }) as BotSession | null;
-  if (!session || isExpiredSession(session) || session.state !== "products" ||
-    session.catalogMode !== "meta" || !session.subHubId) {
-    await sendText(sender, "I couldn't match that catalog order to an active order draft. Reply MENU to start again.");
-    return;
-  }
-  const catalogId = String(process.env.META_WHATSAPP_CATALOG_ID ?? "").trim();
-  const incomingCatalogId = String(catalogOrder?.catalogId ?? "").trim();
-  if (incomingCatalogId && catalogId && incomingCatalogId !== catalogId) {
-    await sendText(sender, "That order came from a different catalog. Reply MENU to start again.");
-    return;
-  }
-  const incomingItems = Array.isArray(catalogOrder?.productItems) ? catalogOrder.productItems : [];
-  if (incomingItems.length < 1 || incomingItems.length > MAX_CART_LINES) {
-    await sendText(sender, `Please submit up to ${MAX_CART_LINES} catalog items in one order. Reply MENU to start again.`);
-    return;
-  }
-
-  const subHub = await getSelectedSubHub(session);
-  if (!subHub) {
-    await sendText(sender, "That delivery hub is no longer active. Reply MENU to start again.");
-    await renderMainMenu(db, sender);
-    return;
-  }
-  const orderType = session.orderType === "preorder" ? "preorder" : "normal";
-  const liveOptions = await getCatalogOptions(subHub, orderType, session.preorderDate);
-  const cachedOptions = Array.isArray(session.catalogOptions) ? session.catalogOptions : [];
-  const optionByRetailerId = new Map(
-    cachedOptions.map((option) => [
-      createMetaCatalogRetailerId(String(session.subHubId ?? subHub._id), orderType, option.optionKey),
-      option,
-    ]),
-  );
-  const quantityByOptionKey = new Map<string, number>();
-
-  for (const incoming of incomingItems) {
-    const retailerId = String(incoming?.retailerId ?? "").trim();
-    const selected = optionByRetailerId.get(retailerId);
-    const option = selected
-      ? liveOptions.find((item) => item.optionKey === selected.optionKey)
-      : undefined;
-    const quantity = Number(incoming?.quantity);
-    const validQuantity = option?.allowDecimalQuantity
-      ? Number.isFinite(quantity) && quantity >= 0.1 && quantity <= Math.min(100, option.availableQuantity) &&
-        Math.abs(quantity * 1000 - Math.round(quantity * 1000)) < 1e-7
-      : Number.isSafeInteger(quantity) && quantity >= 1 &&
-        quantity <= Math.min(MAX_ORDER_QUANTITY, option?.availableQuantity ?? 0);
-    const incomingPrice = parseMetaOrderPrice(incoming?.itemPrice);
-    const currency = String(incoming?.currency ?? "").trim().toUpperCase();
-    if (
-      !option ||
-      !validQuantity ||
-      (incoming?.itemPrice && incomingPrice === null) ||
-      (incomingPrice !== null && incomingPrice !== Number(option.price)) ||
-      (currency && currency !== "INR")
-    ) {
-      await sendText(sender, "A catalog item is no longer available or its price changed. I'm refreshing the product list.");
-      await collection(db, "whatsapp_catalog_sync_states").deleteOne({
-        _id: catalogContextKey(catalogId, session.subHubId, orderType, session.preorderDate),
-      });
-      await showProducts(db, sender, subHub, orderType, session.preorderDate);
-      return;
-    }
-    quantityByOptionKey.set(
-      option.optionKey,
-      (quantityByOptionKey.get(option.optionKey) ?? 0) + quantity,
-    );
-  }
-
-  const cart: CartLine[] = Array.isArray(session.cart) ? session.cart.map((line) => ({ ...line })) : [];
-  for (const [optionKey, quantity] of quantityByOptionKey) {
-    const option = liveOptions.find((item) => item.optionKey === optionKey);
-    if (!option) continue;
-    const existing = cart.find((line) => line.optionKey === optionKey);
-    const totalQuantity = quantity + Number(existing?.quantity ?? 0);
-    const validQuantity = option.allowDecimalQuantity
-      ? Number.isFinite(totalQuantity) && totalQuantity > 0 && totalQuantity <= option.availableQuantity &&
-        Math.abs(totalQuantity * 1000 - Math.round(totalQuantity * 1000)) < 1e-7
-      : Number.isSafeInteger(totalQuantity) && totalQuantity <=
-        Math.min(MAX_ORDER_QUANTITY, option.availableQuantity);
-    if (!validQuantity) {
-      await sendText(sender, `${option.name} does not have enough stock for that cart quantity. I'm refreshing the product list.`);
-      await collection(db, "whatsapp_catalog_sync_states").deleteOne({
-        _id: catalogContextKey(catalogId, session.subHubId, orderType, session.preorderDate),
-      });
-      await showProducts(db, sender, subHub, orderType, session.preorderDate);
-      return;
-    }
-    if (existing) {
-      existing.quantity = totalQuantity;
-      existing.quotedPrice = option.price;
-    } else if (cart.length < MAX_CART_LINES) {
-      cart.push({ optionKey, quantity, quotedPrice: option.price });
-    } else {
-      await sendText(sender, `Your cart can contain up to ${MAX_CART_LINES} different items. Remove an item or place a separate order.`);
-      return;
-    }
-  }
-
-  const summary = [...quantityByOptionKey.entries()].map(([optionKey, quantity]) => {
-    const option = liveOptions.find((item) => item.optionKey === optionKey)!;
-    const formattedQuantity = option.allowDecimalQuantity
-      ? quantity.toLocaleString("en-IN", { maximumFractionDigits: 3 })
-      : String(quantity);
-    return `${option.name} × ${formattedQuantity}`;
-  });
-  await saveSession(db, sender, {
-    state: "add_more",
-    cart,
-    selectedOptionKey: undefined,
-  });
-  await sendButtons(
-    sender,
-    `Added to your cart:\n${summary.join("\n")}\n\nWhat would you like to do next?`,
-    [
-      { id: "cart:add", title: "Add another" },
-      { id: "cart:checkout", title: "Continue" },
-      { id: "cart:cancel", title: "Cancel" },
-    ],
-  );
-}
-
 async function processMetaEvent(db: any, event: any) {
   if (event.catalogOrder) {
-    await handleCatalogOrder(db, String(event.sender), event.catalogOrder);
+    await sendText(
+      String(event.sender),
+      "To place an order, reply MENU, choose I want to order, then browse by category.",
+    );
     return;
   }
   await handleMenuCommand(db, String(event.sender), String(event.text ?? ""), event.location);
@@ -1657,143 +1571,6 @@ export async function runWhatsAppBotEventSweep(): Promise<void> {
     logger.error({ error: String((error as Error)?.message ?? "Unknown error") }, "WhatsApp bot event sweep could not run");
   } finally {
     eventSweepRunning = false;
-  }
-}
-
-let catalogSyncSweepRunning = false;
-
-function isCatalogJobSession(session: BotSession | null, job: any): session is BotSession {
-  return Boolean(
-    session &&
-    session.state === "products" &&
-    session.subHubId === String(job.subHubId) &&
-    (session.orderType === "preorder" ? "preorder" : "normal") === job.orderType &&
-    String(session.preorderDate ?? "") === String(job.deliveryDate ?? ""),
-  );
-}
-
-export async function runWhatsAppCatalogSyncSweep(): Promise<void> {
-  if (catalogSyncSweepRunning) return;
-  catalogSyncSweepRunning = true;
-  let job: any = null;
-  let db: any = null;
-  try {
-    const config = metaCatalogConfig();
-    if (!config.catalogId || !config.accessToken || !config.productLink) return;
-    db = await orderDatabase();
-    const jobs = collection(db, "whatsapp_catalog_sync_jobs");
-    const now = new Date();
-    job = await jobs.findOneAndUpdate(
-      {
-        attempts: { $lt: 3 },
-        $or: [
-          { status: "pending" },
-          { status: "processing", leaseUntil: { $lte: now } },
-          { status: "processing", leaseUntil: { $exists: false } },
-        ],
-      },
-      {
-        $set: {
-          status: "processing",
-          leaseUntil: new Date(now.getTime() + CATALOG_SYNC_LEASE_MS),
-        },
-        $inc: { attempts: 1 },
-      },
-      { sort: { createdAt: 1 }, returnDocument: "after" },
-    );
-    if (!job) return;
-
-    const sessions = collection(db, "whatsapp_bot_sessions");
-    const session = await sessions.findOne({ _id: String(job.sender) }) as BotSession | null;
-    if (!isCatalogJobSession(session, job) || isExpiredSession(session)) {
-      await jobs.updateOne(
-        { _id: job._id },
-        { $set: { status: "completed", completedAt: new Date(), skipped: true }, $unset: { leaseUntil: "" } },
-      );
-      return;
-    }
-
-    const subHub = await getSelectedSubHub(session);
-    if (!subHub) throw new Error("The selected delivery hub is no longer active.");
-    const orderType = job.orderType === "preorder" ? "preorder" : "normal";
-    const deliveryDate = String(job.deliveryDate ?? "") || undefined;
-    const options = await getCatalogOptions(subHub, orderType, deliveryDate);
-    const { entries, skipped } = buildMetaCatalogEntries(options, String(subHub._id), orderType);
-    if (entries.length === 0) {
-      throw new Error("No currently available products have public images for the Meta catalog.");
-    }
-
-    const digest = createMetaCatalogDigest(entries.map((entry) => entry.product));
-    const syncStates = collection(db, "whatsapp_catalog_sync_states");
-    const previousSync = await syncStates.findOne({ _id: job.contextKey });
-    if (previousSync?.digest !== digest) {
-      await syncMetaCatalogProducts(entries.map((entry) => entry.product), {
-        catalogId: config.catalogId,
-        accessToken: config.accessToken,
-        graphVersion: String(process.env.META_WHATSAPP_GRAPH_API_VERSION ?? "v27.0"),
-      });
-    }
-    await syncStates.updateOne(
-      { _id: job.contextKey },
-      { $set: { digest, syncedAt: new Date(), itemCount: entries.length } },
-      { upsert: true },
-    );
-
-    const currentSession = await sessions.findOne({ _id: String(job.sender) }) as BotSession | null;
-    if (isCatalogJobSession(currentSession, job) && !isExpiredSession(currentSession)) {
-      await showMetaCatalogProducts(
-        db,
-        String(job.sender),
-        subHub,
-        orderType,
-        deliveryDate,
-        options,
-        entries,
-        Number(job.page) || 0,
-        skipped,
-      );
-    }
-    await jobs.updateOne(
-      { _id: job._id },
-      { $set: { status: "completed", completedAt: new Date() }, $unset: { leaseUntil: "" } },
-    );
-  } catch (error) {
-    const message = String((error as Error)?.message ?? "Unknown catalog sync error").slice(0, 180);
-    logger.error({ error: message }, "WhatsApp Meta catalog sync failed");
-    if (job && db) {
-      await collection(db, "whatsapp_catalog_sync_jobs").updateOne(
-        { _id: job._id },
-        { $set: { status: "failed", failedAt: new Date(), lastError: message }, $unset: { leaseUntil: "" } },
-      ).catch(() => {});
-      const session = await collection(db, "whatsapp_bot_sessions")
-        .findOne({ _id: String(job.sender) }) as BotSession | null;
-      if (isCatalogJobSession(session, job) && !isExpiredSession(session)) {
-        try {
-          const subHub = await getSelectedSubHub(session);
-          const orderType = job.orderType === "preorder" ? "preorder" : "normal";
-          const deliveryDate = String(job.deliveryDate ?? "") || undefined;
-          const options = subHub ? await getCatalogOptions(subHub, orderType, deliveryDate) : [];
-          if (subHub && options.length > 0) {
-            await showLegacyProducts(
-              db,
-              String(job.sender),
-              subHub,
-              orderType,
-              deliveryDate,
-              options,
-              Number(job.page) || 0,
-              "The WhatsApp catalog could not be refreshed, so I'm showing the current product list instead.",
-            );
-          } else {
-            await sendText(String(job.sender), "The WhatsApp catalog could not be refreshed. Reply MENU to try again.");
-          }
-        } catch {
-          // Keep the sync failure logged without retrying an unsendable fallback message.
-        }
-      }
-    }
-  } finally {
-    catalogSyncSweepRunning = false;
   }
 }
 

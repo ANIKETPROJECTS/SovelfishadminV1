@@ -3,6 +3,8 @@ export type WhatsAppCatalogOption = {
   kind: "whole_fish_preorder" | "whole_fish" | "bulk_portion" | "preorder_product" | "product" | "combo";
   productId: string;
   name: string;
+  category: string;
+  cuttingMethods: string[];
   price: number;
   unit: string;
   availableQuantity: number;

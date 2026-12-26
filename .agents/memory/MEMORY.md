@@ -23,6 +23,7 @@
 - [Admark template variables in chats](admark-chat-template-rendering.md) — Admark messages can carry `variables.bodyN`; resolve them against raw template text and avoid displaying unresolved tokens.
 - [AtWassup Live Chat](atwassup-live-chat.md) — keep FSX’s native inbox and confirm authorized AtWassup conversation access; do not embed the provider login.
 - [WhatsApp PhonePe orders](whatsapp-phonepe-orders.md) — preserve FTW/PhonePe behavior and the user-approved open sender policy for the WhatsApp bot.
+- [WhatsApp category-first ordering](whatsapp-category-first-ordering.md) — browse by saved product category, offer one optional cutting method per line, and let customers add products before checkout.
 - [OpenAPI code generation and Zod 3](openapi-codegen-zod-v3.md) — inspect generated schemas for Zod 4-only methods and start the API after regeneration.
 - [Sub-hub menu shortcut routing](subhub-menu-shortcut.md) — keep each Sub Hub Dashboard button opening its menu admin; add a separate sidebar shortcut for Menu Management.
 - [Delivery-person role retirement](delivery-person-role-retirement.md) — exclude new assignments but preserve existing accounts and legacy delivery behavior.

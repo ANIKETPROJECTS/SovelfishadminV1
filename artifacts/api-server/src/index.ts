@@ -8,7 +8,7 @@ import {
 import { getSubHubDbConnection } from "./db/sub-hub-connections.js";
 import { runFtwPaymentLifecycleSweep } from "./services/ftw-order-lifecycle.js";
 import { runFtwPaymentWhatsAppSweep } from "./services/ftw-payment-whatsapp.js";
-import { runWhatsAppBotEventSweep, runWhatsAppCatalogSyncSweep } from "./services/whatsapp-order-bot.js";
+import { runWhatsAppBotEventSweep } from "./services/whatsapp-order-bot.js";
 
 /**
  * Background job: auto-set paymentMode="upi" and upiVariant="RZPAY" on
@@ -184,12 +184,6 @@ connectDB()
           logger.error({ err: e }, "WhatsApp bot event sweep failed")
         );
       }, 2_000);
-      runWhatsAppCatalogSyncSweep().catch(() => {});
-      setInterval(() => {
-        runWhatsAppCatalogSyncSweep().catch((e) =>
-          logger.error({ err: e }, "WhatsApp catalog sync sweep failed")
-        );
-      }, 5_000);
 
       // Migration: fix paid orders that still have dueAmount > 0 (old takeaway bug).
       fixPaidOrdersDueAmount().catch(() => {});
