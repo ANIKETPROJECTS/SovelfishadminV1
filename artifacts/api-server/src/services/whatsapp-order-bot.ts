@@ -16,6 +16,11 @@ import {
   normalizeWhatsAppNumber,
   parseMetaMessages,
 } from "./whatsapp-bot-core.mjs";
+import {
+  buildWhatsAppOrderFlowInitResponse,
+  buildWhatsAppOrderFlowInteractive,
+  sendWhatsAppOrderFlowOrFallback,
+} from "./whatsapp-order-flow-launch.mjs";
 import { applyOrderInventoryOnCreate, InsufficientStockError } from "../routes/inventory.js";
 import { syncOrderBankPayments } from "../routes/banking.js";
 import { FTW_PAYMENT_TIMEOUT_MINUTES } from "./ftw-order-lifecycle.js";
@@ -569,7 +574,7 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
   ) => initialOrderFlowData(flowToken, catalog, categoryPage, cart, values);
 
   if (action === "INIT") {
-    return { screen: "ORDER_ITEM", data: itemData() };
+    return buildWhatsAppOrderFlowInitResponse(itemData());
   }
   if (action !== "data_exchange") throw new Error("Unsupported WhatsApp Flow action.");
 
@@ -819,22 +824,22 @@ async function startOrderFlow(db: any, sender: string, session: BotSession, subH
   const message = session.orderType === "preorder" && session.preorderDate
     ? `Fill in your preorder for delivery on ${session.preorderDate}.`
     : "Fill in your order form. You can add several items before checkout.";
-  const result = await sendMetaWhatsAppInteractive(sender, {
-    type: "flow",
-    body: { text: message },
-    action: {
-      name: "flow",
-      parameters: {
-        flow_message_version: "3",
-        flow_id: flowId,
-        flow_cta: "Fill order form",
-        flow_token: flowToken,
-        flow_action: "data_exchange",
-        flow_action_payload: { screen: "ORDER_ITEM" },
-      },
+  await sendWhatsAppOrderFlowOrFallback({
+    sendFlow: () => sendMetaWhatsAppInteractive(
+      sender,
+      buildWhatsAppOrderFlowInteractive(message, flowId, flowToken),
+    ),
+    onFailure: (error) => {
+      logger.error({ error }, "[WhatsApp] Flow message failed; falling back to the chat product picker");
     },
+    fallback: () => showProducts(
+      db,
+      sender,
+      subHub,
+      session.orderType ?? "normal",
+      session.preorderDate,
+    ),
   });
-  if (!result.ok) throw new Error(result.error);
 }
 
 async function getSelectedSubHub(session: BotSession) {

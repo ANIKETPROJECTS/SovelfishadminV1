@@ -5,6 +5,7 @@ import {
   createPhonePeWebhookEventId,
   createWhatsAppMerchantOrderId,
   buildMetaWhatsAppInteractivePayload,
+  extractMetaWhatsAppSendError,
   normalizeIncomingCommand,
   normalizeWhatsAppNumber,
   parseMetaMessages,
@@ -226,6 +227,27 @@ test("Interactive WhatsApp button and list payloads enforce Meta row limits", ()
   });
   assert.equal(flowPayload.interactive.type, "flow");
   assert.equal(flowPayload.interactive.action.parameters.flow_id, "1234567890");
+  assert.equal("flow_action_payload" in flowPayload.interactive.action.parameters, false);
+  assert.throws(() => buildMetaWhatsAppInteractivePayload("919876543210", {
+    type: "flow",
+    body: { text: "Fill out your order" },
+    action: {
+      name: "flow",
+      parameters: {
+        flow_message_version: "3",
+        flow_id: "1234567890",
+        flow_cta: "Fill order form",
+        flow_token: "order-flow-token",
+        flow_action: "data_exchange",
+        flow_action_payload: { screen: "ORDER_ITEM" },
+      },
+    },
+  }), /must omit flow_action_payload/);
+  assert.equal(
+    extractMetaWhatsAppSendError({ error: { message: "Flow is not available for this phone" } }, 400),
+    "Flow is not available for this phone",
+  );
+  assert.equal(extractMetaWhatsAppSendError({ error: { code: 100 } }, 400), "Meta WhatsApp API returned HTTP 400");
   assert.throws(() => buildMetaWhatsAppInteractivePayload("919876543210", {
     type: "flow",
     body: { text: "Fill out your order" },

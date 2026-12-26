@@ -1,6 +1,9 @@
 import { logger as appLogger } from "../lib/logger.js";
 import { buildMetaWhatsAppTemplatePayload } from "./meta-whatsapp-template.mjs";
-import { buildMetaWhatsAppInteractivePayload } from "./whatsapp-bot-core.mjs";
+import {
+  buildMetaWhatsAppInteractivePayload,
+  extractMetaWhatsAppSendError,
+} from "./whatsapp-bot-core.mjs";
 
 const META_GRAPH_VERSION = process.env.META_WHATSAPP_GRAPH_API_VERSION || "v27.0";
 const META_TEMPLATE_LANGUAGE = process.env.META_WHATSAPP_TEMPLATE_LANGUAGE || "en_US";
@@ -124,14 +127,18 @@ export async function sendMetaWhatsAppInteractive(
     const messageId = String(responseData?.messages?.[0]?.id ?? "");
     if (!response.ok || !messageId) {
       const errorCode = String(responseData?.error?.code ?? `HTTP_${response.status}`).slice(0, 80);
-      logger.error({ httpStatus: response.status, errorCode }, "[WhatsApp bot] Interactive message send failed");
-      return { ok: false, error: "WhatsApp could not send the interactive message." };
+      const error = extractMetaWhatsAppSendError(responseData, response.status);
+      logger.error({ httpStatus: response.status, errorCode, error }, "[WhatsApp bot] Interactive message send failed");
+      return { ok: false, error };
     }
     return { ok: true, messageId };
   } catch (error) {
     const reason = (error as Error)?.name === "AbortError" ? "request timeout" : "request failure";
-    logger.error({ reason }, "[WhatsApp bot] Interactive message request failed");
-    return { ok: false, error: "WhatsApp could not send the interactive message." };
+    const message = (error as Error)?.name === "AbortError"
+      ? `Meta WhatsApp request timed out after ${SEND_TIMEOUT_MS}ms`
+      : String((error as Error)?.message ?? error).slice(0, 500);
+    logger.error({ reason, error: message }, "[WhatsApp bot] Interactive message request failed");
+    return { ok: false, error: message };
   } finally {
     clearTimeout(timeout);
   }

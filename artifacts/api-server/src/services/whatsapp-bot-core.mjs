@@ -207,6 +207,9 @@ export function buildMetaWhatsAppInteractivePayload(to, interactive) {
       !["navigate", "data_exchange"].includes(String(parameters.flow_action ?? ""))) {
       throw new Error("WhatsApp Flow messages need a valid Flow ID, version, button, token, and action.");
     }
+    if (parameters.flow_action === "data_exchange" && "flow_action_payload" in parameters) {
+      throw new Error("WhatsApp Flow data_exchange messages must omit flow_action_payload.");
+    }
   } else {
     throw new Error("Unsupported WhatsApp interactive message type.");
   }
@@ -233,4 +236,12 @@ export function createWhatsAppMerchantOrderId(dateString, suffix) {
 
 export function normalizeIncomingCommand(value) {
   return String(value ?? "").trim().toLocaleLowerCase("en-IN").replace(/\s+/g, " ");
+}
+
+export function extractMetaWhatsAppSendError(responseData, status) {
+  return String(
+    responseData?.error?.message ??
+    responseData?.error?.error_user_msg ??
+    `Meta WhatsApp API returned HTTP ${status}`,
+  ).trim().slice(0, 500);
 }

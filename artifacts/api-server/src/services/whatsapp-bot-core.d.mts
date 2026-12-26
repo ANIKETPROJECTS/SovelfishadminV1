@@ -23,3 +23,4 @@ export function buildMetaWhatsAppInteractivePayload(to: string, interactive: any
 export function createPhonePeWebhookEventId(rawBody: Buffer): string;
 export function createWhatsAppMerchantOrderId(dateString: string, suffix: string): string;
 export function normalizeIncomingCommand(value: unknown): string;
+export function extractMetaWhatsAppSendError(responseData: any, status: number): string;
