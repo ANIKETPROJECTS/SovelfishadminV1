@@ -492,16 +492,30 @@ async function getOrderFlowContext(db: any, flowToken: string) {
   return { session, subHub, catalog };
 }
 
-function initialOrderFlowData(flowToken: string, catalog: CatalogOption[], categoryPage = 0) {
+function initialOrderFlowData(
+  flowToken: string,
+  catalog: CatalogOption[],
+  categoryPage = 0,
+  cart: CartLine[] = [],
+  values: { category?: string; product?: string; cutting?: string; quantity?: string } = {},
+) {
   return {
     flow_token: flowToken,
     categories: flowCategories(catalog, categoryPage),
     category_page: categoryPage,
+    category_value: values.category ?? "",
     products: [],
     product_page: 0,
+    product_value: values.product ?? "",
     cutting_options: [],
+    cutting_value: values.cutting ?? "",
+    quantity_value: values.quantity ?? "",
     show_product: false,
     show_cutting: false,
+    show_continue: cart.length > 0,
+    continue_value: [],
+    cart_summary: cart.length > 0 ? flowCartSummary(cart, catalog) : "Your cart is empty.",
+    item_count: `${cart.length} / ${MAX_CART_LINES} item types`,
   };
 }
 
@@ -549,9 +563,14 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
   const { session, subHub, catalog } = await getOrderFlowContext(db, flowToken);
   const screen = String(payload?.screen ?? "");
   const data = payload?.data && typeof payload.data === "object" ? payload.data : {};
+  const cart = Array.isArray(session.cart) ? session.cart : [];
+  const itemData = (
+    categoryPage = 0,
+    values: { category?: string; product?: string; cutting?: string; quantity?: string } = {},
+  ) => initialOrderFlowData(flowToken, catalog, categoryPage, cart, values);
 
   if (action === "INIT") {
-    return { screen: "ORDER_ITEM", data: initialOrderFlowData(flowToken, catalog) };
+    return { screen: "ORDER_ITEM", data: itemData() };
   }
   if (action !== "data_exchange") throw new Error("Unsupported WhatsApp Flow action.");
 
@@ -564,17 +583,17 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
       category === "__flow_categories_previous__"
     ) {
       const page = Math.max(0, categoryPage + (category === "__flow_categories_next__" ? 1 : -1));
-      return { screen: "ORDER_ITEM", data: initialOrderFlowData(flowToken, catalog, page) };
+      return { screen: "ORDER_ITEM", data: itemData(page) };
     }
     const categoryOptions = flowCategories(catalog, categoryPage);
     const products = flowProducts(catalog, category);
     if (!categoryOptions.some((option) => option.id === category) || products.length === 0) {
-      return flowError("ORDER_ITEM", initialOrderFlowData(flowToken, catalog, categoryPage), "That category is no longer available. Choose another category.");
+      return flowError("ORDER_ITEM", itemData(categoryPage), "That category is no longer available. Choose another category.");
     }
     return {
       screen: "ORDER_ITEM",
       data: {
-        ...initialOrderFlowData(flowToken, catalog, categoryPage),
+        ...itemData(categoryPage, { category }),
         products,
         product_page: 0,
         show_product: true,
@@ -593,7 +612,7 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
       return {
         screen: "ORDER_ITEM",
         data: {
-          ...initialOrderFlowData(flowToken, catalog, categoryPage),
+            ...itemData(categoryPage, { category }),
           products: flowProducts(catalog, category, page),
           product_page: page,
           show_product: true,
@@ -605,17 +624,30 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
       String(item.category ?? "Other").toLocaleLowerCase("en-IN") === category.toLocaleLowerCase("en-IN"),
     );
     if (!option) {
-       return flowError("ORDER_ITEM", initialOrderFlowData(flowToken, catalog, categoryPage), "That item is no longer available. Choose another product.");
+       return flowError("ORDER_ITEM", itemData(categoryPage, { category }), "That item is no longer available. Choose another product.");
     }
     return {
       screen: "ORDER_ITEM",
       data: {
-        ...initialOrderFlowData(flowToken, catalog, categoryPage),
+        ...itemData(categoryPage, { category, product: option.optionKey }),
         products: flowProducts(catalog, category, productPage),
         product_page: productPage,
         cutting_options: flowCuttingMethods(option),
         show_product: true,
         show_cutting: option.cuttingMethods.length > 0,
+      },
+    };
+  }
+  if (screen === "ORDER_ITEM" && event === "continue_to_delivery") {
+    if (cart.length === 0) {
+      return flowError("ORDER_ITEM", itemData(), "Add at least one item before continuing.");
+    }
+    const areas = await getAreas(subHub);
+    return {
+      screen: "ORDER_DELIVERY",
+      data: {
+        flow_token: flowToken,
+        areas: flowChoices(areas.map((area) => ({ id: String(area.name), title: String(area.name) }))),
       },
     };
   }
@@ -629,8 +661,14 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
     );
     const quantity = Number(data.quantity);
     if (!option || !flowCategories(catalog, categoryPage).some((item) => item.id === category)) {
-      return flowError("ORDER_ITEM", initialOrderFlowData(flowToken, catalog, categoryPage), "Choose a current category and product.");
+      return flowError("ORDER_ITEM", itemData(categoryPage), "Choose a current category and product.");
     }
+    const selectedValues = {
+      category,
+      product: option.optionKey,
+      cutting: String(data.cutting_method ?? ""),
+      quantity: String(data.quantity ?? ""),
+    };
     const validQuantity = option.allowDecimalQuantity
       ? Number.isFinite(quantity) && quantity >= 0.1 &&
         quantity <= Math.min(100, option.availableQuantity) &&
@@ -639,7 +677,7 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
         quantity <= Math.min(MAX_ORDER_QUANTITY, option.availableQuantity);
     if (!validQuantity) {
       return flowError("ORDER_ITEM", {
-        ...initialOrderFlowData(flowToken, catalog, categoryPage),
+        ...itemData(categoryPage, selectedValues),
         products: flowProducts(catalog, category, productPage),
         product_page: productPage,
         cutting_options: flowCuttingMethods(option),
@@ -654,7 +692,7 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
       : "";
     if (cuttingMethod && cuttingMethod !== "none" && !option.cuttingMethods.includes(cuttingMethod)) {
       return flowError("ORDER_ITEM", {
-        ...initialOrderFlowData(flowToken, catalog, categoryPage),
+        ...itemData(categoryPage, selectedValues),
         products: flowProducts(catalog, category, productPage),
         product_page: productPage,
         cutting_options: flowCuttingMethods(option),
@@ -662,8 +700,8 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
         show_cutting: option.cuttingMethods.length > 0,
       }, "Choose one of this product's current cutting methods, or No cutting.");
     }
-    const cart = Array.isArray(session.cart) ? structuredClone(session.cart) : [];
-    const cartLine = cart.find((line) =>
+    const updatedCart = structuredClone(cart);
+    const cartLine = updatedCart.find((line) =>
       line.optionKey === option.optionKey &&
       String(line.cuttingMethod ?? "") === (cuttingMethod === "none" ? "" : cuttingMethod),
     );
@@ -672,7 +710,7 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
       cartLine.quotedPrice = option.price;
       if (cartLine.quantity > option.availableQuantity) {
         return flowError("ORDER_ITEM", {
-          ...initialOrderFlowData(flowToken, catalog, categoryPage),
+          ...itemData(categoryPage, selectedValues),
           products: flowProducts(catalog, category, productPage),
           product_page: productPage,
           cutting_options: flowCuttingMethods(option),
@@ -680,52 +718,20 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
           show_cutting: option.cuttingMethods.length > 0,
         }, "That total quantity is above current stock. Enter a smaller quantity.");
       }
-    } else if (cart.length < MAX_CART_LINES) {
-      cart.push({
+    } else if (updatedCart.length < MAX_CART_LINES) {
+      updatedCart.push({
         optionKey: option.optionKey,
         quantity,
         quotedPrice: option.price,
         ...(cuttingMethod && cuttingMethod !== "none" ? { cuttingMethod } : {}),
       });
     } else {
-      return flowError("ORDER_ITEM", initialOrderFlowData(flowToken, catalog, categoryPage), "Your cart has reached its item limit.");
+      return flowError("ORDER_ITEM", itemData(categoryPage, selectedValues), "Your cart has reached its item limit.");
     }
-    await saveSession(db, String(session._id), { state: "flow_items", cart });
+    await saveSession(db, String(session._id), { state: "flow_items", cart: updatedCart });
     return {
-      screen: "ORDER_ITEM_ADDED",
-      data: {
-        flow_token: flowToken,
-        cart_summary: flowCartSummary(cart, catalog),
-        item_count: String(cart.length),
-      },
-    };
-  }
-  if (screen === "ORDER_ITEM_ADDED" && event === "item_continue") {
-    const cart = Array.isArray(session.cart) ? session.cart : [];
-    if (data.next_step === "add") {
-      if (cart.length >= MAX_CART_LINES) {
-        return flowError("ORDER_ITEM_ADDED", {
-          flow_token: flowToken,
-          cart_summary: flowCartSummary(cart, catalog),
-          item_count: String(cart.length),
-        }, "Your cart has reached its item limit. Continue to delivery details.");
-      }
-      return { screen: "ORDER_ITEM", data: initialOrderFlowData(flowToken, catalog) };
-    }
-    if (data.next_step !== "continue" || cart.length === 0) {
-      return flowError("ORDER_ITEM_ADDED", {
-        flow_token: flowToken,
-        cart_summary: flowCartSummary(cart, catalog),
-        item_count: String(cart.length),
-      }, "Add at least one item, or choose Continue to delivery.");
-    }
-    const areas = await getAreas(subHub);
-    return {
-      screen: "ORDER_DELIVERY",
-      data: {
-        flow_token: flowToken,
-        areas: flowChoices(areas.map((area) => ({ id: String(area.name), title: String(area.name) }))),
-      },
+      screen: "ORDER_ITEM",
+      data: initialOrderFlowData(flowToken, catalog, 0, updatedCart),
     };
   }
   if (screen === "ORDER_DELIVERY" && event === "delivery_submit") {

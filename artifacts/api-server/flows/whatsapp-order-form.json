@@ -2,8 +2,7 @@
   "version": "7.3",
   "data_api_version": "3.0",
   "routing_model": {
-    "ORDER_ITEM": ["ORDER_ITEM_ADDED"],
-    "ORDER_ITEM_ADDED": ["ORDER_ITEM", "ORDER_DELIVERY"],
+    "ORDER_ITEM": ["ORDER_DELIVERY"],
     "ORDER_DELIVERY": ["ORDER_REVIEW"],
     "ORDER_REVIEW": []
   },
@@ -26,6 +25,7 @@
           "__example__": [{ "id": "Fish", "title": "Fish", "description": "5 available items" }]
         },
         "category_page": { "type": "number", "__example__": 0 },
+        "category_value": { "type": "string", "__example__": "" },
         "products": {
           "type": "array",
           "items": {
@@ -39,6 +39,9 @@
           "__example__": [{ "id": "product-1", "title": "Fresh fish", "description": "In stock · ₹450 / kg" }]
         },
         "product_page": { "type": "number", "__example__": 0 },
+        "product_value": { "type": "string", "__example__": "" },
+        "cutting_value": { "type": "string", "__example__": "" },
+        "quantity_value": { "type": "string", "__example__": "" },
         "cutting_options": {
           "type": "array",
           "items": {
@@ -53,22 +56,43 @@
         },
         "show_product": { "type": "boolean", "__example__": false },
         "show_cutting": { "type": "boolean", "__example__": false },
+        "show_continue": { "type": "boolean", "__example__": false },
+        "continue_value": { "type": "array", "items": { "type": "string" }, "__example__": [] },
+        "cart_summary": { "type": "string", "__example__": "Your cart is empty." },
+        "item_count": { "type": "string", "__example__": "0 / 8 item types" },
         "error_message": { "type": "string", "__example__": "" }
       },
       "layout": {
         "type": "SingleColumnLayout",
         "children": [
           {
-            "type": "Form",
-            "name": "item_form",
-            "children": [
-              { "type": "TextBody", "text": "Choose a category and product, then set quantity and cutting if available." },
+            "type": "TextBody",
+            "text": "Your cart"
+          },
+          {
+            "type": "TextBody",
+            "text": "${data.item_count}"
+          },
+          {
+            "type": "TextBody",
+            "text": "${data.cart_summary}"
+          },
+          {
+            "type": "TextBody",
+            "text": "Choose a category and product, then set quantity and cutting if available. Add the item to keep shopping, or continue to delivery when your cart is ready."
+          },
+          {
+            "type": "TextBody",
+            "text": "${data.error_message}",
+            "visible": "`${data.error_message} != ''`"
+          },
               {
                 "type": "Dropdown",
                 "label": "Category",
                 "name": "category",
                 "required": true,
                 "data-source": "${data.categories}",
+                "init-value": "${data.category_value}",
                 "on-select-action": {
                   "name": "data_exchange",
                   "payload": {
@@ -85,6 +109,7 @@
                 "required": true,
                 "visible": "${data.show_product}",
                 "data-source": "${data.products}",
+                "init-value": "${data.product_value}",
                 "on-select-action": {
                   "name": "data_exchange",
                   "payload": {
@@ -102,7 +127,8 @@
                 "name": "cutting_method",
                 "required": false,
                 "visible": "${data.show_cutting}",
-                "data-source": "${data.cutting_options}"
+                "data-source": "${data.cutting_options}",
+                "init-value": "${data.cutting_value}"
               },
               {
                 "type": "TextInput",
@@ -110,9 +136,23 @@
                 "name": "quantity",
                 "required": true,
                 "input-type": "number",
+                "init-value": "${data.quantity_value}",
                 "helper-text": "Enter a whole number, or kg quantity when shown in kg."
-              }
-            ]
+              },
+          {
+            "type": "RadioButtonsGroup",
+            "label": "Ready to check out?",
+            "name": "continue_order",
+            "required": false,
+            "visible": "${data.show_continue}",
+            "data-source": [
+              { "id": "continue", "title": "Continue to delivery" }
+            ],
+            "init-value": "${data.continue_value}",
+            "on-select-action": {
+              "name": "data_exchange",
+              "payload": { "event": "continue_to_delivery" }
+            }
           },
           {
             "type": "Footer",
@@ -127,50 +167,6 @@
                 "product_page": "${data.product_page}",
                 "cutting_method": "${form.cutting_method}",
                 "quantity": "${form.quantity}"
-              }
-            }
-          }
-        ]
-      }
-    },
-    {
-      "id": "ORDER_ITEM_ADDED",
-      "title": "Your cart",
-      "data": {
-        "flow_token": { "type": "string", "__example__": "flow-token" },
-        "cart_summary": { "type": "string", "__example__": "Fresh fish × 2 kg — ₹900" },
-        "item_count": { "type": "string", "__example__": "1" },
-        "error_message": { "type": "string", "__example__": "" }
-      },
-      "layout": {
-        "type": "SingleColumnLayout",
-        "children": [
-          {
-            "type": "Form",
-            "name": "cart_form",
-            "children": [
-              { "type": "TextHeading", "text": "Added to your order" },
-              { "type": "TextBody", "text": "${data.cart_summary}" },
-              {
-                "type": "RadioButtonsGroup",
-                "label": "What would you like to do?",
-                "name": "next_step",
-                "required": true,
-                "data-source": [
-                  { "id": "add", "title": "Add another item" },
-                  { "id": "continue", "title": "Continue to delivery" }
-                ]
-              }
-            ]
-          },
-          {
-            "type": "Footer",
-            "label": "Continue",
-            "on-click-action": {
-              "name": "data_exchange",
-              "payload": {
-                "event": "item_continue",
-                "next_step": "${form.next_step}"
               }
             }
           }

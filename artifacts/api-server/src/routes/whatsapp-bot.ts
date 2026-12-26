@@ -9,6 +9,7 @@ import {
   decryptWhatsAppFlowRequest,
   encryptWhatsAppFlowResponse,
 } from "../services/whatsapp-flow-crypto.mjs";
+import { assertWhatsAppFlowResponseAllowed } from "../services/whatsapp-flow-routing.mjs";
 import {
   verifyMetaWebhookSignature,
   verifyPhonePeShaAuthorization,
@@ -67,7 +68,10 @@ router.post("/flow-endpoint", async (req: WebhookRequest, res) => {
   }
   try {
     const { data, aesKey, iv } = decryptWhatsAppFlowRequest(req.body, privateKey);
-    const response = await handleWhatsAppOrderFlowDataExchange(data);
+    const flowResponse = await handleWhatsAppOrderFlowDataExchange(data);
+    const response = data.action === "ping"
+      ? flowResponse
+      : assertWhatsAppFlowResponseAllowed(data, flowResponse);
     res.status(200).type("text/plain").send(encryptWhatsAppFlowResponse(response, aesKey, iv));
   } catch (error) {
     logger.warn({
