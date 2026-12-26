@@ -430,27 +430,42 @@ function flowChoices(options: Array<{ id: string; title: string; description?: s
     }));
 }
 
-function flowCategories(catalog: CatalogOption[]) {
+function flowCategories(catalog: CatalogOption[], requestedPage = 0) {
   const categories = getProductCategories(catalog);
-  return flowChoices(categories.map((category) => ({
+  const pageCount = Math.max(1, Math.ceil(categories.length / FLOW_DROPDOWN_PAGE_SIZE));
+  const page = Math.max(0, Math.min(pageCount - 1, Math.trunc(Number(requestedPage) || 0)));
+  const options: Array<{ id: string; title: string; description?: string }> =
+    categories.slice(page * FLOW_DROPDOWN_PAGE_SIZE, (page + 1) * FLOW_DROPDOWN_PAGE_SIZE).map((category) => ({
     id: category,
     title: category,
     description: `${catalog.filter((option) =>
       String(option.category ?? "Other").toLocaleLowerCase("en-IN") === category.toLocaleLowerCase("en-IN"),
     ).length} available items`,
-  })));
+  }));
+  if (page > 0) options.unshift({ id: "__flow_categories_previous__", title: "Previous categories" });
+  if (page < pageCount - 1) options.push({ id: "__flow_categories_next__", title: "More categories" });
+  return flowChoices(options);
 }
 
-function flowProducts(catalog: CatalogOption[], category: string) {
-  return flowChoices(catalog
+const FLOW_DROPDOWN_PAGE_SIZE = 180;
+
+function flowProducts(catalog: CatalogOption[], category: string, requestedPage = 0) {
+  const matches = catalog
     .filter((option) =>
       String(option.category ?? "Other").toLocaleLowerCase("en-IN") === category.toLocaleLowerCase("en-IN"),
-    )
+    );
+  const pageCount = Math.max(1, Math.ceil(matches.length / FLOW_DROPDOWN_PAGE_SIZE));
+  const page = Math.max(0, Math.min(pageCount - 1, Math.trunc(Number(requestedPage) || 0)));
+  const options: Array<{ id: string; title: string; description?: string }> =
+    matches.slice(page * FLOW_DROPDOWN_PAGE_SIZE, (page + 1) * FLOW_DROPDOWN_PAGE_SIZE)
     .map((option) => ({
       id: option.optionKey,
       title: option.name,
       description: catalogOptionDescription(option),
-    })));
+    }));
+  if (page > 0) options.unshift({ id: "__flow_products_previous__", title: "Previous products" });
+  if (page < pageCount - 1) options.push({ id: "__flow_products_next__", title: "More products" });
+  return flowChoices(options);
 }
 
 function flowCuttingMethods(option: CatalogOption) {
@@ -477,11 +492,13 @@ async function getOrderFlowContext(db: any, flowToken: string) {
   return { session, subHub, catalog };
 }
 
-function initialOrderFlowData(flowToken: string, catalog: CatalogOption[]) {
+function initialOrderFlowData(flowToken: string, catalog: CatalogOption[], categoryPage = 0) {
   return {
     flow_token: flowToken,
-    categories: flowCategories(catalog),
+    categories: flowCategories(catalog, categoryPage),
+    category_page: categoryPage,
     products: [],
+    product_page: 0,
     cutting_options: [],
     show_product: false,
     show_cutting: false,
@@ -541,33 +558,61 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
   const event = String(data.event ?? "");
   if (screen === "ORDER_ITEM" && event === "select_category") {
     const category = String(data.category ?? "").trim();
+    const categoryPage = Math.max(0, Number(data.category_page) || 0);
+    if (
+      category === "__flow_categories_next__" ||
+      category === "__flow_categories_previous__"
+    ) {
+      const page = Math.max(0, categoryPage + (category === "__flow_categories_next__" ? 1 : -1));
+      return { screen: "ORDER_ITEM", data: initialOrderFlowData(flowToken, catalog, page) };
+    }
+    const categoryOptions = flowCategories(catalog, categoryPage);
     const products = flowProducts(catalog, category);
-    if (!flowCategories(catalog).some((option) => option.id === category) || products.length === 0) {
-      return flowError("ORDER_ITEM", initialOrderFlowData(flowToken, catalog), "That category is no longer available. Choose another category.");
+    if (!categoryOptions.some((option) => option.id === category) || products.length === 0) {
+      return flowError("ORDER_ITEM", initialOrderFlowData(flowToken, catalog, categoryPage), "That category is no longer available. Choose another category.");
     }
     return {
       screen: "ORDER_ITEM",
       data: {
-        ...initialOrderFlowData(flowToken, catalog),
+        ...initialOrderFlowData(flowToken, catalog, categoryPage),
         products,
+        product_page: 0,
         show_product: true,
       },
     };
   }
   if (screen === "ORDER_ITEM" && event === "select_product") {
     const category = String(data.category ?? "").trim();
+    const categoryPage = Math.max(0, Number(data.category_page) || 0);
+    const productPage = Math.max(0, Number(data.product_page) || 0);
+    if (
+      data.product_key === "__flow_products_next__" ||
+      data.product_key === "__flow_products_previous__"
+    ) {
+      const page = Math.max(0, productPage + (data.product_key === "__flow_products_next__" ? 1 : -1));
+      return {
+        screen: "ORDER_ITEM",
+        data: {
+          ...initialOrderFlowData(flowToken, catalog, categoryPage),
+          products: flowProducts(catalog, category, page),
+          product_page: page,
+          show_product: true,
+        },
+      };
+    }
     const option = catalog.find((item) =>
       item.optionKey === String(data.product_key ?? "") &&
       String(item.category ?? "Other").toLocaleLowerCase("en-IN") === category.toLocaleLowerCase("en-IN"),
     );
     if (!option) {
-      return flowError("ORDER_ITEM", initialOrderFlowData(flowToken, catalog), "That item is no longer available. Choose another product.");
+       return flowError("ORDER_ITEM", initialOrderFlowData(flowToken, catalog, categoryPage), "That item is no longer available. Choose another product.");
     }
     return {
       screen: "ORDER_ITEM",
       data: {
-        ...initialOrderFlowData(flowToken, catalog),
-        products: flowProducts(catalog, category),
+        ...initialOrderFlowData(flowToken, catalog, categoryPage),
+        products: flowProducts(catalog, category, productPage),
+        product_page: productPage,
         cutting_options: flowCuttingMethods(option),
         show_product: true,
         show_cutting: option.cuttingMethods.length > 0,
@@ -576,13 +621,15 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
   }
   if (screen === "ORDER_ITEM" && event === "add_item") {
     const category = String(data.category ?? "").trim();
+    const categoryPage = Math.max(0, Number(data.category_page) || 0);
+    const productPage = Math.max(0, Number(data.product_page) || 0);
     const option = catalog.find((item) =>
       item.optionKey === String(data.product_key ?? "") &&
       String(item.category ?? "Other").toLocaleLowerCase("en-IN") === category.toLocaleLowerCase("en-IN"),
     );
     const quantity = Number(data.quantity);
-    if (!option || !flowCategories(catalog).some((item) => item.id === category)) {
-      return flowError("ORDER_ITEM", initialOrderFlowData(flowToken, catalog), "Choose a current category and product.");
+    if (!option || !flowCategories(catalog, categoryPage).some((item) => item.id === category)) {
+      return flowError("ORDER_ITEM", initialOrderFlowData(flowToken, catalog, categoryPage), "Choose a current category and product.");
     }
     const validQuantity = option.allowDecimalQuantity
       ? Number.isFinite(quantity) && quantity >= 0.1 &&
@@ -592,8 +639,9 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
         quantity <= Math.min(MAX_ORDER_QUANTITY, option.availableQuantity);
     if (!validQuantity) {
       return flowError("ORDER_ITEM", {
-        ...initialOrderFlowData(flowToken, catalog),
-        products: flowProducts(catalog, category),
+        ...initialOrderFlowData(flowToken, catalog, categoryPage),
+        products: flowProducts(catalog, category, productPage),
+        product_page: productPage,
         cutting_options: flowCuttingMethods(option),
         show_product: true,
         show_cutting: option.cuttingMethods.length > 0,
@@ -606,8 +654,9 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
       : "";
     if (cuttingMethod && cuttingMethod !== "none" && !option.cuttingMethods.includes(cuttingMethod)) {
       return flowError("ORDER_ITEM", {
-        ...initialOrderFlowData(flowToken, catalog),
-        products: flowProducts(catalog, category),
+        ...initialOrderFlowData(flowToken, catalog, categoryPage),
+        products: flowProducts(catalog, category, productPage),
+        product_page: productPage,
         cutting_options: flowCuttingMethods(option),
         show_product: true,
         show_cutting: option.cuttingMethods.length > 0,
@@ -623,8 +672,9 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
       cartLine.quotedPrice = option.price;
       if (cartLine.quantity > option.availableQuantity) {
         return flowError("ORDER_ITEM", {
-          ...initialOrderFlowData(flowToken, catalog),
-          products: flowProducts(catalog, category),
+          ...initialOrderFlowData(flowToken, catalog, categoryPage),
+          products: flowProducts(catalog, category, productPage),
+          product_page: productPage,
           cutting_options: flowCuttingMethods(option),
           show_product: true,
           show_cutting: option.cuttingMethods.length > 0,
@@ -638,7 +688,7 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
         ...(cuttingMethod && cuttingMethod !== "none" ? { cuttingMethod } : {}),
       });
     } else {
-      return flowError("ORDER_ITEM", initialOrderFlowData(flowToken, catalog), "Your cart has reached its item limit.");
+      return flowError("ORDER_ITEM", initialOrderFlowData(flowToken, catalog, categoryPage), "Your cart has reached its item limit.");
     }
     await saveSession(db, String(session._id), { state: "flow_items", cart });
     return {

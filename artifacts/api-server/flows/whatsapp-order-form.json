@@ -25,6 +25,7 @@
           },
           "__example__": [{ "id": "Fish", "title": "Fish", "description": "5 available items" }]
         },
+        "category_page": { "type": "number", "__example__": 0 },
         "products": {
           "type": "array",
           "items": {
@@ -37,6 +38,7 @@
           },
           "__example__": [{ "id": "product-1", "title": "Fresh fish", "description": "In stock · ₹450 / kg" }]
         },
+        "product_page": { "type": "number", "__example__": 0 },
         "cutting_options": {
           "type": "array",
           "items": {
@@ -69,7 +71,11 @@
                 "data-source": "${data.categories}",
                 "on-select-action": {
                   "name": "data_exchange",
-                  "payload": { "event": "select_category", "category": "${form.category}" }
+                  "payload": {
+                    "event": "select_category",
+                    "category": "${form.category}",
+                    "category_page": "${data.category_page}"
+                  }
                 }
               },
               {
@@ -84,7 +90,9 @@
                   "payload": {
                     "event": "select_product",
                     "category": "${form.category}",
-                    "product_key": "${form.product_key}"
+                    "product_key": "${form.product_key}",
+                    "category_page": "${data.category_page}",
+                    "product_page": "${data.product_page}"
                   }
                 }
               },
@@ -115,6 +123,8 @@
                 "event": "add_item",
                 "category": "${form.category}",
                 "product_key": "${form.product_key}",
+                "category_page": "${data.category_page}",
+                "product_page": "${data.product_page}",
                 "cutting_method": "${form.cutting_method}",
                 "quantity": "${form.quantity}"
               }
