@@ -2,6 +2,7 @@ export function verifyMetaWebhookSignature(rawBody: Buffer, signatureHeader: str
 export function phonePeShaAuthorization(username: string, password: string): string;
 export function verifyPhonePeShaAuthorization(header: string | undefined, username: string | undefined, password: string | undefined): boolean;
 export function normalizeWhatsAppNumber(value: unknown): string;
+export function resolveFreshStockSupportPhone(value: unknown): string;
 export function parseMetaMessages(payload: any): Array<{
   sender: string;
   messageId: string;

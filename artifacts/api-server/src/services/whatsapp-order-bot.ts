@@ -15,6 +15,7 @@ import {
   normalizeIncomingCommand,
   normalizeWhatsAppNumber,
   parseMetaMessages,
+  resolveFreshStockSupportPhone,
 } from "./whatsapp-bot-core.mjs";
 import {
   buildWhatsAppOrderFlowInitResponse,
@@ -1354,12 +1355,8 @@ async function handleMenuCommand(db: any, sender: string, text: string, location
           { id: "mode:preorder", title: "Preorder" },
         ]);
       } else if (["support:start", "2", "support", "staff"].includes(command)) {
-        const supportPhone = normalizeWhatsAppNumber(process.env.FRESHSTOCK_SUPPORT_PHONE_NUMBER);
-        if (!supportPhone) {
-          await sendText(sender, "Fresh Stock support contact is not configured yet. Please contact the store directly.");
-        } else {
-          await sendText(sender, `Fresh Stock support: +${supportPhone}\nYou can call or WhatsApp this number.`);
-        }
+        const supportPhone = resolveFreshStockSupportPhone(process.env.FRESHSTOCK_SUPPORT_PHONE_NUMBER);
+        await sendText(sender, `Fresh Stock support: +${supportPhone}\nYou can call or WhatsApp this number.`);
       } else {
         await sendButtons(sender, "Choose an option to continue.", [
           { id: "order:start", title: "I want to order" },

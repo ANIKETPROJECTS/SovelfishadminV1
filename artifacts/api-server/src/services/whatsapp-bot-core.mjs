@@ -26,6 +26,12 @@ export function normalizeWhatsAppNumber(value) {
   return String(value ?? "").replace(/\D/g, "");
 }
 
+export function resolveFreshStockSupportPhone(value) {
+  const configured = normalizeWhatsAppNumber(value);
+  if (!configured) return "919619590694";
+  return configured.length === 10 ? `91${configured}` : configured;
+}
+
 export function parseMetaMessages(payload) {
   const messages = [];
   for (const entry of payload?.entry ?? []) {

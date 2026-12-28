@@ -10,6 +10,7 @@ import {
   normalizeWhatsAppNumber,
   parseMetaMessages,
   phonePeShaAuthorization,
+  resolveFreshStockSupportPhone,
   verifyMetaWebhookSignature,
   verifyPhonePeShaAuthorization,
 } from "../src/services/whatsapp-bot-core.mjs";
@@ -32,6 +33,13 @@ test("PhonePe SHA webhook auth compares a computed dashboard credential digest",
   assert.equal(verifyPhonePeShaAuthorization(header, "test-user", "wrong-password"), false);
   assert.equal(verifyPhonePeShaAuthorization(`SHA256=${header}`, "test-user", "test-password"), true);
   assert.equal(verifyPhonePeShaAuthorization(undefined, "test-user", "test-password"), false);
+});
+
+test("WhatsApp staff contact uses the configured number or the Fresh Stock default", () => {
+  assert.equal(resolveFreshStockSupportPhone(undefined), "919619590694");
+  assert.equal(resolveFreshStockSupportPhone("9619590694"), "919619590694");
+  assert.equal(resolveFreshStockSupportPhone("+91 9619590694"), "919619590694");
+  assert.equal(resolveFreshStockSupportPhone("+44 7700 900123"), "447700900123");
 });
 
 test("Meta messages parse text and interactive selections without retaining unrelated events", () => {
