@@ -9,6 +9,7 @@ import { createPhonePePayment, getPhonePeOrderStatus } from "./phonepe.js";
 import { ensureCityAreasInitialized } from "./city-areas.mjs";
 import { sendMetaWhatsAppInteractive, sendMetaWhatsAppText } from "./meta-whatsapp-sender.js";
 import { buildWhatsAppCatalogOptions } from "./whatsapp-bot-catalog.mjs";
+import { readWhatsAppBotEnabled, writeWhatsAppBotEnabled } from "./whatsapp-bot-settings.mjs";
 import {
   createPhonePeWebhookEventId,
   createWhatsAppMerchantOrderId,
@@ -1899,6 +1900,7 @@ async function applyPhonePeStatus(db: any, order: any, status: any): Promise<boo
 }
 
 async function processMetaEvent(db: any, event: any) {
+  if (!(await readWhatsAppBotEnabled(collection(db, "whatsapp_bot_settings")))) return;
   if (event.flowSubmission) {
     await processWhatsAppFlowSubmission(db, String(event.sender), event.flowSubmission);
     return;
@@ -2023,12 +2025,13 @@ export async function runWhatsAppBotEventSweep(): Promise<void> {
 }
 
 export async function enqueueMetaWebhookPayload(payload: any): Promise<number> {
+  const db = await orderDatabase();
+  if (!(await readWhatsAppBotEnabled(collection(db, "whatsapp_bot_settings")))) return 0;
   const expectedPhoneNumberId = String(process.env.META_WHATSAPP_PHONE_NUMBER_ID ?? "");
   const messages = parseMetaMessages(payload).filter((message) =>
     !expectedPhoneNumberId || message.phoneNumberId === expectedPhoneNumberId,
   );
   if (messages.length === 0) return 0;
-  const db = await orderDatabase();
   const events = collection(db, "whatsapp_bot_events");
   let inserted = 0;
   for (const message of messages) {
@@ -2050,6 +2053,16 @@ export async function enqueueMetaWebhookPayload(payload: any): Promise<number> {
     }
   }
   return inserted;
+}
+
+export async function getWhatsAppOrderBotEnabled(): Promise<boolean> {
+  const db = await orderDatabase();
+  return readWhatsAppBotEnabled(collection(db, "whatsapp_bot_settings"));
+}
+
+export async function setWhatsAppOrderBotEnabled(enabled: boolean): Promise<boolean> {
+  const db = await orderDatabase();
+  return writeWhatsAppBotEnabled(collection(db, "whatsapp_bot_settings"), enabled);
 }
 
 export async function enqueuePhonePeWebhookPayload(payload: any, rawBody: Buffer): Promise<void> {

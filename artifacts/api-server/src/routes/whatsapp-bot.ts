@@ -2,8 +2,10 @@ import { Router, type Request } from "express";
 import {
   enqueueMetaWebhookPayload,
   enqueuePhonePeWebhookPayload,
+  getWhatsAppOrderBotEnabled,
   handleWhatsAppOrderFlowDataExchange,
   refreshPhonePeOrder,
+  setWhatsAppOrderBotEnabled,
 } from "../services/whatsapp-order-bot.js";
 import {
   decryptWhatsAppFlowRequest,
@@ -15,10 +17,36 @@ import {
   verifyPhonePeShaAuthorization,
 } from "../services/whatsapp-bot-core.mjs";
 import { logger } from "../lib/logger.js";
+import { requireAuth, requireMasterAdmin } from "../middlewares/auth.js";
 
 type WebhookRequest = Request & { rawBody?: Buffer };
 
 const router = Router();
+
+router.get("/bot-status", requireAuth as any, requireMasterAdmin as any, async (_req, res) => {
+  try {
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ enabled: await getWhatsAppOrderBotEnabled() });
+  } catch (error) {
+    logger.error({ error: String((error as Error)?.message ?? "Unknown error") }, "Could not read WhatsApp bot status");
+    res.status(503).json({ error: "Could not read WhatsApp bot status" });
+  }
+});
+
+router.put("/bot-status", requireAuth as any, requireMasterAdmin as any, async (req, res) => {
+  if (typeof req.body?.enabled !== "boolean") {
+    res.status(400).json({ error: "enabled must be a boolean" });
+    return;
+  }
+  try {
+    const enabled = await setWhatsAppOrderBotEnabled(req.body.enabled);
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ enabled });
+  } catch (error) {
+    logger.error({ error: String((error as Error)?.message ?? "Unknown error") }, "Could not update WhatsApp bot status");
+    res.status(503).json({ error: "Could not update WhatsApp bot status" });
+  }
+});
 
 router.get("/webhook", (req, res) => {
   const verifyToken = process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN;
