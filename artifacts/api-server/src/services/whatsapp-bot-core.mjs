@@ -244,6 +244,20 @@ export function normalizeIncomingCommand(value) {
   return String(value ?? "").trim().toLocaleLowerCase("en-IN").replace(/\s+/g, " ");
 }
 
+export function isWhatsAppStaffHandoffCommand(value) {
+  return new Set([
+    "support:start",
+    "support",
+    "staff",
+    "connect with staff",
+    "connect staff",
+    "talk to staff",
+    "contact staff",
+    "human",
+    "agent",
+  ]).has(normalizeIncomingCommand(value));
+}
+
 export function extractMetaWhatsAppSendError(responseData, status) {
   return String(
     responseData?.error?.message ??

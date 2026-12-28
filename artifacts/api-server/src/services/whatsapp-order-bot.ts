@@ -17,6 +17,7 @@ import {
 import {
   createPhonePeWebhookEventId,
   createWhatsAppMerchantOrderId,
+  isWhatsAppStaffHandoffCommand,
   normalizeIncomingCommand,
   normalizeWhatsAppNumber,
   parseMetaMessages,
@@ -1325,8 +1326,22 @@ async function renderMainMenu(db: any, sender: string) {
   ]);
 }
 
+async function connectWithStaff(db: any, sender: string) {
+  await saveSession(db, sender, {
+    state: "main_menu",
+    cart: [],
+    flowUsedAt: new Date(),
+  });
+  const supportPhone = resolveFreshStockSupportPhone(process.env.FRESHSTOCK_SUPPORT_PHONE_NUMBER);
+  await sendText(sender, `Fresh Stock support: +${supportPhone}\nYou can call or WhatsApp this number.`);
+}
+
 async function handleMenuCommand(db: any, sender: string, text: string, location?: any) {
   const command = normalizeIncomingCommand(text);
+  if (isWhatsAppStaffHandoffCommand(command)) {
+    await connectWithStaff(db, sender);
+    return;
+  }
   if (["menu", "start", "hi", "hello", "hey"].includes(command)) {
     await renderMainMenu(db, sender);
     return;
@@ -1382,10 +1397,10 @@ async function handleMenuCommand(db: any, sender: string, text: string, location
         await sendButtons(sender, "Choose what kind of delivery order to place.", [
           { id: "mode:normal", title: "Regular order" },
           { id: "mode:preorder", title: "Preorder" },
+          { id: "support:start", title: "Connect with staff" },
         ]);
-      } else if (["support:start", "2", "support", "staff"].includes(command)) {
-        const supportPhone = resolveFreshStockSupportPhone(process.env.FRESHSTOCK_SUPPORT_PHONE_NUMBER);
-        await sendText(sender, `Fresh Stock support: +${supportPhone}\nYou can call or WhatsApp this number.`);
+      } else if (command === "2") {
+        await connectWithStaff(db, sender);
       } else {
         await sendButtons(sender, "Choose an option to continue.", [
           { id: "order:start", title: "I want to order" },

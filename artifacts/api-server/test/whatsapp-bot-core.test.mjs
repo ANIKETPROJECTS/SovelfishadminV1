@@ -6,6 +6,7 @@ import {
   createWhatsAppMerchantOrderId,
   buildMetaWhatsAppInteractivePayload,
   extractMetaWhatsAppSendError,
+  isWhatsAppStaffHandoffCommand,
   normalizeIncomingCommand,
   normalizeWhatsAppNumber,
   parseMetaMessages,
@@ -40,6 +41,14 @@ test("WhatsApp staff contact uses the configured number or the Fresh Stock defau
   assert.equal(resolveFreshStockSupportPhone("9619590694"), "919619590694");
   assert.equal(resolveFreshStockSupportPhone("+91 9619590694"), "919619590694");
   assert.equal(resolveFreshStockSupportPhone("+44 7700 900123"), "447700900123");
+});
+
+test("staff handoff commands are recognized independently of the current order step", () => {
+  for (const command of ["support:start", "support", "staff", "Connect with staff", "talk to staff"]) {
+    assert.equal(isWhatsAppStaffHandoffCommand(command), true, command);
+  }
+  assert.equal(isWhatsAppStaffHandoffCommand("2"), false);
+  assert.equal(isWhatsAppStaffHandoffCommand("preorder"), false);
 });
 
 test("Meta messages parse text and interactive selections without retaining unrelated events", () => {
