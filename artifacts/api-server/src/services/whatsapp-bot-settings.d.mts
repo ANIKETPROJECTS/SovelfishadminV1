@@ -12,3 +12,10 @@ export function writeWhatsAppBotEnabled(
   },
   enabled: boolean,
 ): Promise<boolean>;
+
+export function runIfWhatsAppBotEnabled(
+  settings: {
+    findOne(query: { _id: string }): Promise<{ enabled?: unknown } | null>;
+  },
+  action: () => unknown | Promise<unknown>,
+): Promise<boolean>;

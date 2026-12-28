@@ -62,6 +62,7 @@ test("maps inbound text and media messages without changing provider IDs", () =>
     createdAt: "2026-12-24T08:30:00.000Z",
   });
   assert.equal(text.id, "message-1");
+  assert.equal(text.direction, "INBOUND");
   assert.equal(text.from, "customer");
   assert.deepEqual(text.text, { body: "Hello" });
   assert.equal(text.status, "delivered");
@@ -76,6 +77,7 @@ test("maps inbound text and media messages without changing provider IDs", () =>
     mediaUrl: { url: "https://media.example.test/image.jpg" },
   });
   assert.equal(image.type, "image");
+  assert.equal(image.direction, "OUTBOUND");
   assert.equal(image.from, undefined);
   assert.deepEqual(image.image, {
     id: "media-1",
@@ -83,4 +85,12 @@ test("maps inbound text and media messages without changing provider IDs", () =>
     filename: undefined,
     caption: "See this",
   });
+});
+
+test("maps provider direction aliases and explicit sender flags to chat sides", () => {
+  assert.equal(mapAtWassupMessage({ direction: "incoming" }).direction, "INBOUND");
+  assert.equal(mapAtWassupMessage({ direction: "outgoing" }).direction, "OUTBOUND");
+  assert.equal(mapAtWassupMessage({ message_direction: "received" }).direction, "INBOUND");
+  assert.equal(mapAtWassupMessage({ fromMe: true }).direction, "OUTBOUND");
+  assert.equal(mapAtWassupMessage({ is_inbound: true }).direction, "INBOUND");
 });

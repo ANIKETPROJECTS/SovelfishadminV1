@@ -29,6 +29,18 @@ export interface LiveChatContact {
 export interface AtWassupMessage {
   id: string;
   direction?: string;
+  messageDirection?: string;
+  message_direction?: string;
+  fromMe?: boolean;
+  from_me?: boolean;
+  isOutbound?: boolean;
+  is_outbound?: boolean;
+  isOutgoing?: boolean;
+  is_outgoing?: boolean;
+  isInbound?: boolean;
+  is_inbound?: boolean;
+  isIncoming?: boolean;
+  is_incoming?: boolean;
   body?: string;
   type?: string;
   mediaType?: string;
@@ -48,4 +60,17 @@ export function buildAtWassupUrl(
   query?: Record<string, string | number | undefined | null>,
 ): URL;
 export function mapAtWassupConversation(value: unknown): LiveChatContact;
-export function mapAtWassupMessage(value: unknown): Record<string, unknown>;
+export function mapAtWassupMessage(value: unknown): {
+  id: string;
+  timestamp: string;
+  direction: "INBOUND" | "OUTBOUND";
+  type?: string;
+  status?: string;
+  from?: string;
+  text?: { body: string };
+  image?: Record<string, unknown>;
+  video?: Record<string, unknown>;
+  audio?: Record<string, unknown>;
+  document?: Record<string, unknown>;
+  sticker?: Record<string, unknown>;
+};

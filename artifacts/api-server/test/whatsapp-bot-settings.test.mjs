@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readWhatsAppBotEnabled, writeWhatsAppBotEnabled } from "../src/services/whatsapp-bot-settings.mjs";
+import {
+  readWhatsAppBotEnabled,
+  runIfWhatsAppBotEnabled,
+  writeWhatsAppBotEnabled,
+} from "../src/services/whatsapp-bot-settings.mjs";
 
 function fakeSettingsCollection(initial = null) {
   let document = initial;
@@ -32,4 +36,15 @@ test("WhatsApp order bot setting persists both off and on states", async () => {
 
 test("WhatsApp order bot setting rejects non-boolean values", async () => {
   await assert.rejects(writeWhatsAppBotEnabled(fakeSettingsCollection(), "off"), /must be a boolean/);
+});
+
+test("bot replies are skipped when the persisted setting is off", async () => {
+  let sends = 0;
+  const settings = fakeSettingsCollection({ _id: "order_bot", enabled: false });
+
+  assert.equal(await runIfWhatsAppBotEnabled(settings, async () => { sends++; }), false);
+  assert.equal(sends, 0);
+  await writeWhatsAppBotEnabled(settings, true);
+  assert.equal(await runIfWhatsAppBotEnabled(settings, async () => { sends++; }), true);
+  assert.equal(sends, 1);
 });

@@ -84,6 +84,7 @@ interface Contact {
 interface Message {
   id: string;
   timestamp: string;
+  direction?: "INBOUND" | "OUTBOUND";
   template?: string;
   status?: string;
   type?: string;
@@ -344,7 +345,9 @@ function MediaPreview({ msg }: { msg: Message }) {
 }
 
 function MessageBubble({ msg, contactName, templateMap = {} }: { msg: Message; contactName: string; templateMap?: Record<string, string> }) {
-  const isInbound = !!msg.from || !!msg.from_user_id;
+  const isInbound = msg.direction
+    ? msg.direction === "INBOUND"
+    : !!msg.from || !!msg.from_user_id;
   const isTemplate = !!msg.template && !msg.from;
   const hasMedia = !!getMediaKind(msg);
   const time = formatFullTime(msg.timestamp);
@@ -476,6 +479,16 @@ export default function LiveChatPage() {
       variant: "destructive",
     }),
   });
+  const botStatusLabel = botStatusQuery.isLoading
+    ? "Bot…"
+    : botStatusQuery.isError || typeof botStatusQuery.data?.enabled !== "boolean"
+      ? "Bot unavailable"
+      : `Bot ${botStatusQuery.data.enabled ? "On" : "Off"}`;
+  const botStatusTitle = botStatusQuery.data
+    ? botStatusQuery.data.enabled
+      ? "Turn off the WhatsApp order bot"
+      : "Turn on the WhatsApp order bot"
+    : "Could not load the WhatsApp order bot status";
 
   // ── Templates (fetch once for body text lookup) ───────────────────────────
   const { data: templatesList = [], isLoading: loadingTemplates } = useQuery<{
@@ -690,9 +703,9 @@ export default function LiveChatPage() {
               <button
                 type="button"
                 onClick={() => botStatusMutation.mutate(!botStatusQuery.data?.enabled)}
-                disabled={botStatusQuery.isLoading || botStatusQuery.isError || botStatusMutation.isPending}
+                disabled={botStatusQuery.isLoading || botStatusQuery.isError || !botStatusQuery.data || botStatusMutation.isPending}
                 aria-pressed={botStatusQuery.data?.enabled ?? false}
-                title={botStatusQuery.data?.enabled ? "Turn off the WhatsApp order bot" : "Turn on the WhatsApp order bot"}
+                title={botStatusTitle}
                 className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                   botStatusQuery.data?.enabled
                     ? "bg-green-50 text-green-700 hover:bg-green-100"
@@ -701,7 +714,7 @@ export default function LiveChatPage() {
                 data-testid="whatsapp-order-bot-toggle"
               >
                 <Power className="h-3 w-3" />
-                {botStatusQuery.isLoading ? "Bot…" : `Bot ${botStatusQuery.data?.enabled ? "On" : "Off"}`}
+                {botStatusLabel}
               </button>
               <button onClick={() => refetchContacts()} disabled={fetchingContacts}
                 className="p-1.5 rounded-full hover:bg-gray-100" title="Refresh">

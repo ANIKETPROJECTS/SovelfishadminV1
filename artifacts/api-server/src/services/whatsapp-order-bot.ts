@@ -9,7 +9,11 @@ import { createPhonePePayment, getPhonePeOrderStatus } from "./phonepe.js";
 import { ensureCityAreasInitialized } from "./city-areas.mjs";
 import { sendMetaWhatsAppInteractive, sendMetaWhatsAppText } from "./meta-whatsapp-sender.js";
 import { buildWhatsAppCatalogOptions } from "./whatsapp-bot-catalog.mjs";
-import { readWhatsAppBotEnabled, writeWhatsAppBotEnabled } from "./whatsapp-bot-settings.mjs";
+import {
+  readWhatsAppBotEnabled,
+  runIfWhatsAppBotEnabled,
+  writeWhatsAppBotEnabled,
+} from "./whatsapp-bot-settings.mjs";
 import {
   createPhonePeWebhookEventId,
   createWhatsAppMerchantOrderId,
@@ -130,9 +134,23 @@ async function saveSession(db: any, sender: string, patch: Partial<BotSession>) 
   );
 }
 
-async function sendText(sender: string, text: string) {
-  const result = await sendMetaWhatsAppText(sender, text);
-  if (!result.ok) throw new Error(result.error);
+async function isWhatsAppOrderBotEnabled() {
+  const db = await orderDatabase();
+  return readWhatsAppBotEnabled(collection(db, "whatsapp_bot_settings"));
+}
+
+async function runIfOrderBotEnabled(action: () => Promise<unknown>) {
+  const db = await orderDatabase();
+  return runIfWhatsAppBotEnabled(collection(db, "whatsapp_bot_settings"), action);
+}
+
+async function sendText(sender: string, text: string, options: { allowWhenBotOff?: boolean } = {}) {
+  const send = async () => {
+    const result = await sendMetaWhatsAppText(sender, text);
+    if (!result.ok) throw new Error(result.error);
+  };
+  if (options.allowWhenBotOff) await send();
+  else await runIfOrderBotEnabled(send);
 }
 
 async function syncCompletedOrderPayment(orders: any, orderId: any) {
@@ -217,14 +235,16 @@ function truncateText(value: string, limit: number): string {
 }
 
 async function sendButtons(sender: string, text: string, buttons: Array<{ id: string; title: string }>) {
-  const result = await sendMetaWhatsAppInteractive(sender, {
-    type: "button",
-    body: { text },
-    action: {
-      buttons: buttons.map(({ id, title }) => ({ type: "reply", reply: { id, title } })),
-    },
+  await runIfOrderBotEnabled(async () => {
+    const result = await sendMetaWhatsAppInteractive(sender, {
+      type: "button",
+      body: { text },
+      action: {
+        buttons: buttons.map(({ id, title }) => ({ type: "reply", reply: { id, title } })),
+      },
+    });
+    if (!result.ok) throw new Error(result.error);
   });
-  if (!result.ok) throw new Error(result.error);
 }
 
 async function sendList(
@@ -233,15 +253,17 @@ async function sendList(
   button: string,
   rows: Array<{ id: string; title: string; description?: string }>,
 ) {
-  const result = await sendMetaWhatsAppInteractive(sender, {
-    type: "list",
-    body: { text },
-    action: {
-      button,
-      sections: [{ title: "Options", rows }],
-    },
+  await runIfOrderBotEnabled(async () => {
+    const result = await sendMetaWhatsAppInteractive(sender, {
+      type: "list",
+      body: { text },
+      action: {
+        button,
+        sections: [{ title: "Options", rows }],
+      },
+    });
+    if (!result.ok) throw new Error(result.error);
   });
-  if (!result.ok) throw new Error(result.error);
 }
 
 function catalogOptionDescription(option: CatalogOption): string {
@@ -807,6 +829,7 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
 }
 
 async function startOrderFlow(db: any, sender: string, session: BotSession, subHub: any) {
+  if (!(await isWhatsAppOrderBotEnabled())) return;
   const flowId = String(process.env.META_WHATSAPP_ORDER_FLOW_ID ?? "").trim();
   const privateKey = String(process.env.META_WHATSAPP_FLOW_PRIVATE_KEY ?? "").trim();
   if (!flowId || !privateKey) {
@@ -827,10 +850,15 @@ async function startOrderFlow(db: any, sender: string, session: BotSession, subH
     ? `Fill in your preorder for delivery on ${session.preorderDate}.`
     : "Fill in your order form. You can add several items before checkout.";
   await sendWhatsAppOrderFlowOrFallback({
-    sendFlow: () => sendMetaWhatsAppInteractive(
-      sender,
-      buildWhatsAppOrderFlowInteractive(message, flowId, flowToken),
-    ),
+    sendFlow: async () => {
+      if (!(await isWhatsAppOrderBotEnabled())) {
+        return { ok: true, error: "Order bot was switched off before sending." } as any;
+      }
+      return sendMetaWhatsAppInteractive(
+        sender,
+        buildWhatsAppOrderFlowInteractive(message, flowId, flowToken),
+      );
+    },
     onFailure: (error) => {
       logger.error({ error }, "[WhatsApp] Flow message failed; falling back to the chat product picker");
     },
@@ -1900,7 +1928,10 @@ async function applyPhonePeStatus(db: any, order: any, status: any): Promise<boo
 }
 
 async function processMetaEvent(db: any, event: any) {
-  if (!(await readWhatsAppBotEnabled(collection(db, "whatsapp_bot_settings")))) return;
+  if (!(await readWhatsAppBotEnabled(collection(db, "whatsapp_bot_settings")))) {
+    logger.info({ eventId: String(event._id ?? "") }, "WhatsApp order bot is off; ignored inbound message");
+    return;
+  }
   if (event.flowSubmission) {
     await processWhatsAppFlowSubmission(db, String(event.sender), event.flowSubmission);
     return;
@@ -1946,9 +1977,9 @@ async function processPhonePeEvent(db: any, event: any) {
   const changed = await applyPhonePeStatus(db, order, status);
   if (!changed) return;
   if (String(status.state).toUpperCase() === "COMPLETED") {
-    await sendText(String(order.phone ?? ""), `Payment confirmed for ${order.orderId}. Fresh Stock has received it.`);
+    await sendText(String(order.phone ?? ""), `Payment confirmed for ${order.orderId}. Fresh Stock has received it.`, { allowWhenBotOff: true });
   } else if (String(status.state).toUpperCase() === "FAILED") {
-    await sendText(String(order.phone ?? ""), `PhonePe reports that payment for ${order.orderId} failed. The order will follow the normal failed-payment cleanup.`);
+    await sendText(String(order.phone ?? ""), `PhonePe reports that payment for ${order.orderId} failed. The order will follow the normal failed-payment cleanup.`, { allowWhenBotOff: true });
   }
 }
 

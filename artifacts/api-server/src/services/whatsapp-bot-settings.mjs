@@ -16,3 +16,9 @@ export async function writeWhatsAppBotEnabled(settings, enabled) {
   );
   return enabled;
 }
+
+export async function runIfWhatsAppBotEnabled(settings, action) {
+  if (!(await readWhatsAppBotEnabled(settings))) return false;
+  await action();
+  return true;
+}

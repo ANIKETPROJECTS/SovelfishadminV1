@@ -52,6 +52,35 @@ export function mapAtWassupConversation(value) {
   };
 }
 
+function getMessageDirection(message) {
+  const outboundFlags = [
+    message.fromMe,
+    message.from_me,
+    message.isOutbound,
+    message.is_outbound,
+    message.isOutgoing,
+    message.is_outgoing,
+  ];
+  for (const flag of outboundFlags) {
+    if (typeof flag === "boolean") return flag ? "OUTBOUND" : "INBOUND";
+  }
+
+  const inboundFlags = [message.isInbound, message.is_inbound, message.isIncoming, message.is_incoming];
+  for (const flag of inboundFlags) {
+    if (typeof flag === "boolean") return flag ? "INBOUND" : "OUTBOUND";
+  }
+
+  const raw = message.direction ?? message.messageDirection ?? message.message_direction;
+  const direction = String(raw ?? "").trim().toUpperCase().replace(/[\s-]+/g, "_");
+  if (["INBOUND", "INCOMING", "RECEIVED", "RECEIVE", "CUSTOMER"].includes(direction)) {
+    return "INBOUND";
+  }
+  if (["OUTBOUND", "OUTGOING", "SENT", "SEND", "BUSINESS", "AGENT", "STAFF"].includes(direction)) {
+    return "OUTBOUND";
+  }
+  return "OUTBOUND";
+}
+
 export function mapAtWassupMessage(value) {
   const message = value && typeof value === "object" ? value : {};
   const mediaType = String(message.mediaType ?? "").toLowerCase();
@@ -59,12 +88,14 @@ export function mapAtWassupMessage(value) {
   const type = mediaType || (fallbackType === "media" ? "" : fallbackType);
   const body = typeof message.body === "string" ? message.body : "";
   const id = String(message.id ?? "");
+  const direction = getMessageDirection(message);
   const mapped = {
     id,
     timestamp: String(message.createdAt ?? message.sentAt ?? message.deliveredAt ?? ""),
     type: type || undefined,
     status: String(message.status ?? "").toLowerCase() || undefined,
-    from: String(message.direction ?? "").toUpperCase() === "INBOUND" ? "customer" : undefined,
+    direction,
+    from: direction === "INBOUND" ? "customer" : undefined,
     text: body ? { body } : undefined,
   };
 
