@@ -145,13 +145,12 @@ async function runIfOrderBotEnabled(action: () => Promise<unknown>) {
   return runIfWhatsAppBotEnabled(collection(db, "whatsapp_bot_settings"), action);
 }
 
-async function sendText(sender: string, text: string, options: { allowWhenBotOff?: boolean } = {}) {
+async function sendText(sender: string, text: string) {
   const send = async () => {
     const result = await sendMetaWhatsAppText(sender, text);
     if (!result.ok) throw new Error(result.error);
   };
-  if (options.allowWhenBotOff) await send();
-  else await runIfOrderBotEnabled(send);
+  await runIfOrderBotEnabled(send);
 }
 
 async function syncCompletedOrderPayment(orders: any, orderId: any) {
@@ -584,6 +583,9 @@ function validateFlowDeliveryData(data: Record<string, any>, areas: any[]) {
 export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
   const action = String(payload?.action ?? "");
   if (action === "ping") return { version: "3.0", data: { status: "active" } };
+  if (!(await isWhatsAppOrderBotEnabled())) {
+    throw new Error("WhatsApp order bot is turned off.");
+  }
   if (String(payload?.version ?? "") !== "3.0") {
     throw new Error("Unsupported WhatsApp Flow data-exchange version.");
   }
@@ -1992,9 +1994,9 @@ async function processPhonePeEvent(db: any, event: any) {
   const changed = await applyPhonePeStatus(db, order, status);
   if (!changed) return;
   if (String(status.state).toUpperCase() === "COMPLETED") {
-    await sendText(String(order.phone ?? ""), `Payment confirmed for ${order.orderId}. Fresh Stock has received it.`, { allowWhenBotOff: true });
+    await sendText(String(order.phone ?? ""), `Payment confirmed for ${order.orderId}. Fresh Stock has received it.`);
   } else if (String(status.state).toUpperCase() === "FAILED") {
-    await sendText(String(order.phone ?? ""), `PhonePe reports that payment for ${order.orderId} failed. The order will follow the normal failed-payment cleanup.`, { allowWhenBotOff: true });
+    await sendText(String(order.phone ?? ""), `PhonePe reports that payment for ${order.orderId} failed. The order will follow the normal failed-payment cleanup.`);
   }
 }
 

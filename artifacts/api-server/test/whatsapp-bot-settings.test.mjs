@@ -48,3 +48,13 @@ test("bot replies are skipped when the persisted setting is off", async () => {
   assert.equal(await runIfWhatsAppBotEnabled(settings, async () => { sends++; }), true);
   assert.equal(sends, 1);
 });
+
+test("automated reply attempts stay blocked while the bot is off", async () => {
+  let sends = 0;
+  const settings = fakeSettingsCollection({ _id: "order_bot", enabled: false });
+  const sendAutomatedReply = () => runIfWhatsAppBotEnabled(settings, async () => { sends++; });
+
+  assert.equal(await sendAutomatedReply(), false);
+  assert.equal(await sendAutomatedReply(), false);
+  assert.equal(sends, 0);
+});
