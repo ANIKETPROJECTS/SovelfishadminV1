@@ -7,9 +7,8 @@ import {
   WHATSAPP_ORDER_FLOW_ROUTING_MODEL,
 } from "../src/services/whatsapp-flow-routing.mjs";
 import {
-  buildWhatsAppFlowAreaPage,
-  WHATSAPP_FLOW_AREA_PAGE_SIZE,
-} from "../src/services/whatsapp-flow-area-options.mjs";
+  getWhatsAppFlowAreaGroupChoices,
+} from "../src/services/whatsapp-flow-area-groups.mjs";
 
 const flow = JSON.parse(readFileSync(
   new URL("../flows/whatsapp-order-form.json", import.meta.url),
@@ -99,27 +98,35 @@ test("ORDER_ITEM shows the cart, omits quantity input, and offers add-item and c
   );
 });
 
-test("locations use one dropdown without railway-line or text-search screens", () => {
+test("locations use dependent railway-line and city dropdowns on one screen", () => {
   assert.ok(!flow.screens.some((screen) => screen.id === "ORDER_AREA_GROUP"));
   const resultsScreen = flow.screens.find((screen) => screen.id === "ORDER_AREA_RESULTS");
   const components = resultsScreen.layout.children;
+  const line = components.find((component) => component.name === "area_group");
   const area = components.find((component) => component.name === "area");
   const footer = components.find((component) => component.type === "Footer");
 
-  assert.equal(area["data-source"], "${data.areas}");
-  assert.equal("on-select-action" in area, false);
+  assert.deepEqual(getWhatsAppFlowAreaGroupChoices().map((group) => group.title), [
+    "Central Line",
+    "Harbour Line",
+    "Western Line",
+  ]);
+  assert.equal(line.label, "Railway line");
+  assert.equal(line["data-source"], "${data.area_groups}");
+  assert.equal(line["on-select-action"].payload.event, "select_area_group");
+  assert.equal(area.label, "City");
+  assert.equal(area["data-source"], "${data.cities}");
+  assert.equal(area.visible, "${data.show_cities}");
   assert.equal(footer["on-click-action"].name, "data_exchange");
   assert.equal(footer["on-click-action"].payload.event, "select_area");
-  assert.equal(footer.label, "Select location");
+  assert.equal(footer["on-click-action"].payload.area_group, "${form.area_group}");
+  assert.equal(footer["on-click-action"].payload.area, "${form.area}");
+  assert.equal(footer.label, "Continue");
   assert.ok(!components.some((component) => component.type === "TextInput"));
   assert.ok(!components.some((component) => component.type === "Form"));
-
-  const locations = Array.from({ length: 425 }, (_, index) => ({ name: `Location ${index + 1}` }));
-  const first = buildWhatsAppFlowAreaPage(locations, 0);
-  assert.equal(WHATSAPP_FLOW_AREA_PAGE_SIZE, 198);
-  assert.equal(first.areas.length, 199);
-  assert.equal(first.areas.at(-1).id, "__flow_areas_next__");
-  assert.match(first.hint, /Locations 1–198 of 425/);
+  assert.ok(!components.some((component) =>
+    component.type === "Dropdown" && component.label === "Other location",
+  ));
 });
 
 test("delivery address inputs use supported init-values outside a Form", () => {

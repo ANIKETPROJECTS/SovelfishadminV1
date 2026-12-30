@@ -38,9 +38,10 @@ import {
   WHATSAPP_WELCOME_HEADING,
 } from "./whatsapp-welcome-inventory.mjs";
 import {
-  buildWhatsAppFlowAreaPage,
-  resolveWhatsAppFlowAreaSelection,
-} from "./whatsapp-flow-area-options.mjs";
+  buildWhatsAppFlowAreaGroups,
+  getWhatsAppFlowAreaGroup,
+  getWhatsAppFlowAreaGroupChoices,
+} from "./whatsapp-flow-area-groups.mjs";
 import {
   createNormalWhatsAppOrderSession,
   isLegacyChatOrderState,
@@ -50,6 +51,7 @@ import {
 import { applyOrderInventoryOnCreate, InsufficientStockError } from "../routes/inventory.js";
 import { syncOrderBankPayments } from "../routes/banking.js";
 import { FTW_PAYMENT_TIMEOUT_MINUTES } from "./ftw-order-lifecycle.js";
+import { createWhatsAppEventSweepScheduler } from "./whatsapp-event-sweep-scheduler.mjs";
 
 const MAX_EVENT_ATTEMPTS = 8;
 const EVENT_LEASE_MS = 45_000;
@@ -621,15 +623,31 @@ function validateFlowDeliveryData(data: Record<string, any>, areas: any[]) {
 function flowAreaResultsData(
   flowToken: string,
   areas: any[],
-  requestedPage = 0,
+  selectedGroup = "",
+  selectedCity = "",
   errorMessage = "",
 ) {
-  const areaPage = buildWhatsAppFlowAreaPage(areas, requestedPage);
+  const groups = buildWhatsAppFlowAreaGroups(areas);
+  const areaGroup = groups.find((group: any) => group.id === selectedGroup);
+  const cities = Array.isArray(areaGroup?.areas) ? areaGroup.areas : [];
+  const city = cities.find((area: any) =>
+    String(area.name ?? "").trim().toLocaleLowerCase("en-IN") ===
+    String(selectedCity ?? "").trim().toLocaleLowerCase("en-IN"),
+  );
   return {
     flow_token: flowToken,
-    areas: flowChoices(areaPage.areas),
-    area_page: areaPage.page,
-    area_page_label: areaPage.hint,
+    area_groups: flowChoices(getWhatsAppFlowAreaGroupChoices()),
+    area_group_value: areaGroup?.id ?? "",
+    area_group_label: areaGroup?.title ?? "",
+    cities: flowChoices(cities.map((area: any) => ({
+      id: String(area.name ?? "").trim(),
+      title: String(area.name ?? "").trim(),
+    }))),
+    city_value: city ? String(city.name).trim() : "",
+    show_cities: cities.length > 0,
+    area_hint: areaGroup
+      ? `Choose a city in ${areaGroup.title}.`
+      : "Choose a railway line, then select a city.",
     error_message: errorMessage,
   };
 }
@@ -758,6 +776,9 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
     if (areas.length === 0) {
       return flowError("ORDER_ITEM", itemData(), "Delivery locations are not configured for this hub yet. Please connect with staff.");
     }
+    if (!buildWhatsAppFlowAreaGroups(areas).some((group) => group.areas.length > 0)) {
+      return flowError("ORDER_ITEM", itemData(), "No active cities match the railway-line location lists. Please contact Fresh Stock support.");
+    }
     return {
       screen: "ORDER_AREA_RESULTS",
       data: flowAreaResultsData(flowToken, areas),
@@ -845,36 +866,49 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
       data: initialOrderFlowData(flowToken, catalog, 0, updatedCart),
     };
   }
-  if (screen === "ORDER_AREA_RESULTS" && event === "select_area") {
+  if (screen === "ORDER_AREA_RESULTS" && event === "select_area_group") {
     const areas = await getAreas(subHub);
-    const page = Math.max(0, Number(data.area_page) || 0);
-    const selection = resolveWhatsAppFlowAreaSelection(
-      areas,
-      data.area,
-      page,
-    );
-    if (selection.error) {
+    const groupId = String(data.area_group ?? "").trim();
+    const areaGroup = getWhatsAppFlowAreaGroup(areas, groupId);
+    if (!areaGroup) {
       return flowError(
         "ORDER_AREA_RESULTS",
-        flowAreaResultsData(flowToken, areas, page),
-        "Choose a location from the displayed results.",
+        flowAreaResultsData(flowToken, areas),
+        "Choose one of the available railway lines.",
       );
     }
-    if (!selection.areaValue) {
-      return {
-        screen: "ORDER_AREA_RESULTS",
-        data: flowAreaResultsData(flowToken, areas, selection.page),
-      };
+    if (areaGroup.areas.length === 0) {
+      return flowError(
+        "ORDER_AREA_RESULTS",
+        flowAreaResultsData(flowToken, areas, areaGroup.id),
+        `No active cities are configured for ${areaGroup.title}. Choose another line.`,
+      );
     }
-    const selectedArea = areas.find((area: any) =>
+    return {
+      screen: "ORDER_AREA_RESULTS",
+      data: flowAreaResultsData(flowToken, areas, areaGroup.id),
+    };
+  }
+  if (screen === "ORDER_AREA_RESULTS" && event === "select_area") {
+    const areas = await getAreas(subHub);
+    const groupId = String(data.area_group ?? "").trim();
+    const areaGroup = getWhatsAppFlowAreaGroup(areas, groupId);
+    if (!areaGroup) {
+      return flowError(
+        "ORDER_AREA_RESULTS",
+        flowAreaResultsData(flowToken, areas),
+        "Choose one of the available railway lines.",
+      );
+    }
+    const selectedArea = areaGroup.areas.find((area: any) =>
       String(area.name ?? "").trim().toLocaleLowerCase("en-IN") ===
-      selection.areaValue.toLocaleLowerCase("en-IN"),
+      String(data.area ?? "").trim().toLocaleLowerCase("en-IN"),
     );
     if (!selectedArea) {
       return flowError(
         "ORDER_AREA_RESULTS",
-        flowAreaResultsData(flowToken, areas, page),
-        "That location is no longer available. Choose another result.",
+        flowAreaResultsData(flowToken, areas, areaGroup.id),
+        "Choose a city from the selected railway line.",
       );
     }
     const selectedAreaName = String(selectedArea.name).trim();
@@ -2153,12 +2187,14 @@ async function sweepEventCollection(
   db: any,
   name: string,
   processor: (db: any, event: any) => Promise<void>,
-) {
+): Promise<number> {
   const events = collection(db, name);
+  let claimedCount = 0;
   for (let index = 0; index < MAX_EVENTS_PER_SWEEP; index++) {
     const leaseId = randomUUID();
     const event = await claimEvent(events, leaseId);
-    if (!event) return;
+    if (!event) break;
+    claimedCount++;
     try {
       await processor(db, event);
       await events.updateOne(
@@ -2181,21 +2217,25 @@ async function sweepEventCollection(
       logger.error({ eventType: name, error: message }, "WhatsApp bot event processing failed");
     }
   }
+  return claimedCount;
 }
 
-let eventSweepRunning = false;
+const eventSweepScheduler = createWhatsAppEventSweepScheduler({
+  batchLimit: MAX_EVENTS_PER_SWEEP,
+  sweepBatch: async () => {
+    const db = await orderDatabase();
+    return sweepEventCollection(db, "whatsapp_bot_events", processMetaEvent);
+  },
+  onError: (error) => {
+    logger.error(
+      { error: String((error as Error)?.message ?? "Unknown error") },
+      "WhatsApp bot event sweep could not run",
+    );
+  },
+});
 
 export async function runWhatsAppBotEventSweep(): Promise<void> {
-  if (eventSweepRunning) return;
-  eventSweepRunning = true;
-  try {
-    const db = await orderDatabase();
-    await sweepEventCollection(db, "whatsapp_bot_events", processMetaEvent);
-  } catch (error) {
-    logger.error({ error: String((error as Error)?.message ?? "Unknown error") }, "WhatsApp bot event sweep could not run");
-  } finally {
-    eventSweepRunning = false;
-  }
+  eventSweepScheduler.request();
 }
 
 export async function enqueueMetaWebhookPayload(payload: any): Promise<number> {
@@ -2226,6 +2266,7 @@ export async function enqueueMetaWebhookPayload(payload: any): Promise<number> {
       if (error?.code !== 11000) throw error;
     }
   }
+  if (inserted > 0) eventSweepScheduler.request();
   return inserted;
 }
 

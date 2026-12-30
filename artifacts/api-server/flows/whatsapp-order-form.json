@@ -161,7 +161,7 @@
       "title": "Delivery location",
       "data": {
         "flow_token": { "type": "string", "__example__": "flow-token" },
-        "areas": {
+        "area_groups": {
           "type": "array",
           "items": {
             "type": "object",
@@ -170,17 +170,35 @@
               "title": { "type": "string" }
             }
           },
-          "__example__": [{ "id": "Mumbai", "title": "Mumbai" }]
+          "__example__": [
+            { "id": "central_line", "title": "Central Line" },
+            { "id": "harbour_line", "title": "Harbour Line" },
+            { "id": "western_line", "title": "Western Line" }
+          ]
         },
-        "area_page": { "type": "number", "__example__": 0 },
-        "area_page_label": { "type": "string", "__example__": "All active locations are in the list." },
+        "area_group_value": { "type": "string", "__example__": "" },
+        "area_group_label": { "type": "string", "__example__": "" },
+        "cities": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "title": { "type": "string" }
+            }
+          },
+          "__example__": [{ "id": "Dadar", "title": "Dadar" }]
+        },
+        "city_value": { "type": "string", "__example__": "" },
+        "show_cities": { "type": "boolean", "__example__": false },
+        "area_hint": { "type": "string", "__example__": "Choose a railway line, then select a city." },
         "error_message": { "type": "string", "__example__": "" }
       },
       "layout": {
         "type": "SingleColumnLayout",
         "children": [
-          { "type": "TextHeading", "text": "Choose your delivery location" },
-          { "type": "TextBody", "text": "${data.area_page_label}" },
+          { "type": "TextHeading", "text": "Choose your Location" },
+          { "type": "TextBody", "text": "${data.area_hint}" },
           {
             "type": "TextBody",
             "text": "${data.error_message}",
@@ -188,20 +206,37 @@
           },
           {
             "type": "Dropdown",
-            "label": "Delivery area",
-            "name": "area",
+            "label": "Railway line",
+            "name": "area_group",
             "required": true,
-            "data-source": "${data.areas}"
+            "data-source": "${data.area_groups}",
+            "init-value": "${data.area_group_value}",
+            "on-select-action": {
+              "name": "data_exchange",
+              "payload": {
+                "event": "select_area_group",
+                "area_group": "${form.area_group}"
+              }
+            }
+          },
+          {
+            "type": "Dropdown",
+            "label": "City",
+            "name": "area",
+            "required": "${data.show_cities}",
+            "visible": "${data.show_cities}",
+            "data-source": "${data.cities}",
+            "init-value": "${data.city_value}"
           },
           {
             "type": "Footer",
-            "label": "Select location",
+            "label": "Continue",
             "on-click-action": {
               "name": "data_exchange",
               "payload": {
                 "event": "select_area",
-                "area": "${form.area}",
-                "area_page": "${data.area_page}"
+                "area_group": "${form.area_group}",
+                "area": "${form.area}"
               }
             }
           }
