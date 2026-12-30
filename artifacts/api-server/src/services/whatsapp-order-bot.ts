@@ -29,8 +29,8 @@ import {
   sendWhatsAppOrderFlowOrUnavailable,
 } from "./whatsapp-order-flow-launch.mjs";
 import {
-  buildWhatsAppWelcomeMenuInteractive,
   buildWhatsAppWelcomeInventoryText,
+  deliverWhatsAppWelcome,
   splitWhatsAppWelcomeText,
   WHATSAPP_INTERACTIVE_BODY_MAX_LENGTH,
   WHATSAPP_ORDER_WEBSITE_URL,
@@ -269,14 +269,22 @@ async function sendButtons(sender: string, text: string, buttons: Array<{ id: st
   });
 }
 
-async function sendWelcomeMenu(sender: string, text: string) {
-  await runIfOrderBotEnabled(async () => {
-    const result = await sendMetaWhatsAppInteractive(
+async function sendWelcomeMenu(sender: string, bodyText: string, inventoryChunks: string[] = []) {
+  try {
+    await runIfOrderBotEnabled(() => deliverWhatsAppWelcome({
       sender,
-      buildWhatsAppWelcomeMenuInteractive(text),
+      bodyText,
+      inventoryChunks,
+      sendText: sendMetaWhatsAppText,
+      sendInteractive: sendMetaWhatsAppInteractive,
+      logger,
+    }));
+  } catch (error) {
+    logger.error(
+      { error: String((error as Error)?.message ?? error).slice(0, 300) },
+      "[WhatsApp] Could not deliver the welcome menu",
     );
-    if (!result.ok) throw new Error(result.error);
-  });
+  }
 }
 
 async function sendList(
@@ -1505,14 +1513,14 @@ async function renderMainMenu(db: any, sender: string) {
     preorderDate: undefined,
     lastOrderId: undefined,
   });
-  if (inventoryText.length > WHATSAPP_INTERACTIVE_BODY_MAX_LENGTH) {
-    for (const chunk of splitWhatsAppWelcomeText(inventoryText)) {
-      await sendText(sender, chunk);
-    }
-    await sendWelcomeMenu(sender, WHATSAPP_WELCOME_HEADING);
-  } else {
-    await sendWelcomeMenu(sender, inventoryText);
-  }
+  const inventoryChunks = inventoryText.length > WHATSAPP_INTERACTIVE_BODY_MAX_LENGTH
+    ? splitWhatsAppWelcomeText(inventoryText)
+    : [];
+  await sendWelcomeMenu(
+    sender,
+    inventoryChunks.length ? WHATSAPP_WELCOME_HEADING : inventoryText,
+    inventoryChunks,
+  );
 }
 
 async function connectWithStaff(db: any, sender: string) {

@@ -193,26 +193,21 @@ test("Interactive WhatsApp button and list payloads enforce Meta row limits", ()
   assert.equal(buttonPayload.type, "interactive");
   assert.equal(buttonPayload.interactive.type, "button");
 
-  const welcomePayload = buildMetaWhatsAppInteractivePayload("919876543210", {
-    type: "button",
+  const websitePayload = buildMetaWhatsAppInteractivePayload("919876543210", {
+    type: "cta_url",
     body: { text: "Welcome to Fresh Stock Xchange." },
     action: {
-      buttons: [
-        {
-          type: "cta_url",
-          title: "Order from Website",
-          parameters: { url: "https://freshstockxchange.com/" },
-        },
-        {
-          type: "reply",
-          reply: { id: "order:start", title: "Order from WhatsApp" },
-        },
-      ],
+      name: "cta_url",
+      parameters: {
+        display_text: "Order from Website",
+        url: "https://freshstockxchange.com/",
+      },
     },
   });
-  assert.equal(welcomePayload.interactive.action.buttons[0].type, "cta_url");
-  assert.equal(welcomePayload.interactive.action.buttons[0].parameters.url, "https://freshstockxchange.com/");
-  assert.equal(welcomePayload.interactive.action.buttons[1].reply.id, "order:start");
+  assert.equal(websitePayload.interactive.type, "cta_url");
+  assert.equal(websitePayload.interactive.action.name, "cta_url");
+  assert.equal(websitePayload.interactive.action.parameters.display_text, "Order from Website");
+  assert.equal(websitePayload.interactive.action.parameters.url, "https://freshstockxchange.com/");
 
   const listPayload = buildMetaWhatsAppInteractivePayload("919876543210", {
     type: "list",
@@ -283,26 +278,23 @@ test("Interactive WhatsApp button and list payloads enforce Meta row limits", ()
     type: "button",
     body: { text: "Welcome" },
     action: { buttons: Array.from({ length: 4 }, (_, index) => ({ type: "reply", reply: { id: `id:${index}`, title: "Pick" } })) },
-  }), /one to three replies/);
+  }), /one to three reply buttons/);
   assert.throws(() => buildMetaWhatsAppInteractivePayload("919876543210", {
     type: "button",
     body: { text: "Welcome" },
     action: {
       buttons: [
-        { type: "reply", reply: { id: "order:start", title: "Order from WhatsApp" } },
         { type: "cta_url", title: "Order from Website", parameters: { url: "https://freshstockxchange.com/" } },
+        { type: "reply", reply: { id: "order:start", title: "Order from WhatsApp" } },
       ],
     },
-  }), /URL buttons before replies/);
+  }), /one to three reply buttons/);
   assert.throws(() => buildMetaWhatsAppInteractivePayload("919876543210", {
-    type: "button",
+    type: "cta_url",
     body: { text: "Welcome" },
     action: {
-      buttons: [{
-        type: "cta_url",
-        title: "Order from Website",
-        parameters: { url: "http://freshstockxchange.com/" },
-      }],
+      name: "cta_url",
+      parameters: { display_text: "Order from Website", url: "http://freshstockxchange.com/" },
     },
   }), /safe HTTPS URL/);
   assert.throws(() => buildMetaWhatsAppInteractivePayload("919876543210", {

@@ -138,37 +138,34 @@ export function buildMetaWhatsAppInteractivePayload(to, interactive) {
 
   if (type === "button") {
     const buttons = Array.isArray(interactive?.action?.buttons) ? interactive.action.buttons : [];
-    const ctaButtons = buttons.filter((button) => button?.type === "cta_url");
-    const replyButtons = buttons.filter((button) => button?.type === "reply");
     if (
       buttons.length < 1 ||
-      buttons.length > (ctaButtons.length ? 10 : 3) ||
-      ctaButtons.length > 2 ||
-      ctaButtons.length + replyButtons.length !== buttons.length ||
-      buttons.slice(0, ctaButtons.length).some((button) => button?.type !== "cta_url")
+      buttons.length > 3 ||
+      buttons.some((button) => button?.type !== "reply")
     ) {
-      throw new Error("WhatsApp buttons must use one to three replies or up to two URL buttons before replies.");
+      throw new Error("WhatsApp button messages must contain one to three reply buttons.");
     }
-    for (const button of ctaButtons) {
-      const title = String(button?.title ?? "").trim();
-      const url = String(button?.parameters?.url ?? "").trim();
-      let parsedUrl;
-      try {
-        parsedUrl = new URL(url);
-      } catch {
-        parsedUrl = null;
-      }
-      if (!title || title.length > 20 || parsedUrl?.protocol !== "https:" ||
-        parsedUrl.username || parsedUrl.password) {
-        throw new Error("WhatsApp URL buttons need a title and a safe HTTPS URL.");
-      }
-    }
-    for (const button of replyButtons) {
+    for (const button of buttons) {
       const id = String(button?.reply?.id ?? "").trim();
       const title = String(button?.reply?.title ?? "").trim();
       if (!id || id.length > 256 || !title || title.length > 20) {
         throw new Error("WhatsApp reply buttons need an ID and a title of at most 20 characters.");
       }
+    }
+  } else if (type === "cta_url") {
+    const action = interactive?.action ?? {};
+    const parameters = action?.parameters ?? {};
+    const displayText = String(parameters?.display_text ?? "").trim();
+    const url = String(parameters?.url ?? "").trim();
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(url);
+    } catch {
+      parsedUrl = null;
+    }
+    if (action?.name !== "cta_url" || !displayText || displayText.length > 20 ||
+      parsedUrl?.protocol !== "https:" || parsedUrl.username || parsedUrl.password) {
+      throw new Error("WhatsApp CTA URL messages need a label and a safe HTTPS URL.");
     }
   } else if (type === "list") {
     const sections = Array.isArray(interactive?.action?.sections) ? interactive.action.sections : [];

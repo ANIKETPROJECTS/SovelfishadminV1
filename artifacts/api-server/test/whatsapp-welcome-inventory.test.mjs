@@ -1,39 +1,123 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  buildWhatsAppWelcomeMenuInteractive,
+  buildWhatsAppOrderReplyInteractive,
+  buildWhatsAppWebsiteCtaInteractive,
   buildWhatsAppWelcomeInventoryText,
+  buildWhatsAppWelcomeReplyFallback,
+  deliverWhatsAppWelcome,
   splitWhatsAppWelcomeText,
   WHATSAPP_ORDER_WEBSITE_URL,
   WHATSAPP_WELCOME_HEADING,
 } from "../src/services/whatsapp-welcome-inventory.mjs";
 
 test("welcome menu has exactly the website and WhatsApp-order choices", () => {
-  const menu = buildWhatsAppWelcomeMenuInteractive(WHATSAPP_WELCOME_HEADING);
-  assert.equal(menu.body.text, WHATSAPP_WELCOME_HEADING);
-  assert.equal(menu.action.buttons.length, 2);
-  assert.equal(menu.action.buttons[0].title, "Order from Website");
-  assert.equal(menu.action.buttons[0].type, "cta_url");
-  assert.equal(menu.action.buttons[0].parameters.url, WHATSAPP_ORDER_WEBSITE_URL);
-  assert.equal(menu.action.buttons[1].reply.title, "Order from WhatsApp");
-  assert.equal(menu.action.buttons[1].reply.id, "order:start");
-  assert.throws(() => buildWhatsAppWelcomeMenuInteractive("x".repeat(1025)), /1024-character limit/);
+  const website = buildWhatsAppWebsiteCtaInteractive(WHATSAPP_WELCOME_HEADING);
+  assert.equal(website.type, "cta_url");
+  assert.equal(website.body.text, WHATSAPP_WELCOME_HEADING);
+  assert.equal(website.action.name, "cta_url");
+  assert.equal(website.action.parameters.display_text, "Order from Website");
+  assert.equal(website.action.parameters.url, WHATSAPP_ORDER_WEBSITE_URL);
+
+  const whatsAppOrder = buildWhatsAppOrderReplyInteractive();
+  assert.equal(whatsAppOrder.type, "button");
+  assert.equal(whatsAppOrder.action.buttons.length, 1);
+  assert.equal(whatsAppOrder.action.buttons[0].reply.title, "Order from WhatsApp");
+  assert.equal(whatsAppOrder.action.buttons[0].reply.id, "order:start");
+
+  const fallback = buildWhatsAppWelcomeReplyFallback(WHATSAPP_WELCOME_HEADING);
+  assert.deepEqual(fallback.action.buttons.map((button) => button.reply.title), [
+    "Order from Website",
+    "Order from WhatsApp",
+  ]);
+  assert.throws(() => buildWhatsAppWebsiteCtaInteractive("x".repeat(1025)), /1024-character limit/);
 });
 
-test("welcome inventory lists only available options with live price and stock", () => {
+test("welcome delivery sends stock once and uses separate supported action messages", async () => {
+  const textSends = [];
+  const interactiveSends = [];
+  await deliverWhatsAppWelcome({
+    sender: "919876543210",
+    bodyText: WHATSAPP_WELCOME_HEADING,
+    inventoryChunks: ["stock listing"],
+    sendText: async (sender, text) => {
+      textSends.push({ sender, text });
+      return { ok: true };
+    },
+    sendInteractive: async (sender, payload) => {
+      interactiveSends.push({ sender, payload });
+      return { ok: true };
+    },
+  });
+
+  assert.equal(textSends.length, 1);
+  assert.deepEqual(interactiveSends.map(({ payload }) => payload.type), ["cta_url", "button"]);
+  assert.equal(interactiveSends[0].payload.action.parameters.url, WHATSAPP_ORDER_WEBSITE_URL);
+  assert.equal(interactiveSends[1].payload.action.buttons[0].reply.id, "order:start");
+});
+
+test("welcome delivery falls back to working reply buttons if Meta rejects the URL action", async () => {
+  const interactiveSends = [];
+  const loggedErrors = [];
+  await deliverWhatsAppWelcome({
+    sender: "919876543210",
+    bodyText: WHATSAPP_WELCOME_HEADING,
+    sendText: async () => ({ ok: true }),
+    sendInteractive: async (sender, payload) => {
+      interactiveSends.push(payload);
+      return interactiveSends.length === 1
+        ? { ok: false, error: "Unsupported CTA URL action" }
+        : { ok: true };
+    },
+    logger: { error: (details, message) => loggedErrors.push({ details, message }) },
+  });
+
+  assert.deepEqual(interactiveSends.map((payload) => payload.type), ["cta_url", "button"]);
+  assert.deepEqual(interactiveSends[1].action.buttons.map((button) => button.reply.id), [
+    "website:start",
+    "order:start",
+  ]);
+  assert.equal(loggedErrors.length, 1);
+});
+
+test("welcome delivery handles a failed stock chunk without throwing or resending it", async () => {
+  let textAttempts = 0;
+  const interactiveSends = [];
+  await deliverWhatsAppWelcome({
+    sender: "919876543210",
+    bodyText: WHATSAPP_WELCOME_HEADING,
+    inventoryChunks: ["large stock chunk"],
+    sendText: async () => {
+      textAttempts += 1;
+      return { ok: false, error: "Meta rejected text" };
+    },
+    sendInteractive: async (_sender, payload) => {
+      interactiveSends.push(payload);
+      return { ok: true };
+    },
+    logger: { error() {} },
+  });
+
+  assert.equal(textAttempts, 1);
+  assert.equal(interactiveSends.length, 2);
+});
+
+test("welcome inventory groups categories and shows compact item labels with prices", () => {
   const text = buildWhatsAppWelcomeInventoryText([{
     name: "North Hub",
     options: [
-      { name: "Fresh Rohu", kind: "product", unit: "kg", price: 450, availableQuantity: 12 },
-      { name: "Out of stock", kind: "product", unit: "unit", price: 200, availableQuantity: 0 },
-      { name: "Fish Combo", kind: "combo", unit: "2 kg", price: 1200, availableQuantity: 3 },
+      { name: "Prawns (1 kg portion)", category: "Prawns", kind: "bulk_portion", unit: "pack", price: 700, availableQuantity: 28 },
+      { name: "Prawns (2 kg portion)", category: "Prawns", kind: "bulk_portion", unit: "pack", price: 1400, availableQuantity: 14 },
+      { name: "Rawas (0.86 kg each)", category: "Rawas", kind: "whole_fish", unit: "per fish", price: 860, availableQuantity: 1 },
+      { name: "Out of stock", category: "Prawns", kind: "product", unit: "unit", price: 200, availableQuantity: 0 },
     ],
   }]);
 
   assert.ok(text.startsWith(WHATSAPP_WELCOME_HEADING));
-  assert.match(text, /Fresh Rohu — 12 kg available · ₹450\.00 per kg/);
-  assert.match(text, /Fish Combo — 3 combos available · ₹1,200\.00 each/);
+  assert.match(text, /\*Prawns\*\n• Prawns \(1 kg\): ₹700\n• Prawns \(2 kg\): ₹1,400/);
+  assert.match(text, /\*Rawas\*\n• Rawas \(0\.86 kg\): ₹860/);
   assert.doesNotMatch(text, /Out of stock/);
+  assert.doesNotMatch(text, /\b(?:each|per pack|portion|available)\b/i);
   assert.equal(WHATSAPP_ORDER_WEBSITE_URL, "https://freshstockxchange.com/");
 });
 
@@ -41,13 +125,13 @@ test("welcome inventory separates hub prices and reports a failed catalog clearl
   const text = buildWhatsAppWelcomeInventoryText([
     {
       name: "North Hub",
-      options: [{ name: "Rohu", kind: "product", unit: "kg", price: 450, availableQuantity: 2 }],
+      options: [{ name: "Rohu", category: "Fish", kind: "product", unit: "kg", price: 450, availableQuantity: 2 }],
     },
     { name: "South Hub", options: [], error: true },
   ]);
 
-  assert.match(text, /North Hub:/);
-  assert.match(text, /South Hub:/);
+  assert.match(text, /\*North Hub\*/);
+  assert.match(text, /\*South Hub\*/);
   assert.match(text, /Inventory is temporarily unavailable for this hub/);
 });
 
