@@ -5,6 +5,8 @@ description: Start regular WhatsApp orders directly in the in-chat form and page
 
 When a customer taps “I want to order,” open the native WhatsApp Flow directly and treat it as a normal order. Keep category, product, optional cutting, quantity, and address selection inside that form. Do not offer preorder selection or fall back to the old category-by-category chat picker; if the Flow is unavailable, direct the customer to staff.
 
+On the item screen, show the cart summary without a separate cart item-count or item-limit line.
+
 Meta Dropdown components do not provide built-in search and accept at most 200 options without images. For larger location lists, provide a separate text search and page the matching results from the server with at most 180 real locations per page plus navigation entries. Meta accepts `init-value` only on components outside a `Form`; keep inputs at the screen level when their values must be refreshed. Use a Footer `data_exchange` action for server-backed search instead of a Dropdown action inside a Form.
 
 **Why:** The user changed the WhatsApp ordering path to open the form immediately, remove the old chat picker, use regular orders only, and expose all configured delivery locations despite Meta's dropdown limit. Meta rejected init-values inside the delivery Form and rejected its component-level data exchange action.

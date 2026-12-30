@@ -556,7 +556,6 @@ function initialOrderFlowData(
     show_cutting: false,
     show_continue: cart.length > 0,
     cart_summary: cart.length > 0 ? flowCartSummary(cart, catalog) : "Your cart is empty.",
-    item_count: `${cart.length} / ${MAX_CART_LINES} item types`,
   };
 }
 

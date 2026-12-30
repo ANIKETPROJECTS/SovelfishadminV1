@@ -59,7 +59,8 @@ test("ORDER_ITEM shows the cart, resets item fields, and offers add-item and che
     .map((component) => component.text);
 
   assert.ok(texts.includes("${data.cart_summary}"));
-  assert.ok(texts.includes("${data.item_count}"));
+  assert.ok(!texts.includes("${data.item_count}"));
+  assert.equal("item_count" in itemScreen.data, false);
   assert.equal(
     components.find((component) => component.name === "category")["init-value"],
     "${data.category_value}",

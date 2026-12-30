@@ -59,7 +59,6 @@
         "show_cutting": { "type": "boolean", "__example__": false },
         "show_continue": { "type": "boolean", "__example__": false },
         "cart_summary": { "type": "string", "__example__": "Your cart is empty." },
-        "item_count": { "type": "string", "__example__": "0 / 8 item types" },
         "error_message": { "type": "string", "__example__": "" }
       },
       "layout": {
@@ -68,10 +67,6 @@
           {
             "type": "TextBody",
             "text": "Your cart"
-          },
-          {
-            "type": "TextBody",
-            "text": "${data.item_count}"
           },
           {
             "type": "TextBody",
