@@ -37,6 +37,7 @@ import DayEndReport from "@/pages/day-end-report";
 import WastageReport from "@/pages/wastage-report";
 import LiveChat from "@/pages/live-chat";
 import WaContacts from "@/pages/wa-contacts";
+import RazorpayPayments from "@/pages/razorpay-payments";
 import { Layout } from "@/components/layout";
 
 const queryClient = new QueryClient({
@@ -195,6 +196,11 @@ function App() {
             </Route>
             <Route path="/orders/edit/:id">
               <ProtectedRoute component={Orders} allowedRoles={ALL_ADMIN_ROLES} />
+            </Route>
+
+            {/* Transactions — Master Admin only */}
+            <Route path="/transactions">
+              <ProtectedRoute component={RazorpayPayments} allowedRoles={MASTER_ONLY} />
             </Route>
 
             {/* Vendor Management — Master Admin & Super Hub */}

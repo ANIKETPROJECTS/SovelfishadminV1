@@ -22,7 +22,7 @@
 - [Secrets in process configuration](secrets-in-process-config.md) — after managing a Replit secret, check tracked process configs for plaintext copies and pass values through the environment.
 - [Admark template variables in chats](admark-chat-template-rendering.md) — Admark messages can carry `variables.bodyN`; resolve them against raw template text and avoid displaying unresolved tokens.
 - [AtWassup Live Chat](atwassup-live-chat.md) — keep FSX’s native inbox and confirm authorized AtWassup conversation access; do not embed the provider login.
-- [WhatsApp PhonePe orders](whatsapp-phonepe-orders.md) — preserve FTW/PhonePe behavior and the user-approved open sender policy for the WhatsApp bot.
+- [WhatsApp Razorpay orders](whatsapp-razorpay-orders.md) — preserve the shared FTW order lifecycle while checking WhatsApp payments through Razorpay links.
 - [WhatsApp bot off behavior](whatsapp-bot-off-behavior.md) — when the shared admin switch is off, suppress every automated customer reply, including Flow data exchanges and payment notices.
 - [WhatsApp category-first ordering](whatsapp-category-first-ordering.md) — browse by saved product category, offer one optional cutting method per line, and let customers add products before checkout.
 - [OpenAPI code generation and Zod 3](openapi-codegen-zod-v3.md) — inspect generated schemas for Zod 4-only methods and start the API after regeneration.

@@ -5,7 +5,8 @@ import { getSubHubDbConnection } from "../db/sub-hub-connections.js";
 import { getCustomersConnection } from "../db/customers-connection.js";
 import { logger } from "../lib/logger.js";
 import { getTodayISODateIST, getTomorrowISODateIST, isAfterFivePMIST } from "../lib/next-day-order.mjs";
-import { createPhonePePayment, getPhonePeOrderStatus } from "./phonepe.js";
+import { createPaymentLink, fetchPaymentLink } from "./razorpay.js";
+import { getRazorpayPaymentLinkResult, razorpayKeyMatchesBotMode } from "./razorpay-payment-core.mjs";
 import { ensureCityAreasInitialized } from "./city-areas.mjs";
 import { sendMetaWhatsAppInteractive, sendMetaWhatsAppText } from "./meta-whatsapp-sender.js";
 import { buildWhatsAppCatalogOptions } from "./whatsapp-bot-catalog.mjs";
@@ -15,7 +16,6 @@ import {
   writeWhatsAppBotEnabled,
 } from "./whatsapp-bot-settings.mjs";
 import {
-  createPhonePeWebhookEventId,
   createWhatsAppMerchantOrderId,
   isWhatsAppStaffHandoffCommand,
   normalizeIncomingCommand,
@@ -158,7 +158,7 @@ async function syncCompletedOrderPayment(orders: any, orderId: any) {
   if (
     !order ||
     !["completed", "paid"].includes(String(order.paymentStatus ?? "").toLowerCase()) ||
-    order.phonepeBankSyncedAt
+    order.paymentBankSyncedAt
   ) return;
   await syncOrderBankPayments({
     orderId: String(order._id),
@@ -167,8 +167,11 @@ async function syncCompletedOrderPayment(orders: any, orderId: any) {
     orderRef: String(order.orderId ?? ""),
   });
   await orders.updateOne(
-    { _id: order._id, phonepeBankSyncedAt: { $exists: false } },
-    { $set: { phonepeBankSyncedAt: new Date() } },
+    {
+      _id: order._id,
+      paymentBankSyncedAt: { $exists: false },
+    },
+    { $set: { paymentBankSyncedAt: new Date() } },
   );
 }
 
@@ -1049,21 +1052,18 @@ async function createBotOrder(db: any, sender: string, session: BotSession): Pro
   const areaCharge = Math.max(0, Number(area.charge) || 0);
   const total = subtotal + areaCharge;
   if (!Number.isSafeInteger(Math.round(total * 100)) || total <= 0) throw new Error("The order total is invalid.");
-  const redirectBase = String(process.env.PHONEPE_REDIRECT_BASE_URL ?? "").trim();
-  if (!redirectBase) throw new Error("PhonePe return URL is not configured yet.");
-  const redirectUrl = new URL(redirectBase);
-  if (redirectUrl.protocol !== "https:") throw new Error("PhonePe return URL must use HTTPS.");
   const botMode = String(process.env.WHATSAPP_BOT_MODE ?? "test").trim().toLowerCase();
-  const phonePeEnvironment = String(process.env.PHONEPE_ENV ?? "sandbox").trim().toLowerCase();
-  if (botMode !== "live" && ["production", "prod"].includes(phonePeEnvironment)) {
-    throw new Error("Test mode cannot create a live PhonePe payment.");
+  const razorpayKeyId = String(process.env.RAZORPAY_KEY_ID ?? "");
+  if (!process.env.RAZORPAY_KEY_SECRET || !razorpayKeyId) {
+    throw new Error("Razorpay payment credentials are not configured.");
   }
-  if (
-    !process.env.PHONEPE_CLIENT_ID ||
-    !process.env.PHONEPE_CLIENT_SECRET ||
-    !process.env.PHONEPE_CLIENT_VERSION
-  ) {
-    throw new Error("PhonePe Payment Gateway credentials are not configured.");
+  if (!["test", "live"].includes(botMode)) {
+    throw new Error("WHATSAPP_BOT_MODE must be test or live.");
+  }
+  if (!razorpayKeyMatchesBotMode(razorpayKeyId, botMode)) {
+    throw new Error(botMode === "live"
+      ? "Live WhatsApp payments require a Razorpay live key."
+      : "Test mode cannot create a live Razorpay payment.");
   }
 
   const deliveryAddress = deliveryAddressFromSession(session, String(area.name), sender);
@@ -1076,7 +1076,7 @@ async function createBotOrder(db: any, sender: string, session: BotSession): Pro
   const phone = customerPhoneNumber(sender);
   const order = {
     orderId,
-    phonepeMerchantOrderId: merchantOrderId,
+    razorpayReferenceId: merchantOrderId,
     customerName: String(session.customerName).trim().slice(0, 100),
     phone: /^\d{10}$/.test(phone) ? phone : normalizeDisplayPhone(sender),
     email: String(session.customerEmail ?? "").trim().toLowerCase(),
@@ -1103,7 +1103,7 @@ async function createBotOrder(db: any, sender: string, session: BotSession): Pro
     payments: [],
     paidAmount: 0,
     dueAmount: total,
-    paymentMode: "phonepe",
+    paymentMode: "razorpay",
     scheduleType: "instant",
     isExpress: false,
     deliveryDate: orderType === "preorder"
@@ -1155,26 +1155,20 @@ async function createBotOrder(db: any, sender: string, session: BotSession): Pro
     await orders.updateOne({ _id: inserted.insertedId }, { $set: { customerId, updatedAt: new Date() } });
   }
 
-  redirectUrl.searchParams.set("merchantOrderId", merchantOrderId);
   try {
-    const payment = await createPhonePePayment({
-      merchantOrderId,
-      amountRupees: total,
-      redirectUrl: redirectUrl.toString(),
-      expireAfterSeconds: FTW_PAYMENT_TIMEOUT_MINUTES * 60,
-    });
+    const payment = await createPaymentLink({ ...order, _id: inserted.insertedId }, logger);
     await orders.updateOne(
       { _id: inserted.insertedId },
       {
         $set: {
-          phonepeOrderId: payment.phonePeOrderId,
-          phonepeRedirectUrl: payment.redirectUrl,
-          phonepeState: payment.state,
+          razorpayPaymentLinkId: payment.id,
+          razorpayPaymentLinkUrl: payment.short_url,
+          razorpayPaymentLinkStatus: payment.status,
           updatedAt: new Date(),
         },
       },
     );
-    return { ...order, _id: inserted.insertedId, phonepeRedirectUrl: payment.redirectUrl };
+    return { ...order, _id: inserted.insertedId, razorpayPaymentLinkUrl: payment.short_url };
   } catch (error) {
     await orders.updateOne(
       { _id: inserted.insertedId },
@@ -1182,13 +1176,13 @@ async function createBotOrder(db: any, sender: string, session: BotSession): Pro
         $set: {
           paymentStatus: "failed",
           paymentFailedAt: new Date(),
-          phonepeInitiationError: "PhonePe checkout could not be created.",
+          razorpayInitiationError: "Razorpay payment link could not be created.",
           updatedAt: new Date(),
         },
       },
     );
-    logger.error({ orderId, error: String((error as Error)?.message ?? "PhonePe error") }, "WhatsApp order PhonePe initiation failed");
-    throw new Error("The order was saved, but PhonePe could not create a payment. Please contact Fresh Stock support.");
+    logger.error({ orderId, error: String((error as Error)?.message ?? "Razorpay error") }, "WhatsApp order Razorpay payment link creation failed");
+    throw new Error("The order was saved, but Razorpay could not create a payment link. Please contact Fresh Stock support.");
   }
 }
 
@@ -1283,7 +1277,7 @@ async function showOrderConfirmation(db: any, sender: string, session: BotSessio
   await saveSession(db, sender, { state: "confirm", cart });
   await sendButtons(
     sender,
-    `Order summary\n${itemLines.join("\n")}\nDelivery area: ${String(area.name)} (${formatRupees(areaCharge)})\nRecipient: ${address.name} · ${address.phone}\nAddress: ${[address.building, address.street, address.area, address.pincode].filter(Boolean).join(", ")}\n${deliveryDate}\nTotal: ${formatRupees(total)}\n\nConfirm to create the order and get a PhonePe payment link.`,
+    `Order summary\n${itemLines.join("\n")}\nDelivery area: ${String(area.name)} (${formatRupees(areaCharge)})\nRecipient: ${address.name} · ${address.phone}\nAddress: ${[address.building, address.street, address.area, address.pincode].filter(Boolean).join(", ")}\n${deliveryDate}\nTotal: ${formatRupees(total)}\n\nConfirm to create the order and get a Razorpay payment link.`,
     [
       { id: "order:pay", title: "Confirm order" },
       { id: "order:cancel", title: "Cancel" },
@@ -1815,7 +1809,7 @@ async function handleMenuCommand(db: any, sender: string, text: string, location
           await renderMainMenu(db, sender);
           await sendText(sender, "Your order draft was cancelled.");
         } else {
-          await sendButtons(sender, "Confirm the order to continue to PhonePe, or cancel it.", [
+      await sendButtons(sender, "Confirm the order to continue to Razorpay, or cancel it.", [
             { id: "order:pay", title: "Confirm order" },
             { id: "order:cancel", title: "Cancel" },
           ]);
@@ -1836,7 +1830,7 @@ async function handleMenuCommand(db: any, sender: string, text: string, location
         await saveSession(db, sender, { state: "awaiting_payment", lastOrderId: String(order._id) });
         await sendText(
           sender,
-          `Order ${order.orderId} is ready. Total: ${formatRupees(order.total)}.\nPay securely with PhonePe: ${order.phonepeRedirectUrl}\nAfter paying, reply PAID to check the payment status.`,
+          `Order ${order.orderId} is ready. Total: ${formatRupees(order.total)}.\nPay securely with Razorpay: ${order.razorpayPaymentLinkUrl}\nAfter paying, reply PAID to check the payment status.`,
         );
       } catch (error) {
         await saveSession(db, sender, { state: "main_menu", lastOrderId: undefined });
@@ -1852,26 +1846,29 @@ async function handleMenuCommand(db: any, sender: string, text: string, location
           source: "whatsapp",
           isDeleted: { $ne: true },
         });
-        if (!pending?.phonepeMerchantOrderId) {
-          await sendText(sender, "There is no pending PhonePe payment for this chat. Reply MENU to place another order.");
+        if (!pending?.razorpayPaymentLinkId) {
+          await sendText(sender, "There is no pending payment for this chat. Reply MENU to place another order.");
           break;
         }
         if (["paid", "completed"].includes(String(pending.paymentStatus ?? "").toLowerCase())) {
           await sendText(sender, `Payment confirmed for ${pending.orderId}. Fresh Stock has received it.`);
           break;
         }
-        const status = await getPhonePeOrderStatus(String(pending.phonepeMerchantOrderId));
-        await applyPhonePeStatus(db, pending, status);
-        const state = String(status.state ?? "").toUpperCase();
+        let state: string;
+        if (pending.razorpayPaymentLinkId) {
+          const status = await fetchPaymentLink(String(pending.razorpayPaymentLinkId));
+          const applied = await applyRazorpayPaymentLinkStatus(db, pending, status);
+          state = applied.state;
+        }
         if (state === "COMPLETED") {
           await sendText(sender, `Payment confirmed for ${pending.orderId}. Fresh Stock has received it.`);
         } else if (state === "FAILED") {
-          await sendText(sender, `PhonePe reports that payment for ${pending.orderId} failed. Reply MENU to place a new order.`);
+          await sendText(sender, `The payment link for ${pending.orderId} has expired or was cancelled. Reply MENU to place a new order.`);
         } else {
-          await sendText(sender, `PhonePe still shows ${pending.orderId} as pending. Please wait a moment and reply PAID to check again.`);
+          await sendText(sender, `Razorpay still shows ${pending.orderId} as pending. Please wait a moment and reply PAID to check again.`);
         }
       } else {
-        await sendText(sender, "Reply PAID to check your PhonePe payment, or MENU to place a new order.");
+        await sendText(sender, "Reply PAID to check your Razorpay payment, or MENU to place a new order.");
       }
       break;
     }
@@ -1884,64 +1881,80 @@ async function handleMenuCommand(db: any, sender: string, text: string, location
   }
 }
 
-async function applyPhonePeStatus(db: any, order: any, status: any): Promise<boolean> {
-  const state = String(status?.state ?? "").trim().toUpperCase();
+async function applyRazorpayPaymentLinkStatus(db: any, order: any, paymentLink: any) {
+  const result = getRazorpayPaymentLinkResult(paymentLink);
   const orders = collection(db, "orders");
-  const current = await orders.findOne({ _id: order._id }, { projection: { paymentStatus: 1, total: 1, orderId: 1 } });
-  if (!current) return false;
+  const current = await orders.findOne(
+    { _id: order._id },
+    { projection: { paymentStatus: 1, total: 1, orderId: 1 } },
+  );
+  if (!current) return { ...result, state: "PENDING" as const };
   const paymentStatus = String(current.paymentStatus ?? "").toLowerCase();
   if (["paid", "completed"].includes(paymentStatus)) {
     await syncCompletedOrderPayment(orders, order._id);
-    return false;
+    return { ...result, state: "COMPLETED" as const };
   }
-  if (state === "COMPLETED") {
-    const transaction = (status.paymentDetails ?? []).find((item: any) => String(item.state ?? "").toUpperCase() === "COMPLETED") ??
-      (status.paymentDetails ?? [])[0] ?? {};
-    const reference = String(transaction.transactionId ?? status.orderId ?? order.phonepeMerchantOrderId ?? "").slice(0, 120);
-    const paidAmount = Math.max(0, Number(current.total) || 0);
-    const result = await orders.updateOne(
+
+  const expectedAmountPaise = Math.round((Number(current.total) || 0) * 100);
+  if (result.state === "COMPLETED" && result.paidAmount !== expectedAmountPaise) {
+    logger.error({
+      orderId: String(current.orderId ?? ""),
+      expectedAmountPaise,
+      paidAmountPaise: result.paidAmount,
+    }, "Razorpay payment link amount did not match the WhatsApp order");
+    return { ...result, state: "PENDING" as const };
+  }
+
+  if (result.state === "COMPLETED") {
+    const now = new Date();
+    const update = await orders.updateOne(
       { _id: order._id, paymentStatus: { $nin: ["paid", "completed"] }, isDeleted: { $ne: true } },
       {
         $set: {
           paymentStatus: "completed",
-          paymentMode: "phonepe",
-          paidAmount,
+          paymentMode: "razorpay",
+          paidAmount: result.paidAmount / 100,
           dueAmount: 0,
-          paymentCompletedAt: new Date(),
-          phonepeTransactionId: reference,
-          updatedAt: new Date(),
+          paymentCompletedAt: now,
+          razorpayPaymentId: result.reference,
+          razorpayPaymentLinkStatus: String(paymentLink.status ?? "paid"),
+          updatedAt: now,
         },
         $push: {
           payments: {
-            mode: "phonepe",
-            amount: paidAmount,
-            reference,
-            paidAt: new Date(),
+            mode: "razorpay",
+            amount: result.paidAmount / 100,
+            reference: result.reference,
+            paidAt: now,
           },
         },
       },
     );
-    if (result.modifiedCount > 0) {
-      await syncCompletedOrderPayment(orders, order._id);
-      return true;
-    }
-    return false;
+    if (update.modifiedCount > 0) await syncCompletedOrderPayment(orders, order._id);
+    return { ...result, state: "COMPLETED" as const };
   }
-  if (state === "FAILED") {
-    const result = await orders.updateOne(
+
+  if (result.state === "FAILED") {
+    await orders.updateOne(
       { _id: order._id, paymentStatus: { $nin: ["paid", "completed"] }, isDeleted: { $ne: true } },
       {
         $set: {
           paymentStatus: "failed",
           paymentFailedAt: new Date(),
-          paymentFailureReason: "phonepe_failed",
+          paymentFailureReason: result.reason,
+          razorpayPaymentLinkStatus: String(paymentLink.status ?? ""),
           updatedAt: new Date(),
         },
       },
     );
-    return result.modifiedCount > 0;
+    return result;
   }
-  return false;
+
+  await orders.updateOne(
+    { _id: order._id, paymentStatus: { $nin: ["paid", "completed"] }, isDeleted: { $ne: true } },
+    { $set: { razorpayPaymentLinkStatus: String(paymentLink.status ?? ""), updatedAt: new Date() } },
+  );
+  return result;
 }
 
 async function processMetaEvent(db: any, event: any) {
@@ -1978,26 +1991,6 @@ async function processWhatsAppFlowSubmission(db: any, sender: string, submission
   }
   await showOrderConfirmation(db, sender, session);
   await saveSession(db, sender, { flowUsedAt: new Date() });
-}
-
-async function processPhonePeEvent(db: any, event: any) {
-  const merchantOrderId = String(event.merchantOrderId ?? "");
-  if (!merchantOrderId) return;
-  const orders = collection(db, "orders");
-  const order = await orders.findOne({
-    phonepeMerchantOrderId: merchantOrderId,
-    source: "whatsapp",
-    isDeleted: { $ne: true },
-  });
-  if (!order) return;
-  const status = await getPhonePeOrderStatus(merchantOrderId);
-  const changed = await applyPhonePeStatus(db, order, status);
-  if (!changed) return;
-  if (String(status.state).toUpperCase() === "COMPLETED") {
-    await sendText(String(order.phone ?? ""), `Payment confirmed for ${order.orderId}. Fresh Stock has received it.`);
-  } else if (String(status.state).toUpperCase() === "FAILED") {
-    await sendText(String(order.phone ?? ""), `PhonePe reports that payment for ${order.orderId} failed. The order will follow the normal failed-payment cleanup.`);
-  }
 }
 
 async function claimEvent(events: any, leaseId: string) {
@@ -2064,7 +2057,6 @@ export async function runWhatsAppBotEventSweep(): Promise<void> {
   try {
     const db = await orderDatabase();
     await sweepEventCollection(db, "whatsapp_bot_events", processMetaEvent);
-    await sweepEventCollection(db, "phonepe_webhook_events", processPhonePeEvent);
   } catch (error) {
     logger.error({ error: String((error as Error)?.message ?? "Unknown error") }, "WhatsApp bot event sweep could not run");
   } finally {
@@ -2111,51 +2103,4 @@ export async function getWhatsAppOrderBotEnabled(): Promise<boolean> {
 export async function setWhatsAppOrderBotEnabled(enabled: boolean): Promise<boolean> {
   const db = await orderDatabase();
   return writeWhatsAppBotEnabled(collection(db, "whatsapp_bot_settings"), enabled);
-}
-
-export async function enqueuePhonePeWebhookPayload(payload: any, rawBody: Buffer): Promise<void> {
-  const merchantOrderId = String(payload?.payload?.merchantOrderId ?? payload?.merchantOrderId ?? "").trim();
-  if (!merchantOrderId) throw new Error("PhonePe webhook did not include a merchant order ID.");
-  const db = await orderDatabase();
-  const events = collection(db, "phonepe_webhook_events");
-  const eventId = createPhonePeWebhookEventId(rawBody);
-  try {
-    await events.insertOne({
-      _id: eventId,
-      merchantOrderId,
-      callbackState: String(payload?.payload?.state ?? payload?.state ?? ""),
-      status: "pending",
-      attempts: 0,
-      createdAt: new Date(),
-    });
-  } catch (error: any) {
-    if (error?.code !== 11000) throw error;
-  }
-}
-
-export async function checkPhonePePaymentForSender(sender: string, merchantOrderId: string): Promise<string> {
-  const db = await orderDatabase();
-  const order = await collection(db, "orders").findOne({
-    phonepeMerchantOrderId: merchantOrderId,
-    source: "whatsapp",
-    phone: { $in: [customerPhoneNumber(sender), normalizeDisplayPhone(sender)] },
-    isDeleted: { $ne: true },
-  });
-  if (!order) throw new Error("That payment could not be found for this WhatsApp number.");
-  const status = await getPhonePeOrderStatus(merchantOrderId);
-  await applyPhonePeStatus(db, order, status);
-  return String(status.state ?? "PENDING").toUpperCase();
-}
-
-export async function refreshPhonePeOrder(merchantOrderId: string): Promise<string> {
-  const db = await orderDatabase();
-  const order = await collection(db, "orders").findOne({
-    phonepeMerchantOrderId: merchantOrderId,
-    source: "whatsapp",
-    isDeleted: { $ne: true },
-  });
-  if (!order) throw new Error("PhonePe order was not found.");
-  const status = await getPhonePeOrderStatus(merchantOrderId);
-  await applyPhonePeStatus(db, order, status);
-  return String(status.state ?? "PENDING").toUpperCase();
 }

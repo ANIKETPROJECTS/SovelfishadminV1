@@ -2,7 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import {
-  createPhonePeWebhookEventId,
   createWhatsAppMerchantOrderId,
   buildMetaWhatsAppInteractivePayload,
   extractMetaWhatsAppSendError,
@@ -10,10 +9,8 @@ import {
   normalizeIncomingCommand,
   normalizeWhatsAppNumber,
   parseMetaMessages,
-  phonePeShaAuthorization,
   resolveFreshStockSupportPhone,
   verifyMetaWebhookSignature,
-  verifyPhonePeShaAuthorization,
 } from "../src/services/whatsapp-bot-core.mjs";
 
 test("Meta webhook signature accepts only the matching raw-body HMAC", () => {
@@ -25,15 +22,6 @@ test("Meta webhook signature accepts only the matching raw-body HMAC", () => {
   assert.equal(verifyMetaWebhookSignature(rawBody, signature, "wrong-secret"), false);
   assert.equal(verifyMetaWebhookSignature(rawBody, "sha256=bad", appSecret), false);
   assert.equal(verifyMetaWebhookSignature(rawBody, signature, ""), false);
-});
-
-test("PhonePe SHA webhook auth compares a computed dashboard credential digest", () => {
-  const header = phonePeShaAuthorization("test-user", "test-password");
-
-  assert.equal(verifyPhonePeShaAuthorization(header, "test-user", "test-password"), true);
-  assert.equal(verifyPhonePeShaAuthorization(header, "test-user", "wrong-password"), false);
-  assert.equal(verifyPhonePeShaAuthorization(`SHA256=${header}`, "test-user", "test-password"), true);
-  assert.equal(verifyPhonePeShaAuthorization(undefined, "test-user", "test-password"), false);
 });
 
 test("WhatsApp staff contact uses the configured number or the Fresh Stock default", () => {
@@ -286,15 +274,11 @@ test("Interactive WhatsApp button and list payloads enforce Meta row limits", ()
   }), /catalog, text header/);
 });
 
-test("WhatsApp contact normalization and order IDs are stable and PhonePe-safe", () => {
+test("WhatsApp contact normalization and order IDs are stable and payment-safe", () => {
   assert.equal(normalizeWhatsAppNumber("+91 98765-43210"), "919876543210");
   assert.equal(normalizeIncomingCommand("  CHECK   Payment "), "check payment");
   const id = createWhatsAppMerchantOrderId("20261225", "A1B2C3D4");
   assert.match(id, /^FTW20261225WAA1B2C3D4$/);
   assert.match(id, /^[A-Za-z0-9_-]{2,63}$/);
 
-  const first = createPhonePeWebhookEventId(Buffer.from('{"event":"completed"}'));
-  const second = createPhonePeWebhookEventId(Buffer.from('{"event":"failed"}'));
-  assert.notEqual(first, second);
-  assert.equal(first, createPhonePeWebhookEventId(Buffer.from('{"event":"completed"}')));
 });

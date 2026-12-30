@@ -274,8 +274,8 @@ export default function RazorpayPayments() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-[#162B4D]">Razorpay Payments</h1>
-          <p className="mt-1 text-sm text-gray-500">Read-only view of transactions from your Razorpay account.</p>
+          <h1 className="text-2xl font-bold text-[#162B4D]">Transactions</h1>
+          <p className="mt-1 text-sm text-gray-500">Razorpay payments received by your account.</p>
         </div>
         <Button
           onClick={() => void loadPayments(page)}

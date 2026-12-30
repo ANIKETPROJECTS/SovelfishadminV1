@@ -39,14 +39,12 @@ The frontend proxies `/api` requests to the API at port 8080 (configured in `vit
 | `AIRAVATA_API_KEY` | Server-only AtWassup API key; never expose it to the browser |
 | `WHATSAPP_APP_SECRET` | Verifies Meta webhook signatures |
 | `WHATSAPP_WEBHOOK_VERIFY_TOKEN` | Verifies Meta webhook setup handshakes |
-| `PHONEPE_CLIENT_ID` | PhonePe Payment Gateway V2 client ID |
-| `PHONEPE_CLIENT_SECRET` | Server-only PhonePe Payment Gateway V2 client secret |
-| `PHONEPE_WEBHOOK_USERNAME` | PhonePe SHA webhook username configured in the PhonePe dashboard |
-| `PHONEPE_WEBHOOK_PASSWORD` | Server-only PhonePe SHA webhook password configured in the PhonePe dashboard |
+| `RAZORPAY_KEY_ID` | Server-side Razorpay API key ID |
+| `RAZORPAY_KEY_SECRET` | Server-only Razorpay API key secret |
 
-`META_WHATSAPP_ORDER_FLOW_ID`, `META_WHATSAPP_PHONE_NUMBER_ID`, `PHONEPE_CLIENT_VERSION`, `PHONEPE_ENV`, `PHONEPE_REDIRECT_BASE_URL`, `WHATSAPP_BOT_MODE`, and `FRESHSTOCK_SUPPORT_PHONE_NUMBER` are non-secret configuration values. The PhonePe environment defaults to `sandbox`; bot mode defaults to `test` and prevents live PhonePe payments until explicitly changed. Do not switch to `live` until the flow is verified and approved. `PHONEPE_REDIRECT_BASE_URL` must be the public HTTPS URL ending in `/api/whatsapp-bot/payment-return`. PhonePe webhook username/password are separate from the PhonePe PG client credentials and the Meta webhook secrets.
+`META_WHATSAPP_ORDER_FLOW_ID`, `META_WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_BOT_MODE`, and `FRESHSTOCK_SUPPORT_PHONE_NUMBER` are non-secret configuration values. WhatsApp order payments use Razorpay Payment Links; the bot checks payment status when the customer replies `PAID`. `WHATSAPP_BOT_MODE` defaults to `test` and blocks live Razorpay keys for checkout until the mode is explicitly changed after verification.
 
-The scripted WhatsApp order flow uses no AI and has no sender allowlist: any person messaging the connected WhatsApp number can use it. When `META_WHATSAPP_ORDER_FLOW_ID` and `META_WHATSAPP_FLOW_PRIVATE_KEY` are configured, buyers use a native WhatsApp Flow to select products, cutting, quantities, delivery area, and address; otherwise the existing chat picker remains the fallback. Upload `artifacts/api-server/flows/whatsapp-order-form.json` as a Flow in Meta, set its HTTPS data endpoint to `/api/whatsapp-bot/flow-endpoint`, and configure the matching public key with Meta. Meta webhook URL: `/api/whatsapp-bot/webhook`; PhonePe webhook URL: `/api/whatsapp-bot/phonepe-webhook`. Confirmed test orders are real Admin-visible orders in the shared `orders` database and regular orders reserve stock, so test with a dedicated test product.
+The scripted WhatsApp order flow uses no AI and has no sender allowlist: any person messaging the connected WhatsApp number can use it. When `META_WHATSAPP_ORDER_FLOW_ID` and `META_WHATSAPP_FLOW_PRIVATE_KEY` are configured, buyers use a native WhatsApp Flow to select products, cutting, quantities, delivery area, and address; otherwise the existing chat picker remains the fallback. Upload `artifacts/api-server/flows/whatsapp-order-form.json` as a Flow in Meta, set its HTTPS data endpoint to `/api/whatsapp-bot/flow-endpoint`, and configure the matching public key with Meta. Meta webhook URL: `/api/whatsapp-bot/webhook`. Confirmed test orders are real Admin-visible orders in the shared `orders` database and regular orders reserve stock, so test with a dedicated test product.
 
 ## Project structure
 ```

@@ -15,6 +15,7 @@ const masterAdminNavItems = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { href: "/hubs", label: "Hubs", icon: Warehouse },
   { href: "/orders", label: "Orders", icon: ClipboardList },
+  { href: "/transactions", label: "Transactions", icon: Receipt },
   { href: "/porter-setup", label: "Porter Setup", icon: Smartphone },
   {
     href: "/inventory",

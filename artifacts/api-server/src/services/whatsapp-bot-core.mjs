@@ -1,4 +1,4 @@
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 
 export function verifyMetaWebhookSignature(rawBody, signatureHeader, appSecret) {
   if (!Buffer.isBuffer(rawBody) || !signatureHeader || !appSecret) return false;
@@ -6,19 +6,6 @@ export function verifyMetaWebhookSignature(rawBody, signatureHeader, appSecret) 
   if (!match) return false;
   const expected = createHmac("sha256", appSecret).update(rawBody).digest();
   const received = Buffer.from(match[1], "hex");
-  return received.length === expected.length && timingSafeEqual(received, expected);
-}
-
-export function phonePeShaAuthorization(username, password) {
-  return createHash("sha256").update(`${username}:${password}`).digest("hex");
-}
-
-export function verifyPhonePeShaAuthorization(header, username, password) {
-  if (!header || !username || !password) return false;
-  const expected = Buffer.from(phonePeShaAuthorization(username, password), "hex");
-  const normalized = String(header).trim().replace(/^sha256=/i, "");
-  if (!/^[a-f0-9]{64}$/i.test(normalized)) return false;
-  const received = Buffer.from(normalized, "hex");
   return received.length === expected.length && timingSafeEqual(received, expected);
 }
 
@@ -227,10 +214,6 @@ export function buildMetaWhatsAppInteractivePayload(to, interactive) {
     type: "interactive",
     interactive,
   };
-}
-
-export function createPhonePeWebhookEventId(rawBody) {
-  return createHash("sha256").update(rawBody).digest("hex");
 }
 
 export function createWhatsAppMerchantOrderId(dateString, suffix) {

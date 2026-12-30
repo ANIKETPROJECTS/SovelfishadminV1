@@ -1,10 +1,8 @@
 import { Router, type Request } from "express";
 import {
   enqueueMetaWebhookPayload,
-  enqueuePhonePeWebhookPayload,
   getWhatsAppOrderBotEnabled,
   handleWhatsAppOrderFlowDataExchange,
-  refreshPhonePeOrder,
   setWhatsAppOrderBotEnabled,
 } from "../services/whatsapp-order-bot.js";
 import {
@@ -12,10 +10,7 @@ import {
   encryptWhatsAppFlowResponse,
 } from "../services/whatsapp-flow-crypto.mjs";
 import { assertWhatsAppFlowResponseAllowed } from "../services/whatsapp-flow-routing.mjs";
-import {
-  verifyMetaWebhookSignature,
-  verifyPhonePeShaAuthorization,
-} from "../services/whatsapp-bot-core.mjs";
+import { verifyMetaWebhookSignature } from "../services/whatsapp-bot-core.mjs";
 import { logger } from "../lib/logger.js";
 import { requireAuth, requireMasterAdmin } from "../middlewares/auth.js";
 
@@ -106,46 +101,6 @@ router.post("/flow-endpoint", async (req: WebhookRequest, res) => {
       error: String((error as Error)?.message ?? "Flow endpoint request failed").slice(0, 160),
     }, "WhatsApp Flow data exchange failed");
     res.status(500).type("text/plain").send("Unable to process this WhatsApp order form.");
-  }
-});
-
-router.post("/phonepe-webhook", async (req: WebhookRequest, res) => {
-  const username = process.env.PHONEPE_WEBHOOK_USERNAME;
-  const password = process.env.PHONEPE_WEBHOOK_PASSWORD;
-  if (!username || !password || !req.rawBody) {
-    res.status(503).json({ error: "PhonePe webhook authentication is not configured." });
-    return;
-  }
-  if (!verifyPhonePeShaAuthorization(req.get("authorization"), username, password)) {
-    res.sendStatus(401);
-    return;
-  }
-  try {
-    await enqueuePhonePeWebhookPayload(req.body, req.rawBody);
-    res.status(200).json({ received: true });
-  } catch (error) {
-    logger.error({ error: String((error as Error)?.message ?? "Unknown error") }, "PhonePe webhook could not queue payment status");
-    res.sendStatus(500);
-  }
-});
-
-router.get("/payment-return", async (req, res) => {
-  const merchantOrderId = String(req.query.merchantOrderId ?? "").trim();
-  if (!/^[A-Za-z0-9_-]{2,63}$/.test(merchantOrderId)) {
-    res.status(400).send("Invalid payment reference.");
-    return;
-  }
-  try {
-    const state = await refreshPhonePeOrder(merchantOrderId);
-    const message = state === "COMPLETED"
-      ? "Payment confirmed. You can return to WhatsApp."
-      : state === "FAILED"
-        ? "PhonePe reports that this payment failed. You can return to WhatsApp."
-        : "Payment is still processing. You can return to WhatsApp and send PAID to check again.";
-    res.status(200).type("text/plain").send(message);
-  } catch (error) {
-    logger.warn({ error: String((error as Error)?.message ?? "Unknown error") }, "PhonePe return status check failed");
-    res.status(503).type("text/plain").send("We could not check the payment right now. Return to WhatsApp and send PAID to check again.");
   }
 });
 
