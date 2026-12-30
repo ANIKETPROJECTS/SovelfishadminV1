@@ -24,7 +24,6 @@ test("the order Flow starts at ORDER_ITEM and its routing model is forward-only"
   assert.deepEqual(screenIds, Object.keys(flow.routing_model));
   assert.deepEqual(screenIds, [
     "ORDER_ITEM",
-    "ORDER_AREA_GROUP",
     "ORDER_AREA_RESULTS",
     "ORDER_DELIVERY",
     "ORDER_REVIEW",
@@ -46,8 +45,7 @@ test("the endpoint accepts the entry screen, same-screen refreshes, and configur
   const validResponses = [
     [{ action: "INIT" }, { screen: "ORDER_ITEM" }],
     [{ action: "data_exchange", screen: "ORDER_ITEM" }, { screen: "ORDER_ITEM" }],
-    [{ action: "data_exchange", screen: "ORDER_ITEM" }, { screen: "ORDER_AREA_GROUP" }],
-    [{ action: "data_exchange", screen: "ORDER_AREA_GROUP" }, { screen: "ORDER_AREA_RESULTS" }],
+    [{ action: "data_exchange", screen: "ORDER_ITEM" }, { screen: "ORDER_AREA_RESULTS" }],
     [{ action: "data_exchange", screen: "ORDER_AREA_RESULTS" }, { screen: "ORDER_AREA_RESULTS" }],
     [{ action: "data_exchange", screen: "ORDER_AREA_RESULTS" }, { screen: "ORDER_DELIVERY" }],
     [{ action: "data_exchange", screen: "ORDER_DELIVERY" }, { screen: "ORDER_DELIVERY" }],
@@ -101,16 +99,8 @@ test("ORDER_ITEM shows the cart, omits quantity input, and offers add-item and c
   );
 });
 
-test("railway line and location lists use dropdowns without text search", () => {
-  const groupScreen = flow.screens.find((screen) => screen.id === "ORDER_AREA_GROUP");
-  const groupComponents = groupScreen.layout.children;
-  const groupDropdown = groupComponents.find((component) => component.name === "area_group");
-  assert.equal(groupDropdown["data-source"], "${data.area_groups}");
-  assert.equal(groupDropdown["on-select-action"].payload.event, "select_area_group");
-  assert.equal(groupDropdown["on-select-action"].payload.area_group, "${form.area_group}");
-  assert.ok(!groupComponents.some((component) => component.type === "TextInput"));
-  assert.ok(!groupComponents.some((component) => component.type === "Form"));
-
+test("locations use one dropdown without railway-line or text-search screens", () => {
+  assert.ok(!flow.screens.some((screen) => screen.id === "ORDER_AREA_GROUP"));
   const resultsScreen = flow.screens.find((screen) => screen.id === "ORDER_AREA_RESULTS");
   const components = resultsScreen.layout.children;
   const area = components.find((component) => component.name === "area");
@@ -120,16 +110,16 @@ test("railway line and location lists use dropdowns without text search", () => 
   assert.equal("on-select-action" in area, false);
   assert.equal(footer["on-click-action"].name, "data_exchange");
   assert.equal(footer["on-click-action"].payload.event, "select_area");
-  assert.equal(footer["on-click-action"].payload.area_group, "${data.area_group}");
+  assert.equal(footer.label, "Select location");
   assert.ok(!components.some((component) => component.type === "TextInput"));
   assert.ok(!components.some((component) => component.type === "Form"));
 
   const locations = Array.from({ length: 425 }, (_, index) => ({ name: `Location ${index + 1}` }));
   const first = buildWhatsAppFlowAreaPage(locations, 0);
-  assert.equal(WHATSAPP_FLOW_AREA_PAGE_SIZE, 180);
-  assert.equal(first.areas.length, 181);
+  assert.equal(WHATSAPP_FLOW_AREA_PAGE_SIZE, 198);
+  assert.equal(first.areas.length, 199);
   assert.equal(first.areas.at(-1).id, "__flow_areas_next__");
-  assert.match(first.hint, /Locations 1–180 of 425/);
+  assert.match(first.hint, /Locations 1–198 of 425/);
 });
 
 test("delivery address inputs use supported init-values outside a Form", () => {

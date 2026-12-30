@@ -1,4 +1,5 @@
-export const WHATSAPP_FLOW_AREA_PAGE_SIZE = 180;
+export const WHATSAPP_FLOW_AREA_PAGE_SIZE = 198;
+export const WHATSAPP_FLOW_AREA_MAX_OPTIONS = 200;
 export const WHATSAPP_FLOW_AREA_NEXT_ID = "__flow_areas_next__";
 export const WHATSAPP_FLOW_AREA_PREVIOUS_ID = "__flow_areas_previous__";
 
@@ -15,11 +16,14 @@ function normalizedAreas(areas) {
 
 export function buildWhatsAppFlowAreaPage(areas, requestedPage = 0, selectedArea = "") {
   const availableAreas = normalizedAreas(areas);
-  const pageCount = Math.max(1, Math.ceil(availableAreas.length / WHATSAPP_FLOW_AREA_PAGE_SIZE));
+  const pageSize = availableAreas.length <= WHATSAPP_FLOW_AREA_MAX_OPTIONS
+    ? WHATSAPP_FLOW_AREA_MAX_OPTIONS
+    : WHATSAPP_FLOW_AREA_PAGE_SIZE;
+  const pageCount = Math.max(1, Math.ceil(availableAreas.length / pageSize));
   const page = Math.max(0, Math.min(pageCount - 1, Math.trunc(Number(requestedPage) || 0)));
   const pageAreas = availableAreas.slice(
-    page * WHATSAPP_FLOW_AREA_PAGE_SIZE,
-    (page + 1) * WHATSAPP_FLOW_AREA_PAGE_SIZE,
+    page * pageSize,
+    (page + 1) * pageSize,
   );
   const options = pageAreas.map((area) => {
     const name = String(area.name).trim();
@@ -34,8 +38,8 @@ export function buildWhatsAppFlowAreaPage(areas, requestedPage = 0, selectedArea
   const selected = pageAreas.find((area) =>
     String(area.name).trim().toLocaleLowerCase("en-IN") === String(selectedArea).trim().toLocaleLowerCase("en-IN"),
   );
-  const firstVisible = availableAreas.length === 0 ? 0 : page * WHATSAPP_FLOW_AREA_PAGE_SIZE + 1;
-  const lastVisible = Math.min((page + 1) * WHATSAPP_FLOW_AREA_PAGE_SIZE, availableAreas.length);
+  const firstVisible = availableAreas.length === 0 ? 0 : page * pageSize + 1;
+  const lastVisible = Math.min((page + 1) * pageSize, availableAreas.length);
   const hint = availableAreas.length === 0
     ? "No active delivery locations are configured."
     : pageCount === 1

@@ -42,10 +42,6 @@ import {
   resolveWhatsAppFlowAreaSelection,
 } from "./whatsapp-flow-area-options.mjs";
 import {
-  getWhatsAppFlowAreaGroup,
-  getWhatsAppFlowAreaGroupChoices,
-} from "./whatsapp-flow-area-groups.mjs";
-import {
   createNormalWhatsAppOrderSession,
   isLegacyChatOrderState,
   isWhatsAppOrderStartCommand,
@@ -122,7 +118,6 @@ type BotSession = {
   preorderDate?: string;
   flowToken?: string;
   flowUsedAt?: Date | null;
-  selectedAreaGroup?: string;
   catalogPage?: number;
   hubPage?: number;
   areaPage?: number;
@@ -623,25 +618,15 @@ function validateFlowDeliveryData(data: Record<string, any>, areas: any[]) {
   return { area, selectedArea: String(area.name), recipientName, recipientPhone, building, street, pincode };
 }
 
-function flowAreaGroupsData(flowToken: string, areas: any[], errorMessage = "") {
-  return {
-    flow_token: flowToken,
-    area_groups: flowChoices(getWhatsAppFlowAreaGroupChoices(areas)),
-    error_message: errorMessage,
-  };
-}
-
 function flowAreaResultsData(
   flowToken: string,
-  areaGroup: { id: string; title: string; areas: any[] },
+  areas: any[],
   requestedPage = 0,
   errorMessage = "",
 ) {
-  const areaPage = buildWhatsAppFlowAreaPage(areaGroup.areas, requestedPage);
+  const areaPage = buildWhatsAppFlowAreaPage(areas, requestedPage);
   return {
     flow_token: flowToken,
-    area_group: areaGroup.id,
-    area_group_label: areaGroup.title,
     areas: flowChoices(areaPage.areas),
     area_page: areaPage.page,
     area_page_label: areaPage.hint,
@@ -774,8 +759,8 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
       return flowError("ORDER_ITEM", itemData(), "Delivery locations are not configured for this hub yet. Please connect with staff.");
     }
     return {
-      screen: "ORDER_AREA_GROUP",
-      data: flowAreaGroupsData(flowToken, areas),
+      screen: "ORDER_AREA_RESULTS",
+      data: flowAreaResultsData(flowToken, areas),
     };
   }
   if (screen === "ORDER_ITEM" && event === "add_item") {
@@ -860,64 +845,35 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
       data: initialOrderFlowData(flowToken, catalog, 0, updatedCart),
     };
   }
-  if (screen === "ORDER_AREA_GROUP" && event === "select_area_group") {
-    const areas = await getAreas(subHub);
-    const groupId = String(data.area_group ?? "").trim();
-    const areaGroup = getWhatsAppFlowAreaGroup(areas, groupId);
-    if (!areaGroup) {
-      return flowError(
-        "ORDER_AREA_GROUP",
-        flowAreaGroupsData(flowToken, areas),
-        "Choose one of the available railway lines.",
-      );
-    }
-    await saveSession(db, String(session._id), {
-      state: "flow_area_select",
-      selectedAreaGroup: areaGroup.id,
-    });
-    return {
-      screen: "ORDER_AREA_RESULTS",
-      data: flowAreaResultsData(flowToken, areaGroup),
-    };
-  }
   if (screen === "ORDER_AREA_RESULTS" && event === "select_area") {
     const areas = await getAreas(subHub);
-    const groupId = String(data.area_group ?? "").trim();
-    const areaGroup = getWhatsAppFlowAreaGroup(areas, groupId);
-    if (!areaGroup || groupId !== String(session.selectedAreaGroup ?? "")) {
-      return flowError(
-        "ORDER_AREA_GROUP",
-        flowAreaGroupsData(flowToken, areas),
-        "Choose a railway line before selecting a location.",
-      );
-    }
     const page = Math.max(0, Number(data.area_page) || 0);
     const selection = resolveWhatsAppFlowAreaSelection(
-      areaGroup.areas,
+      areas,
       data.area,
       page,
     );
     if (selection.error) {
       return flowError(
         "ORDER_AREA_RESULTS",
-        flowAreaResultsData(flowToken, areaGroup, page),
+        flowAreaResultsData(flowToken, areas, page),
         "Choose a location from the displayed results.",
       );
     }
     if (!selection.areaValue) {
       return {
         screen: "ORDER_AREA_RESULTS",
-        data: flowAreaResultsData(flowToken, areaGroup, selection.page),
+        data: flowAreaResultsData(flowToken, areas, selection.page),
       };
     }
-    const selectedArea = areaGroup.areas.find((area: any) =>
+    const selectedArea = areas.find((area: any) =>
       String(area.name ?? "").trim().toLocaleLowerCase("en-IN") ===
       selection.areaValue.toLocaleLowerCase("en-IN"),
     );
     if (!selectedArea) {
       return flowError(
         "ORDER_AREA_RESULTS",
-        flowAreaResultsData(flowToken, areaGroup, page),
+        flowAreaResultsData(flowToken, areas, page),
         "That location is no longer available. Choose another result.",
       );
     }
