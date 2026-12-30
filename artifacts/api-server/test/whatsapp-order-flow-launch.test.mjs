@@ -1,10 +1,23 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildWhatsAppOrderFlowUnavailableMessage,
   buildWhatsAppOrderFlowInitResponse,
   buildWhatsAppOrderFlowInteractive,
   sendWhatsAppOrderFlowOrUnavailable,
 } from "../src/services/whatsapp-order-flow-launch.mjs";
+
+test("Flow fallback explains WhatsApp Web limits and offers phone, website, and support", () => {
+  const message = buildWhatsAppOrderFlowUnavailableMessage(
+    "919619590694",
+    "https://freshstockxchange.com/",
+  );
+
+  assert.match(message, /do not open in WhatsApp Web/);
+  assert.match(message, /Android or iPhone/);
+  assert.match(message, /https:\/\/freshstockxchange\.com\//);
+  assert.match(message, /\+919619590694/);
+});
 
 test("Flow send uses data_exchange without flow_action_payload", () => {
   const interactive = buildWhatsAppOrderFlowInteractive(

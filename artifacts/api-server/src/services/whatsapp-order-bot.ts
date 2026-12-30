@@ -24,6 +24,7 @@ import {
   resolveFreshStockSupportPhone,
 } from "./whatsapp-bot-core.mjs";
 import {
+  buildWhatsAppOrderFlowUnavailableMessage,
   buildWhatsAppOrderFlowInitResponse,
   buildWhatsAppOrderFlowInteractive,
   sendWhatsAppOrderFlowOrUnavailable,
@@ -1042,10 +1043,10 @@ async function notifyOrderFormUnavailable(db: any, sender: string) {
     flowUsedAt: new Date(),
   });
   const supportPhone = resolveFreshStockSupportPhone(process.env.FRESHSTOCK_SUPPORT_PHONE_NUMBER);
-  await sendText(
-    sender,
-    `The order form is unavailable right now. Fresh Stock support: +${supportPhone}`,
-  );
+  await sendText(sender, buildWhatsAppOrderFlowUnavailableMessage(
+    supportPhone,
+    WHATSAPP_ORDER_WEBSITE_URL,
+  ));
 }
 
 async function startNormalOrderForSender(db: any, sender: string, session: BotSession) {

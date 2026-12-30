@@ -21,6 +21,14 @@ export function buildWhatsAppOrderFlowInitResponse(data) {
   return { screen: WHATSAPP_ORDER_FLOW_ENTRY_SCREEN, data };
 }
 
+export function buildWhatsAppOrderFlowUnavailableMessage(supportPhone, websiteUrl) {
+  return [
+    "WhatsApp order forms do not open in WhatsApp Web. Open this chat in the WhatsApp app on your Android or iPhone to use the form.",
+    `If it still does not open on your phone, order on our website: ${String(websiteUrl ?? "").trim()}`,
+    `Fresh Stock support: +${String(supportPhone ?? "").replace(/\D/g, "")}`,
+  ].join("\n\n");
+}
+
 export async function sendWhatsAppOrderFlowOrUnavailable({ sendFlow, onFailure, onUnavailable }) {
   let errorMessage = "";
   try {
