@@ -42,6 +42,11 @@ export function razorpayKeyMatchesBotMode(keyId, mode) {
   return normalizedMode === "live" ? isLiveKey : normalizedMode === "test" && !isLiveKey;
 }
 
+export function isRazorpayIpAllowlistError(responseBody) {
+  return responseBody?.error?.code === "BAD_REQUEST_ERROR"
+    && String(responseBody?.error?.description ?? "").trim().toLowerCase() === "access denied";
+}
+
 export function getRazorpayPaymentLinkResult(paymentLink) {
   const status = String(paymentLink?.status ?? "").trim().toLowerCase();
   const payments = Array.isArray(paymentLink?.payments) ? paymentLink.payments : [];

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   buildRazorpayPaymentLinkPayload,
   getRazorpayPaymentLinkResult,
+  isRazorpayIpAllowlistError,
   razorpayKeyMatchesBotMode,
 } from "../src/services/razorpay-payment-core.mjs";
 
@@ -37,6 +38,15 @@ test("WhatsApp payment mode prevents using live Razorpay keys in test mode", () 
   assert.equal(razorpayKeyMatchesBotMode("rzp_live_example", "test"), false);
   assert.equal(razorpayKeyMatchesBotMode("rzp_live_example", "live"), true);
   assert.equal(razorpayKeyMatchesBotMode("rzp_test_example", "live"), false);
+});
+
+test("Razorpay access-denied response is recognized as an IP allowlist block", () => {
+  assert.equal(isRazorpayIpAllowlistError({
+    error: { code: "BAD_REQUEST_ERROR", description: "Access Denied" },
+  }), true);
+  assert.equal(isRazorpayIpAllowlistError({
+    error: { code: "BAD_REQUEST_ERROR", description: "Invalid request" },
+  }), false);
 });
 
 test("Razorpay paid links resolve the captured payment reference and amount", () => {

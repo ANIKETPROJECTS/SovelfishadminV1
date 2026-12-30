@@ -10,7 +10,7 @@
  */
 import { logger as appLogger } from "../lib/logger.js";
 import { FTW_PAYMENT_TIMEOUT_MINUTES } from "./ftw-order-lifecycle.js";
-import { buildRazorpayPaymentLinkPayload } from "./razorpay-payment-core.mjs";
+import { buildRazorpayPaymentLinkPayload, isRazorpayIpAllowlistError } from "./razorpay-payment-core.mjs";
 
 const RAZORPAY_API = "https://api.razorpay.com/v1";
 const TIMEOUT_MS = 10_000;
@@ -118,6 +118,12 @@ export async function listPayments(params: {
         502,
       );
     }
+    if (isRazorpayIpAllowlistError(data)) {
+      throw new RazorpayApiError(
+        "Razorpay blocked this API request because IP allowlisting is enabled. Review the allowed IPs for both test and live API keys.",
+        502,
+      );
+    }
     if (!response.ok) {
       throw new RazorpayApiError(
         response.status === 429
@@ -186,6 +192,12 @@ export async function createPaymentLink(
     if (response.status === 401 || response.status === 403) {
       throw new RazorpayApiError("Razorpay rejected the configured credentials. Check the server-side API keys.");
     }
+    if (isRazorpayIpAllowlistError(data)) {
+      throw new RazorpayApiError(
+        "Razorpay blocked this API request because IP allowlisting is enabled. Review the allowed IPs for both test and live API keys.",
+        502,
+      );
+    }
     if (!response.ok) {
       throw new RazorpayApiError(
         `Razorpay could not create a payment link (HTTP ${response.status}).`,
@@ -236,6 +248,12 @@ export async function fetchPaymentLink(paymentLinkId: string): Promise<RazorpayP
     const data = await response.json().catch(() => null) as RazorpayPaymentLink | null;
     if (response.status === 401 || response.status === 403) {
       throw new RazorpayApiError("Razorpay rejected the configured credentials. Check the server-side API keys.");
+    }
+    if (isRazorpayIpAllowlistError(data)) {
+      throw new RazorpayApiError(
+        "Razorpay blocked this API request because IP allowlisting is enabled. Review the allowed IPs for both test and live API keys.",
+        502,
+      );
     }
     if (!response.ok) {
       throw new RazorpayApiError(

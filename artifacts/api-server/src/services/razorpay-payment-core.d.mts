@@ -11,6 +11,7 @@ export function buildRazorpayPaymentLinkPayload(order: any, nowSeconds?: number,
   notes: { orderId: string; source: "whatsapp" };
 };
 export function razorpayKeyMatchesBotMode(keyId: unknown, mode: unknown): boolean;
+export function isRazorpayIpAllowlistError(responseBody: unknown): boolean;
 export function getRazorpayPaymentLinkResult(paymentLink: unknown): {
   state: "COMPLETED" | "FAILED" | "PENDING";
   paidAmount: number;
