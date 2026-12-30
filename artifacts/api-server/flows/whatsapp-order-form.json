@@ -42,7 +42,6 @@
         "product_page": { "type": "number", "__example__": 0 },
         "product_value": { "type": "string", "__example__": "" },
         "cutting_value": { "type": "string", "__example__": "" },
-        "quantity_value": { "type": "string", "__example__": "" },
         "cutting_options": {
           "type": "array",
           "items": {
@@ -74,7 +73,7 @@
           },
           {
             "type": "TextBody",
-            "text": "Choose a category and product, then set quantity and cutting if available. Add the item to keep shopping, or continue to delivery when your cart is ready."
+            "text": "Choose a category and product, then choose a cutting method if available. Add one item to keep shopping, or continue to delivery when your cart is ready."
           },
           {
             "type": "TextBody",
@@ -125,15 +124,6 @@
                 "data-source": "${data.cutting_options}",
                 "init-value": "${data.cutting_value}"
               },
-              {
-                "type": "TextInput",
-                "label": "Quantity",
-                "name": "quantity",
-                "required": true,
-                "input-type": "number",
-                "init-value": "${data.quantity_value}",
-                "helper-text": "Enter a whole number, or kg quantity when shown in kg."
-              },
           {
             "type": "RadioButtonsGroup",
             "label": "Ready to check out?",
@@ -159,8 +149,7 @@
                 "product_key": "${form.product_key}",
                 "category_page": "${data.category_page}",
                 "product_page": "${data.product_page}",
-                "cutting_method": "${form.cutting_method}",
-                "quantity": "${form.quantity}"
+                "cutting_method": "${form.cutting_method}"
               }
             }
           }

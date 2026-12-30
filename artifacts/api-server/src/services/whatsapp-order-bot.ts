@@ -539,7 +539,7 @@ function initialOrderFlowData(
   catalog: CatalogOption[],
   categoryPage = 0,
   cart: CartLine[] = [],
-  values: { category?: string; product?: string; cutting?: string; quantity?: string } = {},
+  values: { category?: string; product?: string; cutting?: string } = {},
 ) {
   return {
     flow_token: flowToken,
@@ -551,7 +551,6 @@ function initialOrderFlowData(
     product_value: values.product ?? "",
     cutting_options: [],
     cutting_value: values.cutting ?? "",
-    quantity_value: values.quantity ?? "",
     show_product: false,
     show_cutting: false,
     show_continue: cart.length > 0,
@@ -751,7 +750,7 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
       item.optionKey === String(data.product_key ?? "") &&
       String(item.category ?? "Other").toLocaleLowerCase("en-IN") === category.toLocaleLowerCase("en-IN"),
     );
-    const quantity = Number(data.quantity);
+    const quantity = 1;
     if (!option || !flowCategories(catalog, categoryPage).some((item) => item.id === category)) {
       return flowError("ORDER_ITEM", itemData(categoryPage), "Choose a current category and product.");
     }
@@ -759,7 +758,6 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
       category,
       product: option.optionKey,
       cutting: String(data.cutting_method ?? ""),
-      quantity: String(data.quantity ?? ""),
     };
     const validQuantity = option.allowDecimalQuantity
       ? Number.isFinite(quantity) && quantity >= 0.1 &&
@@ -776,8 +774,8 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
         show_product: true,
         show_cutting: option.cuttingMethods.length > 0,
       }, option.allowDecimalQuantity
-        ? `Enter a quantity from 0.1 to ${Math.min(100, option.availableQuantity)} kg.`
-        : `Enter a whole-number quantity from 1 to ${Math.min(MAX_ORDER_QUANTITY, option.availableQuantity)}.`);
+        ? "Less than 1 kg is available. Choose another item or connect with staff."
+        : "A full unit is not available. Choose another item or connect with staff.");
     }
     const cuttingMethod = option.cuttingMethods.length > 0
       ? String(data.cutting_method ?? "").trim()
@@ -808,7 +806,7 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
           cutting_options: flowCuttingMethods(option),
           show_product: true,
           show_cutting: option.cuttingMethods.length > 0,
-        }, "That total quantity is above current stock. Enter a smaller quantity.");
+        }, "There is not enough stock to add one more unit of this item.");
       }
     } else if (updatedCart.length < MAX_CART_LINES) {
       updatedCart.push({

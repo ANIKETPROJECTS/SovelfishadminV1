@@ -51,7 +51,7 @@ test("the endpoint accepts the entry screen, same-screen refreshes, and configur
   }
 });
 
-test("ORDER_ITEM shows the cart, resets item fields, and offers add-item and checkout actions", () => {
+test("ORDER_ITEM shows the cart, omits quantity input, and offers add-item and checkout actions", () => {
   const itemScreen = flow.screens.find((screen) => screen.id === "ORDER_ITEM");
   const components = itemScreen.layout.children;
   const texts = components
@@ -61,6 +61,8 @@ test("ORDER_ITEM shows the cart, resets item fields, and offers add-item and che
   assert.ok(texts.includes("${data.cart_summary}"));
   assert.ok(!texts.includes("${data.item_count}"));
   assert.equal("item_count" in itemScreen.data, false);
+  assert.equal("quantity_value" in itemScreen.data, false);
+  assert.equal(components.some((component) => component.name === "quantity"), false);
   assert.equal(
     components.find((component) => component.name === "category")["init-value"],
     "${data.category_value}",
@@ -74,10 +76,6 @@ test("ORDER_ITEM shows the cart, resets item fields, and offers add-item and che
     "${data.show_product}",
   );
   assert.equal(
-    components.find((component) => component.name === "quantity")["init-value"],
-    "${data.quantity_value}",
-  );
-  assert.equal(
     components.find((component) => component.name === "continue_order")["on-select-action"].payload.event,
     "continue_to_delivery",
   );
@@ -88,6 +86,10 @@ test("ORDER_ITEM shows the cart, resets item fields, and offers add-item and che
   assert.equal(
     components.find((component) => component.type === "Footer")["on-click-action"].payload.event,
     "add_item",
+  );
+  assert.equal(
+    "quantity" in components.find((component) => component.type === "Footer")["on-click-action"].payload,
+    false,
   );
 });
 
