@@ -61,6 +61,12 @@ export async function deliverWhatsAppWelcome({
   sendInteractive,
   logger,
 }) {
+  const menuPayload = buildWhatsAppWelcomeMenuInteractive(bodyText);
+  const fallbackPayload = buildWhatsAppWelcomeReplyFallback(bodyText);
+  let deliveredAny = false;
+  let uncertainFailure = false;
+  const isUncertainFailure = (error) => /timeout|timed out|fetch failed|network|socket|econn/i.test(String(error ?? ""));
+
   const logFailure = (label, error) => {
     logger?.error(
       { error: String(error ?? "WhatsApp send failed").slice(0, 300) },
@@ -71,37 +77,58 @@ export async function deliverWhatsAppWelcome({
   for (const chunk of inventoryChunks) {
     try {
       const result = await sendText(sender, chunk);
-      if (!result?.ok) logFailure("welcome inventory message", result?.error);
+      if (result?.ok) {
+        deliveredAny = true;
+      } else {
+        logFailure("welcome inventory message", result?.error);
+        if (isUncertainFailure(result?.error)) uncertainFailure = true;
+      }
     } catch (error) {
       logFailure("welcome inventory message", error?.message ?? error);
+      if (isUncertainFailure(error?.message ?? error)) uncertainFailure = true;
     }
   }
 
   const sendInteractiveSafely = async (label, payload) => {
     try {
       const result = await sendInteractive(sender, payload);
-      if (result?.ok) return { ok: true };
+      if (result?.ok) {
+        deliveredAny = true;
+        return { ok: true, error: "", uncertain: false };
+      }
       logFailure(label, result?.error);
-      return { ok: false, error: String(result?.error ?? "") };
+      const error = String(result?.error ?? "");
+      const uncertain = isUncertainFailure(error);
+      if (uncertain) uncertainFailure = true;
+      return { ok: false, error, uncertain };
     } catch (error) {
       logFailure(label, error?.message ?? error);
-      return { ok: false, error: String(error?.message ?? error) };
+      const message = String(error?.message ?? error);
+      const uncertain = isUncertainFailure(message);
+      if (uncertain) uncertainFailure = true;
+      return { ok: false, error: message, uncertain };
     }
   };
 
   const menu = await sendInteractiveSafely(
     "welcome actions",
-    buildWhatsAppWelcomeMenuInteractive(bodyText),
+    menuPayload,
   );
-  if (menu.ok) return;
-
-  const uncertain = /timeout|timed out|fetch failed|network|socket|econn/i.test(menu.error);
-  if (!uncertain) {
-    await sendInteractiveSafely(
-      "reply-button welcome fallback",
-      buildWhatsAppWelcomeReplyFallback(bodyText),
-    );
+  if (menu.ok) {
+    return { delivered: true, retryable: false };
   }
+
+  if (!menu.uncertain) {
+    const fallback = await sendInteractiveSafely(
+      "reply-button welcome fallback",
+      fallbackPayload,
+    );
+    if (fallback.ok) return { delivered: true, retryable: false };
+  }
+  return {
+    delivered: deliveredAny,
+    retryable: !deliveredAny && !uncertainFailure,
+  };
 }
 
 function formatPrice(value) {

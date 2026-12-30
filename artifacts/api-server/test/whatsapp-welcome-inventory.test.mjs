@@ -100,6 +100,39 @@ test("welcome delivery handles a failed stock chunk without throwing or resendin
   assert.equal(interactiveSends.length, 1);
 });
 
+test("welcome delivery is retryable when every send is definitely rejected", async () => {
+  const result = await deliverWhatsAppWelcome({
+    sender: "919876543210",
+    bodyText: WHATSAPP_WELCOME_HEADING,
+    sendText: async () => ({ ok: false, error: "Meta rejected text" }),
+    sendInteractive: async () => ({ ok: false, error: "Meta rejected button payload" }),
+    logger: { error() {} },
+  });
+
+  assert.deepEqual(result, { delivered: false, retryable: true });
+});
+
+test("welcome delivery does not retry after a partial send or ambiguous network timeout", async () => {
+  const partial = await deliverWhatsAppWelcome({
+    sender: "919876543210",
+    bodyText: WHATSAPP_WELCOME_HEADING,
+    inventoryChunks: ["stock listing"],
+    sendText: async () => ({ ok: true }),
+    sendInteractive: async () => ({ ok: false, error: "Meta rejected button payload" }),
+    logger: { error() {} },
+  });
+  const uncertain = await deliverWhatsAppWelcome({
+    sender: "919876543210",
+    bodyText: WHATSAPP_WELCOME_HEADING,
+    sendText: async () => ({ ok: false, error: "request timed out" }),
+    sendInteractive: async () => ({ ok: false, error: "request timed out" }),
+    logger: { error() {} },
+  });
+
+  assert.deepEqual(partial, { delivered: true, retryable: false });
+  assert.deepEqual(uncertain, { delivered: false, retryable: false });
+});
+
 test("welcome inventory groups categories and shows compact item labels with prices", () => {
   const text = buildWhatsAppWelcomeInventoryText([{
     name: "North Hub",

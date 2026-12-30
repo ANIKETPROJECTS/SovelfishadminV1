@@ -28,7 +28,7 @@ export function deliverWhatsAppWelcome(input: {
   sendText: (sender: string, text: string) => Promise<WhatsAppSendResult>;
   sendInteractive: (sender: string, payload: Record<string, unknown>) => Promise<WhatsAppSendResult>;
   logger?: { error: (obj: Record<string, unknown>, message?: string) => void };
-}): Promise<void>;
+}): Promise<{ delivered: boolean; retryable: boolean }>;
 
 export function buildWhatsAppWelcomeInventoryText(
   hubCatalogs: Array<{

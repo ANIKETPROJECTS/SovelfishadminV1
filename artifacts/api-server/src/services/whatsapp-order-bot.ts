@@ -52,10 +52,17 @@ import { applyOrderInventoryOnCreate, InsufficientStockError } from "../routes/i
 import { syncOrderBankPayments } from "../routes/banking.js";
 import { FTW_PAYMENT_TIMEOUT_MINUTES } from "./ftw-order-lifecycle.js";
 import { createWhatsAppEventSweepScheduler } from "./whatsapp-event-sweep-scheduler.mjs";
+import { runWhatsAppEventWorkerPool } from "./whatsapp-event-worker-pool.mjs";
+import { getWhatsAppEventRetryDelayMs } from "./whatsapp-event-retry.mjs";
+import {
+  claimWhatsAppOrderConfirmation,
+  WHATSAPP_ORDER_CONFIRMATION_STATE,
+} from "./whatsapp-order-confirmation.mjs";
 
 const MAX_EVENT_ATTEMPTS = 8;
 const EVENT_LEASE_MS = 45_000;
-const MAX_EVENTS_PER_SWEEP = 10;
+const MAX_EVENTS_PER_SWEEP = 50;
+const MAX_CONCURRENT_WHATSAPP_SENDERS = 10;
 const CATALOG_PAGE_SIZE = 8;
 const PRODUCT_PAGE_SIZE = 7;
 const CUTTING_METHOD_PAGE_SIZE = 7;
@@ -273,19 +280,26 @@ async function sendButtons(sender: string, text: string, buttons: Array<{ id: st
 
 async function sendWelcomeMenu(sender: string, bodyText: string, inventoryChunks: string[] = []) {
   try {
-    await runIfOrderBotEnabled(() => deliverWhatsAppWelcome({
-      sender,
-      bodyText,
-      inventoryChunks,
-      sendText: sendMetaWhatsAppText,
-      sendInteractive: sendMetaWhatsAppInteractive,
-      logger,
-    }));
+    let delivery: { delivered: boolean; retryable: boolean } | undefined;
+    const enabled = await runIfOrderBotEnabled(async () => {
+      delivery = await deliverWhatsAppWelcome({
+        sender,
+        bodyText,
+        inventoryChunks,
+        sendText: sendMetaWhatsAppText,
+        sendInteractive: sendMetaWhatsAppInteractive,
+        logger,
+      });
+    });
+    if (enabled && delivery?.retryable) {
+      throw new Error("Meta rejected every welcome message; the event can be retried safely.");
+    }
   } catch (error) {
     logger.error(
       { error: String((error as Error)?.message ?? error).slice(0, 300) },
       "[WhatsApp] Could not deliver the welcome menu",
     );
+    throw error;
   }
 }
 
@@ -1451,7 +1465,7 @@ async function showOrderConfirmation(db: any, sender: string, session: BotSessio
   const deliveryDate = isAfterFivePMIST()
     ? `Delivery date: ${getTomorrowISODateIST()} (next day after 5:00 PM IST)`
     : `Delivery date: ${getTodayISODateIST()}`;
-  await saveSession(db, sender, { state: "flow_confirm", cart });
+  await saveSession(db, sender, { state: WHATSAPP_ORDER_CONFIRMATION_STATE, cart });
   await sendButtons(
     sender,
     `Order summary\n${itemLines.join("\n")}\nDelivery area: ${String(area.name)} (${formatRupees(areaCharge)})\nRecipient: ${address.name} · ${address.phone}\nAddress: ${[address.building, address.street, address.area, address.pincode].filter(Boolean).join(", ")}\n${deliveryDate}\nTotal: ${formatRupees(total)}\n\nConfirm to create the order and get a Razorpay payment link.`,
@@ -1969,7 +1983,7 @@ async function handleMenuCommand(db: any, sender: string, text: string, location
       await showOrderConfirmation(db, sender, updated);
       break;
     }
-    case "flow_confirm": {
+    case WHATSAPP_ORDER_CONFIRMATION_STATE: {
       if (!["order:pay", "1", "confirm", "yes"].includes(command)) {
         if (["order:cancel", "2", "cancel"].includes(command)) {
           await renderMainMenu(db, sender);
@@ -1982,11 +1996,11 @@ async function handleMenuCommand(db: any, sender: string, text: string, location
         }
         break;
       }
-      const claim = await collection(db, "whatsapp_bot_sessions").updateOne(
-        { _id: sender, state: "confirm" },
-        { $set: { state: "placing_order", updatedAt: new Date() } },
+      const claimed = await claimWhatsAppOrderConfirmation(
+        collection(db, "whatsapp_bot_sessions"),
+        sender,
       );
-      if (claim.modifiedCount === 0) {
+      if (!claimed) {
         await sendText(sender, "Your order is already being prepared. Please wait a moment.");
         break;
       }
@@ -2161,25 +2175,27 @@ async function processWhatsAppFlowSubmission(db: any, sender: string, submission
   }
 }
 
-async function claimEvent(events: any, leaseId: string) {
+async function claimEvent(events: any, leaseId: string, activeSenders: string[] = []) {
   const now = new Date();
-  return events.findOneAndUpdate(
-    {
-      status: { $in: ["pending", "retry", "processing"] },
-      attempts: { $lt: MAX_EVENT_ATTEMPTS },
-      $or: [
+  const filter: Record<string, any> = {
+    status: { $in: ["pending", "retry", "processing"] },
+    attempts: { $lt: MAX_EVENT_ATTEMPTS },
+    $or: [
       { status: { $in: ["pending", "retry"] }, nextAttemptAt: { $lte: now } },
-        { status: "pending", nextAttemptAt: { $exists: false } },
+      { status: "pending", nextAttemptAt: { $exists: false } },
       { status: "retry", nextAttemptAt: { $exists: false } },
-        { status: "processing", leaseUntil: { $lte: now } },
-        { status: "processing", leaseUntil: { $exists: false } },
-      ],
-    },
+      { status: "processing", leaseUntil: { $lte: now } },
+      { status: "processing", leaseUntil: { $exists: false } },
+    ],
+  };
+  if (activeSenders.length > 0) filter.sender = { $nin: activeSenders };
+  return events.findOneAndUpdate(
+    filter,
     {
       $set: { status: "processing", leaseId, leaseUntil: new Date(now.getTime() + EVENT_LEASE_MS) },
       $inc: { attempts: 1 },
     },
-    { sort: { createdAt: 1 }, returnDocument: "after" },
+    { sort: { createdAt: 1, _id: 1 }, returnDocument: "after" },
   );
 }
 
@@ -2189,35 +2205,83 @@ async function sweepEventCollection(
   processor: (db: any, event: any) => Promise<void>,
 ): Promise<number> {
   const events = collection(db, name);
-  let claimedCount = 0;
-  for (let index = 0; index < MAX_EVENTS_PER_SWEEP; index++) {
-    const leaseId = randomUUID();
-    const event = await claimEvent(events, leaseId);
-    if (!event) break;
-    claimedCount++;
+  return runWhatsAppEventWorkerPool({
+    maxEvents: MAX_EVENTS_PER_SWEEP,
+    concurrency: MAX_CONCURRENT_WHATSAPP_SENDERS,
+    claimNext: (activeSenders) => claimEvent(events, randomUUID(), activeSenders),
+    processEvent: async (event: any) => {
+      const startedAt = Date.now();
+      const createdAt = new Date(event.createdAt).getTime();
+      const queueWaitMs = Number.isFinite(createdAt)
+        ? Math.max(0, startedAt - createdAt)
+        : undefined;
+      logger.info(
+        { eventId: String(event._id ?? ""), queueWaitMs },
+        "WhatsApp inbound event processing started",
+      );
     try {
       await processor(db, event);
-      await events.updateOne(
-        { _id: event._id, leaseId },
-        { $set: { status: "processed", processedAt: new Date() }, $unset: { text: "", sender: "", location: "", catalogOrder: "", flowSubmission: "", leaseId: "", leaseUntil: "", nextAttemptAt: "", lastError: "" } },
-      );
-    } catch (error) {
-      const message = String((error as Error)?.message ?? "Processing failed").slice(0, 160);
-      await events.updateOne(
-        { _id: event._id, leaseId },
-        {
-          $set: {
-            status: "retry",
-            lastError: message,
-            nextAttemptAt: new Date(Date.now() + Math.min(60_000, 2_000 * 2 ** Math.min(Number(event.attempts) || 1, 5))),
+        await events.updateOne(
+          { _id: event._id, leaseId: event.leaseId },
+          {
+            $set: { status: "processed", processedAt: new Date() },
+            $unset: {
+              text: "",
+              sender: "",
+              location: "",
+              catalogOrder: "",
+              flowSubmission: "",
+              leaseId: "",
+              leaseUntil: "",
+              nextAttemptAt: "",
+              lastError: "",
+            },
           },
-          $unset: { leaseId: "", leaseUntil: "" },
-        },
-      );
-      logger.error({ eventType: name, error: message }, "WhatsApp bot event processing failed");
-    }
-  }
-  return claimedCount;
+        );
+        logger.info(
+          {
+            eventId: String(event._id ?? ""),
+            processingMs: Date.now() - startedAt,
+            queueWaitMs,
+          },
+          "WhatsApp inbound event processed",
+        );
+      } catch (error) {
+        const message = String((error as Error)?.message ?? "Processing failed").slice(0, 160);
+        const attempts = Math.max(1, Number(event.attempts) || 1);
+        const exhausted = attempts >= MAX_EVENT_ATTEMPTS;
+        await events.updateOne(
+          { _id: event._id, leaseId: event.leaseId },
+          {
+            $set: {
+              status: exhausted ? "failed" : "retry",
+              lastError: message,
+              ...(exhausted
+                ? { failedAt: new Date() }
+                : { nextAttemptAt: new Date(Date.now() + getWhatsAppEventRetryDelayMs(attempts)) }),
+            },
+            $unset: {
+              leaseId: "",
+              leaseUntil: "",
+              ...(exhausted ? { nextAttemptAt: "" } : {}),
+            },
+          },
+        );
+        logger.error(
+          {
+            eventId: String(event._id ?? ""),
+            eventType: name,
+            processingMs: Date.now() - startedAt,
+            queueWaitMs,
+            attempts,
+            retryLimitReached: exhausted,
+            error: message,
+          },
+          exhausted ? "WhatsApp bot event exhausted retries" : "WhatsApp bot event processing failed",
+        );
+      }
+    },
+  });
 }
 
 const eventSweepScheduler = createWhatsAppEventSweepScheduler({
@@ -2239,13 +2303,29 @@ export async function runWhatsAppBotEventSweep(): Promise<void> {
 }
 
 export async function enqueueMetaWebhookPayload(payload: any): Promise<number> {
+  const parsedMessages = parseMetaMessages(payload);
+  if (parsedMessages.length === 0) return 0;
   const db = await orderDatabase();
-  if (!(await readWhatsAppBotEnabled(collection(db, "whatsapp_bot_settings")))) return 0;
+  if (!(await readWhatsAppBotEnabled(collection(db, "whatsapp_bot_settings")))) {
+    logger.info(
+      { messageCount: parsedMessages.length },
+      "WhatsApp bot is disabled; inbound messages were not queued",
+    );
+    return 0;
+  }
   const expectedPhoneNumberId = String(process.env.META_WHATSAPP_PHONE_NUMBER_ID ?? "");
-  const messages = parseMetaMessages(payload).filter((message) =>
+  const messages = parsedMessages.filter((message) =>
     !expectedPhoneNumberId || message.phoneNumberId === expectedPhoneNumberId,
   );
-  if (messages.length === 0) return 0;
+  if (messages.length === 0) {
+    if (expectedPhoneNumberId) {
+      logger.warn(
+        { parsedMessageCount: parsedMessages.length },
+        "WhatsApp webhook messages did not match the configured phone number",
+      );
+    }
+    return 0;
+  }
   const events = collection(db, "whatsapp_bot_events");
   let inserted = 0;
   for (const message of messages) {
@@ -2266,7 +2346,10 @@ export async function enqueueMetaWebhookPayload(payload: any): Promise<number> {
       if (error?.code !== 11000) throw error;
     }
   }
-  if (inserted > 0) eventSweepScheduler.request();
+  if (inserted > 0) {
+    logger.info({ queuedCount: inserted }, "WhatsApp webhook messages queued");
+    eventSweepScheduler.request();
+  }
   return inserted;
 }
 

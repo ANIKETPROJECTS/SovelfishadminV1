@@ -62,10 +62,18 @@ router.get("/webhook", (req, res) => {
 router.post("/webhook", async (req: WebhookRequest, res) => {
   const appSecret = process.env.WHATSAPP_APP_SECRET;
   if (!appSecret || !req.rawBody) {
+    logger.error(
+      { appSecretConfigured: Boolean(appSecret), rawBodyPresent: Boolean(req.rawBody) },
+      "WhatsApp webhook cannot verify its signature",
+    );
     res.status(503).json({ error: "WhatsApp webhook signature verification is not configured." });
     return;
   }
   if (!verifyMetaWebhookSignature(req.rawBody, req.get("x-hub-signature-256"), appSecret)) {
+    logger.warn(
+      { signatureHeaderPresent: Boolean(req.get("x-hub-signature-256")) },
+      "WhatsApp webhook signature was rejected",
+    );
     res.sendStatus(401);
     return;
   }
