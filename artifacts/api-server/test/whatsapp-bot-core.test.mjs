@@ -49,6 +49,7 @@ test("Meta messages parse text and interactive selections without retaining unre
             { id: "wamid.1", from: "919876543210", type: "text", text: { body: "  1  " } },
             { id: "wamid.2", from: "919876543210", type: "interactive", interactive: { list_reply: { id: "item-2" } } },
             { id: "wamid.3", from: "919876543210", type: "image" },
+            { id: "wamid.4", from: "919876543210", type: "button", button: { payload: "order:start", text: "Order from WhatsApp" } },
           ],
         },
       }],
@@ -58,6 +59,7 @@ test("Meta messages parse text and interactive selections without retaining unre
   assert.deepEqual(result, [
     { sender: "919876543210", messageId: "wamid.1", phoneNumberId: "business-phone-id", text: "1" },
     { sender: "919876543210", messageId: "wamid.2", phoneNumberId: "business-phone-id", text: "item-2" },
+    { sender: "919876543210", messageId: "wamid.4", phoneNumberId: "business-phone-id", text: "order:start" },
   ]);
 });
 
@@ -193,6 +195,30 @@ test("Interactive WhatsApp button and list payloads enforce Meta row limits", ()
   assert.equal(buttonPayload.type, "interactive");
   assert.equal(buttonPayload.interactive.type, "button");
 
+  const mixedWelcomePayload = buildMetaWhatsAppInteractivePayload("919876543210", {
+    type: "button",
+    body: { text: "Welcome to Fresh Stock Xchange." },
+    action: {
+      buttons: [
+        {
+          type: "cta_url",
+          cta_url: {
+            display_text: "Order from Website",
+            url: "https://freshstockxchange.com/",
+          },
+        },
+        {
+          type: "reply",
+          reply: { id: "order:start", title: "Order from WhatsApp" },
+        },
+      ],
+    },
+  });
+  assert.equal(mixedWelcomePayload.category, "utility");
+  assert.equal(mixedWelcomePayload.interactive.action.buttons.length, 2);
+  assert.equal(mixedWelcomePayload.interactive.action.buttons[0].cta_url.url, "https://freshstockxchange.com/");
+  assert.equal(mixedWelcomePayload.interactive.action.buttons[1].reply.id, "order:start");
+
   const websitePayload = buildMetaWhatsAppInteractivePayload("919876543210", {
     type: "cta_url",
     body: { text: "Welcome to Fresh Stock Xchange." },
@@ -284,11 +310,21 @@ test("Interactive WhatsApp button and list payloads enforce Meta row limits", ()
     body: { text: "Welcome" },
     action: {
       buttons: [
-        { type: "cta_url", title: "Order from Website", parameters: { url: "https://freshstockxchange.com/" } },
         { type: "reply", reply: { id: "order:start", title: "Order from WhatsApp" } },
+        { type: "cta_url", cta_url: { display_text: "Order from Website", url: "https://freshstockxchange.com/" } },
       ],
     },
-  }), /one to three reply buttons/);
+  }), /URL actions before reply buttons/);
+  assert.throws(() => buildMetaWhatsAppInteractivePayload("919876543210", {
+    type: "button",
+    body: { text: "Welcome" },
+    action: {
+      buttons: [{
+        type: "cta_url",
+        cta_url: { display_text: "Order from Website", url: "http://freshstockxchange.com/" },
+      }],
+    },
+  }), /safe HTTPS URL/);
   assert.throws(() => buildMetaWhatsAppInteractivePayload("919876543210", {
     type: "cta_url",
     body: { text: "Welcome" },

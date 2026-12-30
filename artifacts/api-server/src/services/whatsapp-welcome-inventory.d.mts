@@ -2,16 +2,15 @@ export const WHATSAPP_WELCOME_HEADING: string;
 export const WHATSAPP_ORDER_WEBSITE_URL: string;
 export const WHATSAPP_INTERACTIVE_BODY_MAX_LENGTH: number;
 
-export function buildWhatsAppWebsiteCtaInteractive(bodyText: string): {
-  type: "cta_url";
-  body: { text: string };
-  action: { name: "cta_url"; parameters: { display_text: string; url: string } };
-};
-
-export function buildWhatsAppOrderReplyInteractive(bodyText?: string): {
+export function buildWhatsAppWelcomeMenuInteractive(bodyText: string): {
   type: "button";
   body: { text: string };
-  action: { buttons: Array<{ type: "reply"; reply: { id: string; title: string } }> };
+  action: {
+    buttons: [
+      { type: "cta_url"; cta_url: { display_text: string; url: string } },
+      { type: "reply"; reply: { id: string; title: string } },
+    ];
+  };
 };
 
 export function buildWhatsAppWelcomeReplyFallback(bodyText: string): {

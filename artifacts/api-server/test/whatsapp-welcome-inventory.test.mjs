@@ -1,8 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  buildWhatsAppOrderReplyInteractive,
-  buildWhatsAppWebsiteCtaInteractive,
+  buildWhatsAppWelcomeMenuInteractive,
   buildWhatsAppWelcomeInventoryText,
   buildWhatsAppWelcomeReplyFallback,
   deliverWhatsAppWelcome,
@@ -12,28 +11,26 @@ import {
 } from "../src/services/whatsapp-welcome-inventory.mjs";
 
 test("welcome menu has exactly the website and WhatsApp-order choices", () => {
-  const website = buildWhatsAppWebsiteCtaInteractive(WHATSAPP_WELCOME_HEADING);
-  assert.equal(website.type, "cta_url");
-  assert.equal(website.body.text, WHATSAPP_WELCOME_HEADING);
-  assert.equal(website.action.name, "cta_url");
-  assert.equal(website.action.parameters.display_text, "Order from Website");
-  assert.equal(website.action.parameters.url, WHATSAPP_ORDER_WEBSITE_URL);
-
-  const whatsAppOrder = buildWhatsAppOrderReplyInteractive();
-  assert.equal(whatsAppOrder.type, "button");
-  assert.equal(whatsAppOrder.action.buttons.length, 1);
-  assert.equal(whatsAppOrder.action.buttons[0].reply.title, "Order from WhatsApp");
-  assert.equal(whatsAppOrder.action.buttons[0].reply.id, "order:start");
+  const menu = buildWhatsAppWelcomeMenuInteractive(WHATSAPP_WELCOME_HEADING);
+  assert.equal(menu.type, "button");
+  assert.equal(menu.body.text, WHATSAPP_WELCOME_HEADING);
+  assert.equal(menu.action.buttons.length, 2);
+  assert.equal(menu.action.buttons[0].type, "cta_url");
+  assert.equal(menu.action.buttons[0].cta_url.display_text, "Order from Website");
+  assert.equal(menu.action.buttons[0].cta_url.url, WHATSAPP_ORDER_WEBSITE_URL);
+  assert.equal(menu.action.buttons[1].type, "reply");
+  assert.equal(menu.action.buttons[1].reply.title, "Order from WhatsApp");
+  assert.equal(menu.action.buttons[1].reply.id, "order:start");
 
   const fallback = buildWhatsAppWelcomeReplyFallback(WHATSAPP_WELCOME_HEADING);
   assert.deepEqual(fallback.action.buttons.map((button) => button.reply.title), [
     "Order from Website",
     "Order from WhatsApp",
   ]);
-  assert.throws(() => buildWhatsAppWebsiteCtaInteractive("x".repeat(1025)), /1024-character limit/);
+  assert.throws(() => buildWhatsAppWelcomeMenuInteractive("x".repeat(1025)), /1024-character limit/);
 });
 
-test("welcome delivery sends stock once and uses separate supported action messages", async () => {
+test("welcome delivery sends stock once and presents both actions as buttons together", async () => {
   const textSends = [];
   const interactiveSends = [];
   await deliverWhatsAppWelcome({
@@ -51,9 +48,10 @@ test("welcome delivery sends stock once and uses separate supported action messa
   });
 
   assert.equal(textSends.length, 1);
-  assert.deepEqual(interactiveSends.map(({ payload }) => payload.type), ["cta_url", "button"]);
-  assert.equal(interactiveSends[0].payload.action.parameters.url, WHATSAPP_ORDER_WEBSITE_URL);
-  assert.equal(interactiveSends[1].payload.action.buttons[0].reply.id, "order:start");
+  assert.equal(interactiveSends.length, 1);
+  assert.equal(interactiveSends[0].payload.action.buttons.length, 2);
+  assert.equal(interactiveSends[0].payload.action.buttons[0].cta_url.url, WHATSAPP_ORDER_WEBSITE_URL);
+  assert.equal(interactiveSends[0].payload.action.buttons[1].reply.id, "order:start");
 });
 
 test("welcome delivery falls back to working reply buttons if Meta rejects the URL action", async () => {
@@ -72,7 +70,7 @@ test("welcome delivery falls back to working reply buttons if Meta rejects the U
     logger: { error: (details, message) => loggedErrors.push({ details, message }) },
   });
 
-  assert.deepEqual(interactiveSends.map((payload) => payload.type), ["cta_url", "button"]);
+  assert.deepEqual(interactiveSends.map((payload) => payload.type), ["button", "button"]);
   assert.deepEqual(interactiveSends[1].action.buttons.map((button) => button.reply.id), [
     "website:start",
     "order:start",
@@ -99,7 +97,7 @@ test("welcome delivery handles a failed stock chunk without throwing or resendin
   });
 
   assert.equal(textAttempts, 1);
-  assert.equal(interactiveSends.length, 2);
+  assert.equal(interactiveSends.length, 1);
 });
 
 test("welcome inventory groups categories and shows compact item labels with prices", () => {

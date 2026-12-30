@@ -10,31 +10,25 @@ function validateBodyText(bodyText) {
   return text;
 }
 
-export function buildWhatsAppWebsiteCtaInteractive(bodyText) {
-  const text = validateBodyText(bodyText);
-  return {
-    type: "cta_url",
-    body: { text },
-    action: {
-      name: "cta_url",
-      parameters: {
-        display_text: "Order from Website",
-        url: WHATSAPP_ORDER_WEBSITE_URL,
-      },
-    },
-  };
-}
-
-export function buildWhatsAppOrderReplyInteractive(bodyText = "Order from WhatsApp") {
+export function buildWhatsAppWelcomeMenuInteractive(bodyText) {
   const text = validateBodyText(bodyText);
   return {
     type: "button",
     body: { text },
     action: {
-      buttons: [{
-        type: "reply",
-        reply: { id: "order:start", title: "Order from WhatsApp" },
-      }],
+      buttons: [
+        {
+          type: "cta_url",
+          cta_url: {
+            display_text: "Order from Website",
+            url: WHATSAPP_ORDER_WEBSITE_URL,
+          },
+        },
+        {
+          type: "reply",
+          reply: { id: "order:start", title: "Order from WhatsApp" },
+        },
+      ],
     },
   };
 }
@@ -95,25 +89,19 @@ export async function deliverWhatsAppWelcome({
     }
   };
 
-  const website = await sendInteractiveSafely(
-    "website action",
-    buildWhatsAppWebsiteCtaInteractive(bodyText),
+  const menu = await sendInteractiveSafely(
+    "welcome actions",
+    buildWhatsAppWelcomeMenuInteractive(bodyText),
   );
-  if (!website.ok) {
-    const uncertain = /timeout|timed out|fetch failed|network|socket|econn/i.test(website.error);
-    if (!uncertain) {
-      await sendInteractiveSafely(
-        "reply-button welcome fallback",
-        buildWhatsAppWelcomeReplyFallback(bodyText),
-      );
-    }
-    return;
-  }
+  if (menu.ok) return;
 
-  await sendInteractiveSafely(
-    "WhatsApp-order action",
-    buildWhatsAppOrderReplyInteractive("Or order directly on WhatsApp:"),
-  );
+  const uncertain = /timeout|timed out|fetch failed|network|socket|econn/i.test(menu.error);
+  if (!uncertain) {
+    await sendInteractiveSafely(
+      "reply-button welcome fallback",
+      buildWhatsAppWelcomeReplyFallback(bodyText),
+    );
+  }
 }
 
 function formatPrice(value) {
