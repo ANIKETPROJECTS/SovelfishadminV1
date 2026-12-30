@@ -29,6 +29,14 @@ import {
   sendWhatsAppOrderFlowOrUnavailable,
 } from "./whatsapp-order-flow-launch.mjs";
 import {
+  buildWhatsAppWelcomeMenuInteractive,
+  buildWhatsAppWelcomeInventoryText,
+  splitWhatsAppWelcomeText,
+  WHATSAPP_INTERACTIVE_BODY_MAX_LENGTH,
+  WHATSAPP_ORDER_WEBSITE_URL,
+  WHATSAPP_WELCOME_HEADING,
+} from "./whatsapp-welcome-inventory.mjs";
+import {
   buildWhatsAppFlowAreaPage,
   filterWhatsAppFlowAreas,
   resolveWhatsAppFlowAreaSelection,
@@ -37,6 +45,7 @@ import {
   createNormalWhatsAppOrderSession,
   isLegacyChatOrderState,
   isWhatsAppOrderStartCommand,
+  isWhatsAppWebsiteOrderCommand,
 } from "./whatsapp-order-entry.mjs";
 import { applyOrderInventoryOnCreate, InsufficientStockError } from "../routes/inventory.js";
 import { syncOrderBankPayments } from "../routes/banking.js";
@@ -256,6 +265,16 @@ async function sendButtons(sender: string, text: string, buttons: Array<{ id: st
         buttons: buttons.map(({ id, title }) => ({ type: "reply", reply: { id, title } })),
       },
     });
+    if (!result.ok) throw new Error(result.error);
+  });
+}
+
+async function sendWelcomeMenu(sender: string, text: string) {
+  await runIfOrderBotEnabled(async () => {
+    const result = await sendMetaWhatsAppInteractive(
+      sender,
+      buildWhatsAppWelcomeMenuInteractive(text),
+    );
     if (!result.ok) throw new Error(result.error);
   });
 }
@@ -993,10 +1012,10 @@ async function notifyOrderFormUnavailable(db: any, sender: string) {
     flowToken: undefined,
     flowUsedAt: new Date(),
   });
-  await sendButtons(
+  const supportPhone = resolveFreshStockSupportPhone(process.env.FRESHSTOCK_SUPPORT_PHONE_NUMBER);
+  await sendText(
     sender,
-    "The order form is unavailable right now. Please connect with staff to place your order.",
-    [{ id: "support:start", title: "Connect with staff" }],
+    `The order form is unavailable right now. Fresh Stock support: +${supportPhone}`,
   );
 }
 
@@ -1425,6 +1444,37 @@ async function showOrderConfirmation(db: any, sender: string, session: BotSessio
 }
 
 async function renderMainMenu(db: any, sender: string) {
+  let hubs: any[] = [];
+  let hubsUnavailable = false;
+  try {
+    hubs = await getSubHubs();
+  } catch (error) {
+    hubsUnavailable = true;
+    logger.error(
+      { error: String((error as Error)?.message ?? error) },
+      "[WhatsApp] Could not load active hubs for the welcome menu",
+    );
+  }
+  const hubCatalogs = await Promise.all(hubs.map(async (hub) => {
+    try {
+      return {
+        name: String(hub.name ?? "Delivery hub"),
+        options: await getCatalogOptions(hub, "normal"),
+      };
+    } catch (error) {
+      logger.error(
+        { hubId: String(hub._id ?? ""), error: String((error as Error)?.message ?? error) },
+        "[WhatsApp] Could not load inventory for the welcome menu",
+      );
+      return { name: String(hub.name ?? "Delivery hub"), options: [], error: true };
+    }
+  }));
+  const inventoryText = hubsUnavailable
+    ? `${WHATSAPP_WELCOME_HEADING}\n\nCurrent inventory is temporarily unavailable.`
+    : hubs.length === 0
+    ? `${WHATSAPP_WELCOME_HEADING}\n\nNo active delivery hubs are currently available.`
+    : buildWhatsAppWelcomeInventoryText(hubCatalogs);
+
   await saveSession(db, sender, {
     state: "main_menu",
     subHubId: undefined,
@@ -1455,10 +1505,14 @@ async function renderMainMenu(db: any, sender: string) {
     preorderDate: undefined,
     lastOrderId: undefined,
   });
-  await sendButtons(sender, "Welcome to Fresh Stock Xchange. What would you like to do?", [
-    { id: "order:start", title: "I want to order" },
-    { id: "support:start", title: "Connect with staff" },
-  ]);
+  if (inventoryText.length > WHATSAPP_INTERACTIVE_BODY_MAX_LENGTH) {
+    for (const chunk of splitWhatsAppWelcomeText(inventoryText)) {
+      await sendText(sender, chunk);
+    }
+    await sendWelcomeMenu(sender, WHATSAPP_WELCOME_HEADING);
+  } else {
+    await sendWelcomeMenu(sender, inventoryText);
+  }
 }
 
 async function connectWithStaff(db: any, sender: string) {
@@ -1517,15 +1571,12 @@ async function handleMenuCommand(db: any, sender: string, text: string, location
 
   switch (session.state) {
     case "main_menu": {
-      if (isWhatsAppOrderStartCommand(command)) {
+      if (isWhatsAppWebsiteOrderCommand(command)) {
+        await sendText(sender, `Order from our website: ${WHATSAPP_ORDER_WEBSITE_URL}`);
+      } else if (isWhatsAppOrderStartCommand(command)) {
         await startNormalOrderForSender(db, sender, session);
-      } else if (command === "2") {
-        await connectWithStaff(db, sender);
       } else {
-        await sendButtons(sender, "Choose an option to continue.", [
-          { id: "order:start", title: "I want to order" },
-          { id: "support:start", title: "Connect with staff" },
-        ]);
+        await renderMainMenu(db, sender);
       }
       break;
     }

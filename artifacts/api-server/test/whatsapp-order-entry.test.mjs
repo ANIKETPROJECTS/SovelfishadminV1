@@ -4,13 +4,20 @@ import {
   createNormalWhatsAppOrderSession,
   isLegacyChatOrderState,
   isWhatsAppOrderStartCommand,
+  isWhatsAppWebsiteOrderCommand,
 } from "../src/services/whatsapp-order-entry.mjs";
 
 test("the order button starts a normal order form without a preorder choice", () => {
   assert.equal(isWhatsAppOrderStartCommand("order:start"), true);
+  assert.equal(isWhatsAppOrderStartCommand("2"), true);
+  assert.equal(isWhatsAppOrderStartCommand("Order from WhatsApp"), true);
+  assert.equal(isWhatsAppOrderStartCommand("1"), false);
   assert.equal(isWhatsAppOrderStartCommand("i want to order"), true);
   assert.equal(isWhatsAppOrderStartCommand("preorder"), false);
   assert.equal(isWhatsAppOrderStartCommand("regular order"), false);
+  assert.equal(isWhatsAppWebsiteOrderCommand("1"), true);
+  assert.equal(isWhatsAppWebsiteOrderCommand("Order from Website"), true);
+  assert.equal(isWhatsAppWebsiteOrderCommand("order:start"), false);
 
   const session = createNormalWhatsAppOrderSession({
     orderType: "preorder",

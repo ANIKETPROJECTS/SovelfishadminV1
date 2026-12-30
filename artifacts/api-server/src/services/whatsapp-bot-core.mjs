@@ -138,10 +138,32 @@ export function buildMetaWhatsAppInteractivePayload(to, interactive) {
 
   if (type === "button") {
     const buttons = Array.isArray(interactive?.action?.buttons) ? interactive.action.buttons : [];
-    if (buttons.length < 1 || buttons.length > 3) {
-      throw new Error("WhatsApp button messages must contain one to three buttons.");
+    const ctaButtons = buttons.filter((button) => button?.type === "cta_url");
+    const replyButtons = buttons.filter((button) => button?.type === "reply");
+    if (
+      buttons.length < 1 ||
+      buttons.length > (ctaButtons.length ? 10 : 3) ||
+      ctaButtons.length > 2 ||
+      ctaButtons.length + replyButtons.length !== buttons.length ||
+      buttons.slice(0, ctaButtons.length).some((button) => button?.type !== "cta_url")
+    ) {
+      throw new Error("WhatsApp buttons must use one to three replies or up to two URL buttons before replies.");
     }
-    for (const button of buttons) {
+    for (const button of ctaButtons) {
+      const title = String(button?.title ?? "").trim();
+      const url = String(button?.parameters?.url ?? "").trim();
+      let parsedUrl;
+      try {
+        parsedUrl = new URL(url);
+      } catch {
+        parsedUrl = null;
+      }
+      if (!title || title.length > 20 || parsedUrl?.protocol !== "https:" ||
+        parsedUrl.username || parsedUrl.password) {
+        throw new Error("WhatsApp URL buttons need a title and a safe HTTPS URL.");
+      }
+    }
+    for (const button of replyButtons) {
       const id = String(button?.reply?.id ?? "").trim();
       const title = String(button?.reply?.title ?? "").trim();
       if (!id || id.length > 256 || !title || title.length > 20) {

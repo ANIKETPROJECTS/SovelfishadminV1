@@ -23,11 +23,24 @@ const LEGACY_CHAT_ORDER_STATES = new Set([
 
 export function isWhatsAppOrderStartCommand(command) {
   const normalized = String(command ?? "").trim().toLocaleLowerCase("en-IN");
-  return ["order:start", "1", "order", "buy", "purchase"].includes(normalized)
+  return ["order:start", "2", "order", "buy", "purchase", "whatsapp", "order from whatsapp"].includes(normalized)
     || normalized.startsWith("i want to order")
     || normalized.startsWith("i want to buy")
     || normalized.startsWith("buy ")
     || normalized.startsWith("order ");
+}
+
+export function isWhatsAppWebsiteOrderCommand(command) {
+  const normalized = String(command ?? "").trim().toLocaleLowerCase("en-IN");
+  return [
+    "website:start",
+    "website",
+    "order:website",
+    "1",
+    "order from website",
+    "order on website",
+    "website order",
+  ].includes(normalized);
 }
 
 export function isLegacyChatOrderState(state) {
