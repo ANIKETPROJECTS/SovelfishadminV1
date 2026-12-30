@@ -21,7 +21,7 @@ export function buildWhatsAppOrderFlowInitResponse(data) {
   return { screen: WHATSAPP_ORDER_FLOW_ENTRY_SCREEN, data };
 }
 
-export async function sendWhatsAppOrderFlowOrFallback({ sendFlow, onFailure, fallback }) {
+export async function sendWhatsAppOrderFlowOrUnavailable({ sendFlow, onFailure, onUnavailable }) {
   let errorMessage = "";
   try {
     const result = await sendFlow();
@@ -32,6 +32,6 @@ export async function sendWhatsAppOrderFlowOrFallback({ sendFlow, onFailure, fal
   }
 
   await onFailure(errorMessage.slice(0, 500));
-  await fallback();
+  await onUnavailable();
   return false;
 }

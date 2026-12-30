@@ -26,8 +26,14 @@ import {
 import {
   buildWhatsAppOrderFlowInitResponse,
   buildWhatsAppOrderFlowInteractive,
-  sendWhatsAppOrderFlowOrFallback,
+  sendWhatsAppOrderFlowOrUnavailable,
 } from "./whatsapp-order-flow-launch.mjs";
+import { buildWhatsAppFlowAreaPage, resolveWhatsAppFlowAreaSelection } from "./whatsapp-flow-area-options.mjs";
+import {
+  createNormalWhatsAppOrderSession,
+  isLegacyChatOrderState,
+  isWhatsAppOrderStartCommand,
+} from "./whatsapp-order-entry.mjs";
 import { applyOrderInventoryOnCreate, InsufficientStockError } from "../routes/inventory.js";
 import { syncOrderBankPayments } from "../routes/banking.js";
 import { FTW_PAYMENT_TIMEOUT_MINUTES } from "./ftw-order-lifecycle.js";
@@ -217,7 +223,7 @@ async function getAreas(subHub: any): Promise<any[]> {
     .find({ isActive: { $ne: false } })
     .project({ name: 1, charge: 1 })
     .sort({ name: 1 })
-    .limit(100)
+    .limit(5000)
     .toArray();
   return areas.filter((area: any) => String(area.name ?? "").trim());
 }
@@ -583,6 +589,39 @@ function validateFlowDeliveryData(data: Record<string, any>, areas: any[]) {
   return { area, selectedArea: String(area.name), recipientName, recipientPhone, building, street, pincode };
 }
 
+function flowDeliveryData(
+  flowToken: string,
+  areas: any[],
+  requestedPage = 0,
+  values: Record<string, any> = {},
+) {
+  const areaPage = buildWhatsAppFlowAreaPage(areas, requestedPage, String(values.area ?? ""));
+  return {
+    flow_token: flowToken,
+    areas: flowChoices(areaPage.areas),
+    area_page: areaPage.page,
+    area_value: areaPage.areaValue,
+    area_page_label: areaPage.hint,
+    recipient_name: String(values.recipient_name ?? ""),
+    recipient_phone: String(values.recipient_phone ?? ""),
+    building: String(values.building ?? ""),
+    street: String(values.street ?? ""),
+    pincode: String(values.pincode ?? ""),
+    error_message: "",
+  };
+}
+
+function flowDeliveryInput(data: Record<string, any>) {
+  return {
+    area: String(data.area ?? "").trim(),
+    recipient_name: String(data.recipient_name ?? ""),
+    recipient_phone: String(data.recipient_phone ?? ""),
+    building: String(data.building ?? ""),
+    street: String(data.street ?? ""),
+    pincode: String(data.pincode ?? ""),
+  };
+}
+
 export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
   const action = String(payload?.action ?? "");
   if (action === "ping") return { version: "3.0", data: { status: "active" } };
@@ -677,12 +716,12 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
       return flowError("ORDER_ITEM", itemData(), "Add at least one item before continuing.");
     }
     const areas = await getAreas(subHub);
+    if (areas.length === 0) {
+      return flowError("ORDER_ITEM", itemData(), "Delivery locations are not configured for this hub yet. Please connect with staff.");
+    }
     return {
       screen: "ORDER_DELIVERY",
-      data: {
-        flow_token: flowToken,
-        areas: flowChoices(areas.map((area) => ({ id: String(area.name), title: String(area.name) }))),
-      },
+      data: flowDeliveryData(flowToken, areas),
     };
   }
   if (screen === "ORDER_ITEM" && event === "add_item") {
@@ -768,21 +807,41 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
       data: initialOrderFlowData(flowToken, catalog, 0, updatedCart),
     };
   }
+  if (screen === "ORDER_DELIVERY" && event === "select_area") {
+    const areas = await getAreas(subHub);
+    const selection = resolveWhatsAppFlowAreaSelection(
+      areas,
+      data.area,
+      Math.max(0, Number(data.area_page) || 0),
+    );
+    const responseData = flowDeliveryData(
+      flowToken,
+      areas,
+      selection.page,
+      { ...flowDeliveryInput(data), area: selection.areaValue },
+    );
+    if (selection.error) {
+      return flowError("ORDER_DELIVERY", responseData, "Choose an active delivery location from the list.");
+    }
+    return { screen: "ORDER_DELIVERY", data: responseData };
+  }
   if (screen === "ORDER_DELIVERY" && event === "delivery_submit") {
     const areas = await getAreas(subHub);
     const delivery = validateFlowDeliveryData(data, areas);
+    const responseData = flowDeliveryData(
+      flowToken,
+      areas,
+      Math.max(0, Number(data.area_page) || 0),
+      flowDeliveryInput(data),
+    );
     if ("error" in delivery) {
       return flowError("ORDER_DELIVERY", {
-        flow_token: flowToken,
-        areas: flowChoices(areas.map((area) => ({ id: String(area.name), title: String(area.name) }))),
+        ...responseData,
       }, String(delivery.error ?? "Review the delivery information."));
     }
     const cart = Array.isArray(session.cart) ? session.cart : [];
     if (cart.length === 0) {
-      return flowError("ORDER_DELIVERY", {
-        flow_token: flowToken,
-        areas: flowChoices(areas.map((area) => ({ id: String(area.name), title: String(area.name) }))),
-      }, "Your cart is empty. Go back and add an item.");
+      return flowError("ORDER_DELIVERY", responseData, "Your cart is empty. Go back and add an item.");
     }
     const currentCart: CartLine[] = [];
     let subtotal = 0;
@@ -790,10 +849,7 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
       const option = catalog.find((item) => item.optionKey === line.optionKey);
       if (!option || line.quantity > option.availableQuantity ||
         (line.cuttingMethod && !option.cuttingMethods.includes(line.cuttingMethod))) {
-        return flowError("ORDER_DELIVERY", {
-          flow_token: flowToken,
-          areas: flowChoices(areas.map((area) => ({ id: String(area.name), title: String(area.name) }))),
-        }, "An item or cutting option changed. Go back and update your cart.");
+        return flowError("ORDER_DELIVERY", responseData, "An item or cutting option changed. Go back and update your cart.");
       }
       currentCart.push({ ...line, quotedPrice: option.price });
       subtotal += option.price * line.quantity;
@@ -804,9 +860,7 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
       [delivery.building, delivery.street, delivery.selectedArea, delivery.pincode].filter(Boolean).join(", "),
       260,
     );
-    const deliveryDate = session.orderType === "preorder"
-      ? `Preorder delivery: ${session.preorderDate}`
-      : `Delivery: ${isAfterFivePMIST() ? getTomorrowISODateIST() : getTodayISODateIST()}`;
+    const deliveryDate = `Delivery: ${isAfterFivePMIST() ? getTomorrowISODateIST() : getTodayISODateIST()}`;
     const orderSummary = [
       itemSummary,
       `${deliveryDate} · ${delivery.selectedArea}${areaCharge ? ` · ${formatRupees(areaCharge)}` : " · Free"}`,
@@ -834,12 +888,16 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
   throw new Error(`Unsupported WhatsApp Flow action for ${screen}.`);
 }
 
-async function startOrderFlow(db: any, sender: string, session: BotSession, subHub: any) {
+async function startOrderFlow(db: any, sender: string, subHub: any) {
   if (!(await isWhatsAppOrderBotEnabled())) return;
   const flowId = String(process.env.META_WHATSAPP_ORDER_FLOW_ID ?? "").trim();
   const privateKey = String(process.env.META_WHATSAPP_FLOW_PRIVATE_KEY ?? "").trim();
   if (!flowId || !privateKey) {
-    await showProducts(db, sender, subHub, session.orderType ?? "normal", session.preorderDate);
+    logger.error(
+      { flowIdConfigured: Boolean(flowId), privateKeyConfigured: Boolean(privateKey) },
+      "[WhatsApp] Order Flow is not configured; the legacy chat picker is disabled",
+    );
+    await notifyOrderFormUnavailable(db, sender);
     return;
   }
   const flowToken = randomUUID();
@@ -849,33 +907,62 @@ async function startOrderFlow(db: any, sender: string, session: BotSession, subH
     flowToken,
     flowUsedAt: null,
     cart: [],
-    orderType: session.orderType ?? "normal",
-    preorderDate: session.preorderDate,
+    orderType: "normal",
+    preorderDate: "",
   });
-  const message = session.orderType === "preorder" && session.preorderDate
-    ? `Fill in your preorder for delivery on ${session.preorderDate}.`
-    : "Fill in your order form. You can add several items before checkout.";
-  await sendWhatsAppOrderFlowOrFallback({
+  await sendWhatsAppOrderFlowOrUnavailable({
     sendFlow: async () => {
       if (!(await isWhatsAppOrderBotEnabled())) {
-        return { ok: true, error: "Order bot was switched off before sending." } as any;
+        return { ok: false, error: "Order bot was switched off before sending." };
       }
       return sendMetaWhatsAppInteractive(
         sender,
-        buildWhatsAppOrderFlowInteractive(message, flowId, flowToken),
+        buildWhatsAppOrderFlowInteractive(
+          "Fill in your regular order form. You can add several items before checkout.",
+          flowId,
+          flowToken,
+        ),
       );
     },
     onFailure: (error) => {
-      logger.error({ error }, "[WhatsApp] Flow message failed; falling back to the chat product picker");
+      logger.error({ error }, "[WhatsApp] Order Flow could not be sent");
     },
-    fallback: () => showProducts(
-      db,
-      sender,
-      subHub,
-      session.orderType ?? "normal",
-      session.preorderDate,
-    ),
+    onUnavailable: () => notifyOrderFormUnavailable(db, sender),
   });
+}
+
+async function notifyOrderFormUnavailable(db: any, sender: string) {
+  await saveSession(db, sender, {
+    state: "main_menu",
+    orderType: "normal",
+    cart: [],
+    flowToken: undefined,
+    flowUsedAt: new Date(),
+  });
+  await sendButtons(
+    sender,
+    "The order form is unavailable right now. Please connect with staff to place your order.",
+    [{ id: "support:start", title: "Connect with staff" }],
+  );
+}
+
+async function startNormalOrderForSender(db: any, sender: string, session: BotSession) {
+  const normalSession = createNormalWhatsAppOrderSession(session);
+  await saveSession(db, sender, {
+    state: "main_menu",
+    orderType: "normal",
+    preorderDate: "",
+    cart: [],
+    categoryOptions: [],
+    selectedCategory: undefined,
+    categoryPage: 0,
+  });
+  const selectedHub = await getSelectedSubHub(normalSession);
+  if (selectedHub) {
+    await startOrderFlow(db, sender, selectedHub);
+  } else {
+    await startCatalogForOrder(db, sender);
+  }
 }
 
 async function getSelectedSubHub(session: BotSession) {
@@ -1204,25 +1291,24 @@ async function showHubOptions(db: any, sender: string, hubs: any[], requestedPag
   await sendList(sender, "Choose the delivery hub for this order.", "Choose hub", rows);
 }
 
-async function startCatalogForOrder(db: any, sender: string, session: BotSession) {
+async function startCatalogForOrder(db: any, sender: string) {
   const hubs = await getSubHubs();
   if (hubs.length === 0) {
     await sendText(sender, "Ordering is not available right now. Please contact Fresh Stock support.");
     return;
   }
   if (hubs.length === 1) {
-    await startOrderFlow(db, sender, session, hubs[0]);
+    await startOrderFlow(db, sender, hubs[0]);
     return;
   }
   await showHubOptions(db, sender, hubs);
 }
 
-async function showOrderConfirmation(db: any, sender: string, session: BotSession) {
+async function showOrderConfirmation(db: any, sender: string, session: BotSession): Promise<boolean> {
   const subHub = await getSelectedSubHub(session);
   if (!subHub || !session.selectedArea || !session.cart?.length) {
-    await sendText(sender, "Your cart or delivery area is no longer available. Reply MENU to start again.");
-    await renderMainMenu(db, sender);
-    return;
+    await sendText(sender, "Your delivery details changed. I’ll reopen the order form so you can review them.");
+    return true;
   }
   const connection = await getSubHubDbConnection(String(subHub.dbName));
   if (!connection.db) throw new Error("The selected hub is unavailable.");
@@ -1231,13 +1317,12 @@ async function showOrderConfirmation(db: any, sender: string, session: BotSessio
     isActive: { $ne: false },
   });
   if (!area) {
-    await sendText(sender, "That delivery area is no longer available. Reply MENU to choose a different area.");
-    await chooseDeliveryArea(db, sender, session, subHub);
-    return;
+    await sendText(sender, "That delivery location is no longer available. I’ll reopen the order form so you can choose another.");
+    return true;
   }
 
-  const orderType = session.orderType === "preorder" ? "preorder" : "normal";
-  const catalog = await getCatalogOptions(subHub, orderType, session.preorderDate);
+  const orderType = "normal";
+  const catalog = await getCatalogOptions(subHub, orderType);
   const cart: CartLine[] = [];
   const itemLines: string[] = [];
   let staleItemFound = false;
@@ -1259,22 +1344,21 @@ async function showOrderConfirmation(db: any, sender: string, session: BotSessio
   }
   if (staleItemFound) {
     await saveSession(db, sender, { cart });
-    await sendText(sender, "An item, price, or cutting method changed, so that cart line was removed. Review your remaining items.");
-    if (cart.length > 0) await showOrderConfirmation(db, sender, { ...session, cart });
-    else await showProducts(db, sender, subHub, orderType, session.preorderDate);
-    return;
+    if (cart.length === 0) {
+      await sendText(sender, "The selected items changed and are no longer available. I’ll reopen the order form so you can choose again.");
+      return true;
+    }
+    await sendText(sender, "An item, price, or cutting method changed, so that cart line was removed. Review the remaining items.");
   }
 
   const areaCharge = Math.max(0, Number(area.charge) || 0);
   const subtotal = cart.reduce((sum, line) => sum + Number(line.quotedPrice) * line.quantity, 0);
   const total = subtotal + areaCharge;
   const address = deliveryAddressFromSession(session, String(area.name), sender).detail;
-  const deliveryDate = orderType === "preorder"
-    ? `Preorder delivery date: ${session.preorderDate}`
-    : isAfterFivePMIST()
-      ? `Delivery date: ${getTomorrowISODateIST()} (next day after 5:00 PM IST)`
-      : `Delivery date: ${getTodayISODateIST()}`;
-  await saveSession(db, sender, { state: "confirm", cart });
+  const deliveryDate = isAfterFivePMIST()
+    ? `Delivery date: ${getTomorrowISODateIST()} (next day after 5:00 PM IST)`
+    : `Delivery date: ${getTodayISODateIST()}`;
+  await saveSession(db, sender, { state: "flow_confirm", cart });
   await sendButtons(
     sender,
     `Order summary\n${itemLines.join("\n")}\nDelivery area: ${String(area.name)} (${formatRupees(areaCharge)})\nRecipient: ${address.name} · ${address.phone}\nAddress: ${[address.building, address.street, address.area, address.pincode].filter(Boolean).join(", ")}\n${deliveryDate}\nTotal: ${formatRupees(total)}\n\nConfirm to create the order and get a Razorpay payment link.`,
@@ -1283,6 +1367,7 @@ async function showOrderConfirmation(db: any, sender: string, session: BotSessio
       { id: "order:cancel", title: "Cancel" },
     ],
   );
+  return false;
 }
 
 async function renderMainMenu(db: any, sender: string) {
@@ -1353,6 +1438,11 @@ async function handleMenuCommand(db: any, sender: string, text: string, location
     return;
   }
 
+  if (isLegacyChatOrderState(session.state)) {
+    await startNormalOrderForSender(db, sender, session);
+    return;
+  }
+
   if (session.state === "location" && location) {
     const latitude = Number(location.latitude);
     const longitude = Number(location.longitude);
@@ -1373,28 +1463,8 @@ async function handleMenuCommand(db: any, sender: string, text: string, location
 
   switch (session.state) {
     case "main_menu": {
-      const wantsToOrder = ["order:start", "1", "order", "buy", "purchase"].includes(command) ||
-        command.startsWith("i want to order") ||
-        command.startsWith("i want to buy") ||
-        command.startsWith("buy ") ||
-        command.startsWith("order ");
-      if (wantsToOrder) {
-        await saveSession(db, sender, {
-          state: "order_mode",
-          orderType: "normal",
-          cart: [],
-          categoryOptions: [],
-          selectedCategory: undefined,
-          categoryPage: 0,
-          cuttingMethodOptions: [],
-          cuttingMethodPage: 0,
-          selectedArea: undefined,
-        });
-        await sendButtons(sender, "Choose what kind of delivery order to place.", [
-          { id: "mode:normal", title: "Regular order" },
-          { id: "mode:preorder", title: "Preorder" },
-          { id: "support:start", title: "Connect with staff" },
-        ]);
+      if (isWhatsAppOrderStartCommand(command)) {
+        await startNormalOrderForSender(db, sender, session);
       } else if (command === "2") {
         await connectWithStaff(db, sender);
       } else {
@@ -1403,34 +1473,6 @@ async function handleMenuCommand(db: any, sender: string, text: string, location
           { id: "support:start", title: "Connect with staff" },
         ]);
       }
-      break;
-    }
-    case "order_mode": {
-      if (["mode:preorder", "2", "preorder"].includes(command)) {
-        await saveSession(db, sender, { state: "preorder_date", orderType: "preorder" });
-        await sendText(sender, "What future delivery date do you want? Send it as YYYY-MM-DD.");
-      } else if (["mode:normal", "1", "normal", "regular"].includes(command)) {
-        const next = { ...session, orderType: "normal" as const, preorderDate: undefined };
-        await saveSession(db, sender, { orderType: "normal", preorderDate: undefined });
-        await startCatalogForOrder(db, sender, next);
-      } else {
-        await sendButtons(sender, "Choose a regular order or preorder.", [
-          { id: "mode:normal", title: "Regular order" },
-          { id: "mode:preorder", title: "Preorder" },
-        ]);
-      }
-      break;
-    }
-    case "preorder_date": {
-      const today = getTodayISODateIST();
-      const isRealDate = isIsoDate(command);
-      if (!isRealDate || command <= today) {
-        await sendText(sender, "Enter a real future date in YYYY-MM-DD format. For example: 2027-01-02.");
-        break;
-      }
-      const next = { ...session, orderType: "preorder" as const, preorderDate: command };
-      await saveSession(db, sender, { orderType: "preorder", preorderDate: command });
-      await startCatalogForOrder(db, sender, next);
       break;
     }
     case "hubs": {
@@ -1447,9 +1489,8 @@ async function handleMenuCommand(db: any, sender: string, text: string, location
         await sendText(sender, "Choose one of the delivery hubs in the list.");
         break;
       }
-      const selectedSession = { ...session, subHubId: String(hub._id) };
       await saveSession(db, sender, { subHubId: String(hub._id) });
-      await startOrderFlow(db, sender, selectedSession, hub);
+    await startOrderFlow(db, sender, hub);
       break;
     }
     case "categories": {
@@ -1803,7 +1844,7 @@ async function handleMenuCommand(db: any, sender: string, text: string, location
       await showOrderConfirmation(db, sender, updated);
       break;
     }
-    case "confirm": {
+    case "flow_confirm": {
       if (!["order:pay", "1", "confirm", "yes"].includes(command)) {
         if (["order:cancel", "2", "cancel"].includes(command)) {
           await renderMainMenu(db, sender);
@@ -1854,12 +1895,9 @@ async function handleMenuCommand(db: any, sender: string, text: string, location
           await sendText(sender, `Payment confirmed for ${pending.orderId}. Fresh Stock has received it.`);
           break;
         }
-        let state: string;
-        if (pending.razorpayPaymentLinkId) {
-          const status = await fetchPaymentLink(String(pending.razorpayPaymentLinkId));
-          const applied = await applyRazorpayPaymentLinkStatus(db, pending, status);
-          state = applied.state;
-        }
+        const status = await fetchPaymentLink(String(pending.razorpayPaymentLinkId));
+        const applied = await applyRazorpayPaymentLinkStatus(db, pending, status);
+        const state = applied.state;
         if (state === "COMPLETED") {
           await sendText(sender, `Payment confirmed for ${pending.orderId}. Fresh Stock has received it.`);
         } else if (state === "FAILED") {
@@ -1969,7 +2007,7 @@ async function processMetaEvent(db: any, event: any) {
   if (event.catalogOrder) {
     await sendText(
       String(event.sender),
-      "To place an order, reply MENU, choose I want to order, then browse by category.",
+      "Product-catalog orders are not supported. Reply MENU and tap I want to order to open the order form.",
     );
     return;
   }
@@ -1989,8 +2027,13 @@ async function processWhatsAppFlowSubmission(db: any, sender: string, submission
     await sendText(sender, "That order form has expired or was already submitted. Reply MENU to start a new order.");
     return;
   }
-  await showOrderConfirmation(db, sender, session);
+  const reopenForm = await showOrderConfirmation(db, sender, session);
   await saveSession(db, sender, { flowUsedAt: new Date() });
+  if (reopenForm) {
+    const subHub = await getSelectedSubHub(session);
+    if (subHub) await startOrderFlow(db, sender, subHub);
+    else await startCatalogForOrder(db, sender);
+  }
 }
 
 async function claimEvent(events: any, leaseId: string) {

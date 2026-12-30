@@ -176,6 +176,9 @@
       "title": "Delivery details",
       "data": {
         "flow_token": { "type": "string", "__example__": "flow-token" },
+        "area_page": { "type": "number", "__example__": 0 },
+        "area_value": { "type": "string", "__example__": "" },
+        "area_page_label": { "type": "string", "__example__": "All active locations are in the list." },
         "areas": {
           "type": "array",
           "items": {
@@ -187,11 +190,22 @@
           },
           "__example__": [{ "id": "Mumbai", "title": "Mumbai" }]
         },
+        "recipient_name": { "type": "string", "__example__": "" },
+        "recipient_phone": { "type": "string", "__example__": "" },
+        "building": { "type": "string", "__example__": "" },
+        "street": { "type": "string", "__example__": "" },
+        "pincode": { "type": "string", "__example__": "" },
         "error_message": { "type": "string", "__example__": "" }
       },
       "layout": {
         "type": "SingleColumnLayout",
         "children": [
+          { "type": "TextBody", "text": "${data.area_page_label}" },
+          {
+            "type": "TextBody",
+            "text": "${data.error_message}",
+            "visible": "`${data.error_message} != ''`"
+          },
           {
             "type": "Form",
             "name": "delivery_form",
@@ -201,42 +215,61 @@
                 "label": "Delivery area",
                 "name": "area",
                 "required": true,
-                "data-source": "${data.areas}"
+                "data-source": "${data.areas}",
+                "init-value": "${data.area_value}",
+                "on-select-action": {
+                  "name": "data_exchange",
+                  "payload": {
+                    "event": "select_area",
+                    "area": "${form.area}",
+                    "area_page": "${data.area_page}",
+                    "recipient_name": "${form.recipient_name}",
+                    "recipient_phone": "${form.recipient_phone}",
+                    "building": "${form.building}",
+                    "street": "${form.street}",
+                    "pincode": "${form.pincode}"
+                  }
+                }
               },
               {
                 "type": "TextInput",
                 "label": "Recipient name",
                 "name": "recipient_name",
                 "required": true,
-                "input-type": "text"
+                "input-type": "text",
+                "init-value": "${data.recipient_name}"
               },
               {
                 "type": "TextInput",
                 "label": "Recipient phone",
                 "name": "recipient_phone",
                 "required": true,
-                "input-type": "phone"
+                "input-type": "phone",
+                "init-value": "${data.recipient_phone}"
               },
               {
                 "type": "TextInput",
                 "label": "Building or flat",
                 "name": "building",
                 "required": true,
-                "input-type": "text"
+                "input-type": "text",
+                "init-value": "${data.building}"
               },
               {
                 "type": "TextInput",
                 "label": "Street or landmark",
                 "name": "street",
                 "required": false,
-                "input-type": "text"
+                "input-type": "text",
+                "init-value": "${data.street}"
               },
               {
                 "type": "TextInput",
                 "label": "6-digit pincode",
                 "name": "pincode",
                 "required": true,
-                "input-type": "number"
+                "input-type": "number",
+                "init-value": "${data.pincode}"
               }
             ]
           },
@@ -248,6 +281,7 @@
               "payload": {
                 "event": "delivery_submit",
                 "area": "${form.area}",
+                "area_page": "${data.area_page}",
                 "recipient_name": "${form.recipient_name}",
                 "recipient_phone": "${form.recipient_phone}",
                 "building": "${form.building}",

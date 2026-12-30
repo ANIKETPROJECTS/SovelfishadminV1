@@ -6,6 +6,10 @@ import {
   WHATSAPP_ORDER_FLOW_ENTRY_SCREEN,
   WHATSAPP_ORDER_FLOW_ROUTING_MODEL,
 } from "../src/services/whatsapp-flow-routing.mjs";
+import {
+  buildWhatsAppFlowAreaPage,
+  WHATSAPP_FLOW_AREA_PAGE_SIZE,
+} from "../src/services/whatsapp-flow-area-options.mjs";
 
 const flow = JSON.parse(readFileSync(
   new URL("../flows/whatsapp-order-form.json", import.meta.url),
@@ -82,6 +86,29 @@ test("ORDER_ITEM shows the cart, resets item fields, and offers add-item and che
     components.find((component) => component.type === "Footer")["on-click-action"].payload.event,
     "add_item",
   );
+});
+
+test("delivery form uses a paged area dropdown with a server action", () => {
+  const deliveryScreen = flow.screens.find((screen) => screen.id === "ORDER_DELIVERY");
+  const components = deliveryScreen.layout.children.flatMap((child) =>
+    child.type === "Form" ? child.children : [child],
+  );
+  const area = components.find((component) => component.name === "area");
+
+  assert.equal(area["data-source"], "${data.areas}");
+  assert.equal(area["init-value"], "${data.area_value}");
+  assert.equal(area["on-select-action"].payload.event, "select_area");
+  assert.equal(
+    components.find((component) => component.name === "recipient_name")["init-value"],
+    "${data.recipient_name}",
+  );
+
+  const locations = Array.from({ length: 425 }, (_, index) => ({ name: `Location ${index + 1}` }));
+  const first = buildWhatsAppFlowAreaPage(locations, 0);
+  assert.equal(WHATSAPP_FLOW_AREA_PAGE_SIZE, 180);
+  assert.equal(first.areas.length, 181);
+  assert.equal(first.areas.at(-1).id, "__flow_areas_next__");
+  assert.match(first.hint, /Locations 1–180 of 425/);
 });
 
 test("the endpoint rejects unknown, backward, and non-entry INIT screens", () => {

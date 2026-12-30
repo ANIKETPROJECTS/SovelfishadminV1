@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   buildWhatsAppOrderFlowInitResponse,
   buildWhatsAppOrderFlowInteractive,
-  sendWhatsAppOrderFlowOrFallback,
+  sendWhatsAppOrderFlowOrUnavailable,
 } from "../src/services/whatsapp-order-flow-launch.mjs";
 
 test("Flow send uses data_exchange without flow_action_payload", () => {
@@ -31,37 +31,37 @@ test("Flow INIT returns ORDER_ITEM and includes the prepared screen data", () =>
   });
 });
 
-test("a Meta Flow send failure logs its error and falls back to the chat product picker", async () => {
+test("a Meta Flow send failure logs the error without returning to the chat product picker", async () => {
   const events = [];
-  const sent = await sendWhatsAppOrderFlowOrFallback({
+  const sent = await sendWhatsAppOrderFlowOrUnavailable({
     sendFlow: async () => ({ ok: false, error: "Meta rejected the Flow request (code 131009)." }),
     onFailure: (error) => events.push({ type: "logged", error }),
-    fallback: async () => events.push({ type: "fallback", target: "chat product picker" }),
+    onUnavailable: async () => events.push({ type: "notice", target: "connect with staff" }),
   });
 
   assert.equal(sent, false);
   assert.deepEqual(events, [
     { type: "logged", error: "Meta rejected the Flow request (code 131009)." },
-    { type: "fallback", target: "chat product picker" },
+    { type: "notice", target: "connect with staff" },
   ]);
 });
 
-test("a Flow network exception also logs and falls back, while success does not", async () => {
+test("a Flow network exception reports unavailable, while success does not", async () => {
   const events = [];
-  const failed = await sendWhatsAppOrderFlowOrFallback({
+  const failed = await sendWhatsAppOrderFlowOrUnavailable({
     sendFlow: async () => {
       throw new Error("Meta connection timed out");
     },
     onFailure: (error) => events.push(`logged:${error}`),
-    fallback: () => events.push("fallback"),
+    onUnavailable: () => events.push("connect with staff"),
   });
-  const succeeded = await sendWhatsAppOrderFlowOrFallback({
+  const succeeded = await sendWhatsAppOrderFlowOrUnavailable({
     sendFlow: async () => ({ ok: true, messageId: "wamid.test" }),
     onFailure: (error) => events.push(`unexpected-log:${error}`),
-    fallback: () => events.push("unexpected-fallback"),
+    onUnavailable: () => events.push("unexpected-legacy-picker"),
   });
 
   assert.equal(failed, false);
   assert.equal(succeeded, true);
-  assert.deepEqual(events, ["logged:Meta connection timed out", "fallback"]);
+  assert.deepEqual(events, ["logged:Meta connection timed out", "connect with staff"]);
 });
