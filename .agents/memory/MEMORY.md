@@ -24,7 +24,7 @@
 - [AtWassup Live Chat](atwassup-live-chat.md) — keep FSX’s native inbox and confirm authorized AtWassup conversation access; do not embed the provider login.
 - [WhatsApp Razorpay orders](whatsapp-razorpay-orders.md) — preserve the shared FTW order lifecycle while checking WhatsApp payments through Razorpay links.
 - [WhatsApp bot off behavior](whatsapp-bot-off-behavior.md) — when the shared admin switch is off, suppress every automated customer reply, including Flow data exchanges and payment notices.
-- [WhatsApp direct Flow ordering](whatsapp-category-first-ordering.md) — group compact welcome prices and put website/Flow choices together in a correctly formed Direct Send message.
+- [WhatsApp direct Flow ordering](whatsapp-category-first-ordering.md) — group delivery areas by railway line, keep orders in Flow, and use the required two-button welcome payload.
 - [OpenAPI code generation and Zod 3](openapi-codegen-zod-v3.md) — inspect generated schemas for Zod 4-only methods and start the API after regeneration.
 - [Sub-hub menu shortcut routing](subhub-menu-shortcut.md) — keep each Sub Hub Dashboard button opening its menu admin; add a separate sidebar shortcut for Menu Management.
 - [Delivery-person role retirement](delivery-person-role-retirement.md) — exclude new assignments but preserve existing accounts and legacy delivery behavior.

@@ -22,6 +22,13 @@ test("the order Flow starts at ORDER_ITEM and its routing model is forward-only"
   assert.equal(WHATSAPP_ORDER_FLOW_ENTRY_SCREEN, "ORDER_ITEM");
   assert.deepEqual(flow.routing_model, WHATSAPP_ORDER_FLOW_ROUTING_MODEL);
   assert.deepEqual(screenIds, Object.keys(flow.routing_model));
+  assert.deepEqual(screenIds, [
+    "ORDER_ITEM",
+    "ORDER_AREA_GROUP",
+    "ORDER_AREA_RESULTS",
+    "ORDER_DELIVERY",
+    "ORDER_REVIEW",
+  ]);
   assert.ok(!screenIds.includes("ORDER_ITEM_ADDED"));
 
   for (const [source, destinations] of Object.entries(flow.routing_model)) {
@@ -39,7 +46,8 @@ test("the endpoint accepts the entry screen, same-screen refreshes, and configur
   const validResponses = [
     [{ action: "INIT" }, { screen: "ORDER_ITEM" }],
     [{ action: "data_exchange", screen: "ORDER_ITEM" }, { screen: "ORDER_ITEM" }],
-    [{ action: "data_exchange", screen: "ORDER_ITEM" }, { screen: "ORDER_AREA_RESULTS" }],
+    [{ action: "data_exchange", screen: "ORDER_ITEM" }, { screen: "ORDER_AREA_GROUP" }],
+    [{ action: "data_exchange", screen: "ORDER_AREA_GROUP" }, { screen: "ORDER_AREA_RESULTS" }],
     [{ action: "data_exchange", screen: "ORDER_AREA_RESULTS" }, { screen: "ORDER_AREA_RESULTS" }],
     [{ action: "data_exchange", screen: "ORDER_AREA_RESULTS" }, { screen: "ORDER_DELIVERY" }],
     [{ action: "data_exchange", screen: "ORDER_DELIVERY" }, { screen: "ORDER_DELIVERY" }],
@@ -93,18 +101,27 @@ test("ORDER_ITEM shows the cart, omits quantity input, and offers add-item and c
   );
 });
 
-test("location search uses a paged dropdown outside a Form", () => {
+test("railway line and location lists use dropdowns without text search", () => {
+  const groupScreen = flow.screens.find((screen) => screen.id === "ORDER_AREA_GROUP");
+  const groupComponents = groupScreen.layout.children;
+  const groupDropdown = groupComponents.find((component) => component.name === "area_group");
+  assert.equal(groupDropdown["data-source"], "${data.area_groups}");
+  assert.equal(groupDropdown["on-select-action"].payload.event, "select_area_group");
+  assert.equal(groupDropdown["on-select-action"].payload.area_group, "${form.area_group}");
+  assert.ok(!groupComponents.some((component) => component.type === "TextInput"));
+  assert.ok(!groupComponents.some((component) => component.type === "Form"));
+
   const resultsScreen = flow.screens.find((screen) => screen.id === "ORDER_AREA_RESULTS");
   const components = resultsScreen.layout.children;
-  const search = components.find((component) => component.name === "area_search");
   const area = components.find((component) => component.name === "area");
   const footer = components.find((component) => component.type === "Footer");
 
-  assert.equal(search["init-value"], "${data.area_search}");
   assert.equal(area["data-source"], "${data.areas}");
   assert.equal("on-select-action" in area, false);
   assert.equal(footer["on-click-action"].name, "data_exchange");
   assert.equal(footer["on-click-action"].payload.event, "select_area");
+  assert.equal(footer["on-click-action"].payload.area_group, "${data.area_group}");
+  assert.ok(!components.some((component) => component.type === "TextInput"));
   assert.ok(!components.some((component) => component.type === "Form"));
 
   const locations = Array.from({ length: 425 }, (_, index) => ({ name: `Location ${index + 1}` }));

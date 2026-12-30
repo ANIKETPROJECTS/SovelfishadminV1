@@ -2,7 +2,8 @@
   "version": "7.3",
   "data_api_version": "3.0",
   "routing_model": {
-    "ORDER_ITEM": ["ORDER_AREA_RESULTS"],
+    "ORDER_ITEM": ["ORDER_AREA_GROUP"],
+    "ORDER_AREA_GROUP": ["ORDER_AREA_RESULTS"],
     "ORDER_AREA_RESULTS": ["ORDER_DELIVERY"],
     "ORDER_DELIVERY": ["ORDER_REVIEW"],
     "ORDER_REVIEW": []
@@ -157,6 +158,56 @@
       }
     },
     {
+      "id": "ORDER_AREA_GROUP",
+      "title": "Delivery line",
+      "data": {
+        "flow_token": { "type": "string", "__example__": "flow-token" },
+        "area_groups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "title": { "type": "string" },
+              "description": { "type": "string" }
+            }
+          },
+          "__example__": [
+            { "id": "central_line", "title": "Central Line", "description": "73 locations" },
+            { "id": "harbour_line", "title": "Harbour Line", "description": "59 locations" },
+            { "id": "western_line", "title": "Western Line", "description": "66 locations" }
+          ]
+        },
+        "error_message": { "type": "string", "__example__": "" }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          { "type": "TextHeading", "text": "Choose your railway line" },
+          { "type": "TextBody", "text": "Select a line to browse its delivery locations." },
+          {
+            "type": "TextBody",
+            "text": "${data.error_message}",
+            "visible": "`${data.error_message} != ''`"
+          },
+          {
+            "type": "Dropdown",
+            "label": "Railway line",
+            "name": "area_group",
+            "required": true,
+            "data-source": "${data.area_groups}",
+            "on-select-action": {
+              "name": "data_exchange",
+              "payload": {
+                "event": "select_area_group",
+                "area_group": "${form.area_group}"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
       "id": "ORDER_AREA_RESULTS",
       "title": "Delivery location",
       "data": {
@@ -172,9 +223,9 @@
           },
           "__example__": [{ "id": "Mumbai", "title": "Mumbai" }]
         },
+        "area_group": { "type": "string", "__example__": "central_line" },
+        "area_group_label": { "type": "string", "__example__": "Central Line" },
         "area_page": { "type": "number", "__example__": 0 },
-        "area_search": { "type": "string", "__example__": "" },
-        "area_query": { "type": "string", "__example__": "" },
         "area_page_label": { "type": "string", "__example__": "All active locations are in the list." },
         "error_message": { "type": "string", "__example__": "" }
       },
@@ -182,21 +233,12 @@
         "type": "SingleColumnLayout",
         "children": [
           { "type": "TextHeading", "text": "Choose your delivery location" },
+          { "type": "TextBody", "text": "Railway line: ${data.area_group_label}" },
           { "type": "TextBody", "text": "${data.area_page_label}" },
           {
             "type": "TextBody",
             "text": "${data.error_message}",
             "visible": "`${data.error_message} != ''`"
-          },
-          {
-            "type": "TextInput",
-            "label": "Search locations",
-            "name": "area_search",
-            "required": false,
-            "input-type": "text",
-            "max-chars": 100,
-            "helper-text": "Type part of an area name, or leave blank to browse all.",
-            "init-value": "${data.area_search}"
           },
           {
             "type": "Dropdown",
@@ -207,15 +249,14 @@
           },
           {
             "type": "Footer",
-            "label": "Search / choose",
+            "label": "Select location",
             "on-click-action": {
               "name": "data_exchange",
               "payload": {
                 "event": "select_area",
                 "area": "${form.area}",
-                "area_page": "${data.area_page}",
-                "area_search": "${form.area_search}",
-                "area_query": "${data.area_query}"
+                "area_group": "${data.area_group}",
+                "area_page": "${data.area_page}"
               }
             }
           }

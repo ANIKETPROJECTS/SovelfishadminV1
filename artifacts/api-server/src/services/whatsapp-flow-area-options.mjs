@@ -13,13 +13,6 @@ function normalizedAreas(areas) {
   });
 }
 
-export function filterWhatsAppFlowAreas(areas, searchTerm = "") {
-  const query = String(searchTerm ?? "").trim().toLocaleLowerCase("en-IN");
-  return normalizedAreas(areas).filter((area) =>
-    !query || String(area.name).trim().toLocaleLowerCase("en-IN").includes(query),
-  );
-}
-
 export function buildWhatsAppFlowAreaPage(areas, requestedPage = 0, selectedArea = "") {
   const availableAreas = normalizedAreas(areas);
   const pageCount = Math.max(1, Math.ceil(availableAreas.length / WHATSAPP_FLOW_AREA_PAGE_SIZE));

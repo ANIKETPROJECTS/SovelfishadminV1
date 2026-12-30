@@ -2,12 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   buildWhatsAppFlowAreaPage,
-  filterWhatsAppFlowAreas,
   resolveWhatsAppFlowAreaSelection,
   WHATSAPP_FLOW_AREA_NEXT_ID,
   WHATSAPP_FLOW_AREA_PAGE_SIZE,
   WHATSAPP_FLOW_AREA_PREVIOUS_ID,
 } from "../src/services/whatsapp-flow-area-options.mjs";
+import {
+  buildWhatsAppFlowAreaGroups,
+  getWhatsAppFlowAreaGroup,
+} from "../src/services/whatsapp-flow-area-groups.mjs";
 
 const locations = Array.from({ length: 425 }, (_, index) => ({ name: `Delivery Area ${index + 1}` }));
 
@@ -60,12 +63,33 @@ test("selected location is returned only when it belongs to the displayed page",
   assert.equal(buildWhatsAppFlowAreaPage(locations, 0, "Delivery Area 200").areaValue, "");
 });
 
-test("area search matches names without losing access to unfiltered pages", () => {
-  const matching = filterWhatsAppFlowAreas([
-    { name: "Hazratganj" },
-    { name: "Gomti Nagar" },
-    { name: "HAZRATGANJ" },
-  ], "  hazrat ");
-  assert.deepEqual(matching, [{ name: "Hazratganj" }]);
-  assert.equal(filterWhatsAppFlowAreas(locations, "").length, locations.length);
+test("railway line groups classify provided areas and retain unmatched configured areas", () => {
+  const groups = buildWhatsAppFlowAreaGroups([
+    { name: "CSMT" },
+    { name: "Sion" },
+    { name: "Vashi" },
+    { name: "Andheri" },
+    { name: "D N Nagar" },
+    { name: "Custom service area" },
+  ]);
+
+  assert.deepEqual(groups.map(({ id, title }) => ({ id, title })), [
+    { id: "central_line", title: "Central Line" },
+    { id: "harbour_line", title: "Harbour Line" },
+    { id: "western_line", title: "Western Line" },
+    { id: "other_locations", title: "Other locations" },
+  ]);
+  assert.deepEqual(groups.map((group) => group.areas.map((area) => area.name)), [
+    ["CSMT", "Sion"],
+    ["Vashi"],
+    ["Andheri", "D N Nagar"],
+    ["Custom service area"],
+  ]);
+});
+
+test("locations are de-duplicated and area lookup only returns configured locations", () => {
+  const areas = [{ name: "Kharghar" }, { name: "Kharghar" }, { name: "Panvel" }];
+  const group = getWhatsAppFlowAreaGroup(areas, "harbour_line");
+  assert.deepEqual(group.areas, [{ name: "Kharghar" }, { name: "Panvel" }]);
+  assert.equal(getWhatsAppFlowAreaGroup(areas, "not-a-line"), undefined);
 });

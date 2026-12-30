@@ -38,9 +38,12 @@ import {
 } from "./whatsapp-welcome-inventory.mjs";
 import {
   buildWhatsAppFlowAreaPage,
-  filterWhatsAppFlowAreas,
   resolveWhatsAppFlowAreaSelection,
 } from "./whatsapp-flow-area-options.mjs";
+import {
+  getWhatsAppFlowAreaGroup,
+  getWhatsAppFlowAreaGroupChoices,
+} from "./whatsapp-flow-area-groups.mjs";
 import {
   createNormalWhatsAppOrderSession,
   isLegacyChatOrderState,
@@ -118,6 +121,7 @@ type BotSession = {
   preorderDate?: string;
   flowToken?: string;
   flowUsedAt?: Date | null;
+  selectedAreaGroup?: string;
   catalogPage?: number;
   hubPage?: number;
   areaPage?: number;
@@ -618,24 +622,28 @@ function validateFlowDeliveryData(data: Record<string, any>, areas: any[]) {
   return { area, selectedArea: String(area.name), recipientName, recipientPhone, building, street, pincode };
 }
 
-function flowAreaResultsData(
-  flowToken: string,
-  areas: any[],
-  requestedPage = 0,
-  searchTerm = "",
-  errorMessage = "",
-) {
-  const matches = filterWhatsAppFlowAreas(areas, searchTerm);
-  const areaPage = buildWhatsAppFlowAreaPage(matches, requestedPage);
+function flowAreaGroupsData(flowToken: string, areas: any[], errorMessage = "") {
   return {
     flow_token: flowToken,
+    area_groups: flowChoices(getWhatsAppFlowAreaGroupChoices(areas)),
+    error_message: errorMessage,
+  };
+}
+
+function flowAreaResultsData(
+  flowToken: string,
+  areaGroup: { id: string; title: string; areas: any[] },
+  requestedPage = 0,
+  errorMessage = "",
+) {
+  const areaPage = buildWhatsAppFlowAreaPage(areaGroup.areas, requestedPage);
+  return {
+    flow_token: flowToken,
+    area_group: areaGroup.id,
+    area_group_label: areaGroup.title,
     areas: flowChoices(areaPage.areas),
     area_page: areaPage.page,
-    area_search: String(searchTerm ?? ""),
-    area_query: String(searchTerm ?? ""),
-    area_page_label: searchTerm
-      ? `${areaPage.hint} Search: ${String(searchTerm).trim()}.`
-      : areaPage.hint,
+    area_page_label: areaPage.hint,
     error_message: errorMessage,
   };
 }
@@ -765,8 +773,8 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
       return flowError("ORDER_ITEM", itemData(), "Delivery locations are not configured for this hub yet. Please connect with staff.");
     }
     return {
-      screen: "ORDER_AREA_RESULTS",
-      data: flowAreaResultsData(flowToken, areas),
+      screen: "ORDER_AREA_GROUP",
+      data: flowAreaGroupsData(flowToken, areas),
     };
   }
   if (screen === "ORDER_ITEM" && event === "add_item") {
@@ -851,51 +859,64 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
       data: initialOrderFlowData(flowToken, catalog, 0, updatedCart),
     };
   }
+  if (screen === "ORDER_AREA_GROUP" && event === "select_area_group") {
+    const areas = await getAreas(subHub);
+    const groupId = String(data.area_group ?? "").trim();
+    const areaGroup = getWhatsAppFlowAreaGroup(areas, groupId);
+    if (!areaGroup) {
+      return flowError(
+        "ORDER_AREA_GROUP",
+        flowAreaGroupsData(flowToken, areas),
+        "Choose one of the available railway lines.",
+      );
+    }
+    await saveSession(db, String(session._id), {
+      state: "flow_area_select",
+      selectedAreaGroup: areaGroup.id,
+    });
+    return {
+      screen: "ORDER_AREA_RESULTS",
+      data: flowAreaResultsData(flowToken, areaGroup),
+    };
+  }
   if (screen === "ORDER_AREA_RESULTS" && event === "select_area") {
     const areas = await getAreas(subHub);
-    const searchTerm = String(data.area_search ?? "").trim();
-    const currentQuery = String(data.area_query ?? "").trim();
-    const page = Math.max(0, Number(data.area_page) || 0);
-    if (searchTerm.toLocaleLowerCase("en-IN") !== currentQuery.toLocaleLowerCase("en-IN")) {
-      const matches = filterWhatsAppFlowAreas(areas, searchTerm);
-      return {
-        screen: "ORDER_AREA_RESULTS",
-        data: flowAreaResultsData(
-          flowToken,
-          areas,
-          0,
-          searchTerm,
-          matches.length === 0 ? "No locations match that search. Try another term or leave it blank to browse all." : "",
-        ),
-      };
+    const groupId = String(data.area_group ?? "").trim();
+    const areaGroup = getWhatsAppFlowAreaGroup(areas, groupId);
+    if (!areaGroup || groupId !== String(session.selectedAreaGroup ?? "")) {
+      return flowError(
+        "ORDER_AREA_GROUP",
+        flowAreaGroupsData(flowToken, areas),
+        "Choose a railway line before selecting a location.",
+      );
     }
-    const matchingAreas = filterWhatsAppFlowAreas(areas, currentQuery);
+    const page = Math.max(0, Number(data.area_page) || 0);
     const selection = resolveWhatsAppFlowAreaSelection(
-      matchingAreas,
+      areaGroup.areas,
       data.area,
       page,
     );
     if (selection.error) {
       return flowError(
         "ORDER_AREA_RESULTS",
-        flowAreaResultsData(flowToken, areas, page, currentQuery),
+        flowAreaResultsData(flowToken, areaGroup, page),
         "Choose a location from the displayed results.",
       );
     }
     if (!selection.areaValue) {
       return {
         screen: "ORDER_AREA_RESULTS",
-        data: flowAreaResultsData(flowToken, areas, selection.page, currentQuery),
+        data: flowAreaResultsData(flowToken, areaGroup, selection.page),
       };
     }
-    const selectedArea = matchingAreas.find((area: any) =>
+    const selectedArea = areaGroup.areas.find((area: any) =>
       String(area.name ?? "").trim().toLocaleLowerCase("en-IN") ===
       selection.areaValue.toLocaleLowerCase("en-IN"),
     );
     if (!selectedArea) {
       return flowError(
         "ORDER_AREA_RESULTS",
-        flowAreaResultsData(flowToken, areas, page, currentQuery),
+        flowAreaResultsData(flowToken, areaGroup, page),
         "That location is no longer available. Choose another result.",
       );
     }

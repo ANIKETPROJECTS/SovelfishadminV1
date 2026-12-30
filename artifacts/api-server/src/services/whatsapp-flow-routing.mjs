@@ -1,7 +1,8 @@
 export const WHATSAPP_ORDER_FLOW_ENTRY_SCREEN = "ORDER_ITEM";
 
 export const WHATSAPP_ORDER_FLOW_ROUTING_MODEL = Object.freeze({
-  ORDER_ITEM: Object.freeze(["ORDER_AREA_RESULTS"]),
+  ORDER_ITEM: Object.freeze(["ORDER_AREA_GROUP"]),
+  ORDER_AREA_GROUP: Object.freeze(["ORDER_AREA_RESULTS"]),
   ORDER_AREA_RESULTS: Object.freeze(["ORDER_DELIVERY"]),
   ORDER_DELIVERY: Object.freeze(["ORDER_REVIEW"]),
   ORDER_REVIEW: Object.freeze([]),
