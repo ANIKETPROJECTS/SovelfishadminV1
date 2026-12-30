@@ -58,6 +58,13 @@ import {
   claimWhatsAppOrderConfirmation,
   WHATSAPP_ORDER_CONFIRMATION_STATE,
 } from "./whatsapp-order-confirmation.mjs";
+import {
+  claimWhatsAppPaymentConfirmation,
+  claimWhatsAppPaymentIntent,
+  normalizeRazorpayPaymentLink,
+  parseRazorpayPaymentLinkPaidEvent,
+  validateWhatsAppPaymentLinkPaidEvent,
+} from "./whatsapp-razorpay-payment.mjs";
 
 const MAX_EVENT_ATTEMPTS = 8;
 const EVENT_LEASE_MS = 45_000;
@@ -70,6 +77,7 @@ const MAX_CATALOG_OPTIONS = 500;
 const MAX_CART_LINES = 8;
 const MAX_ORDER_QUANTITY = 30;
 const CATALOG_SYNC_LEASE_MS = 240_000;
+const whatsappPendingPaymentIndexes = new WeakMap<object, Promise<void>>();
 
 type CatalogOption = {
   optionKey: string;
@@ -131,6 +139,7 @@ type BotSession = {
   hubPage?: number;
   areaPage?: number;
   lastOrderId?: string;
+  lastPaymentLinkId?: string;
   updatedAt?: Date;
 };
 
@@ -143,6 +152,23 @@ function orderDatabase() {
 
 function collection(db: any, name: string) {
   return db.collection(name);
+}
+
+async function ensureWhatsAppPendingPaymentIndexes(db: any) {
+  const key = db as object;
+  let ready = whatsappPendingPaymentIndexes.get(key);
+  if (!ready) {
+    const indexCreation: Promise<void> = collection(db, "whatsapp_pending_payments")
+      .createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 })
+      .then(() => undefined)
+      .catch((error: unknown) => {
+        whatsappPendingPaymentIndexes.delete(key);
+        throw error;
+      });
+    ready = indexCreation;
+    whatsappPendingPaymentIndexes.set(key, indexCreation);
+  }
+  await ready;
 }
 
 function normalizeDisplayPhone(sender: string): string {
@@ -1179,7 +1205,7 @@ async function createOrFindCustomer(session: BotSession, sender: string, address
   }
 }
 
-async function createBotOrder(db: any, sender: string, session: BotSession): Promise<any> {
+async function buildBotOrderDraft(db: any, sender: string, session: BotSession): Promise<any> {
   const orderType = session.orderType === "preorder" ? "preorder" : "normal";
   if (
     !session.subHubId || !session.selectedArea || !session.customerName ||
@@ -1261,7 +1287,6 @@ async function createBotOrder(db: any, sender: string, session: BotSession): Pro
   }
 
   const deliveryAddress = deliveryAddressFromSession(session, String(area.name), sender);
-  const orders = collection(db, "orders");
   const today = getTodayISODateIST();
   const merchantOrderId = createWhatsAppMerchantOrderId(today.replace(/-/g, ""), randomUUID().replace(/-/g, "").slice(-8));
   const orderId = `#${merchantOrderId}`;
@@ -1269,6 +1294,7 @@ async function createBotOrder(db: any, sender: string, session: BotSession): Pro
   const nextDay = orderType === "normal" && isAfterFivePMIST(now);
   const phone = customerPhoneNumber(sender);
   const order = {
+    _id: new mongoose.Types.ObjectId(),
     orderId,
     razorpayReferenceId: merchantOrderId,
     customerName: String(session.customerName).trim().slice(0, 100),
@@ -1311,72 +1337,313 @@ async function createBotOrder(db: any, sender: string, session: BotSession): Pro
     updatedAt: now,
   };
 
-  const inserted = await orders.insertOne(order);
-  if (orderType !== "preorder") {
-    try {
-      const deducted = await applyOrderInventoryOnCreate({
-        _id: inserted.insertedId,
-        subHubId: order.subHubId,
-        subHubName: order.subHubName,
-        status: order.status,
-        orderType: order.orderType,
-        items: order.items,
-      });
-      if (!deducted) throw new Error("Inventory could not be reserved for this order.");
-    } catch (error) {
-      await orders.updateOne(
-        { _id: inserted.insertedId },
-        {
-          $set: {
-            status: "cancelled",
-            paymentStatus: "failed",
-            paymentFailedAt: new Date(),
-            cancelReason: "whatsapp_inventory_reservation_failed",
-            inventoryDeducted: false,
-            updatedAt: new Date(),
-          },
-        },
-      );
-      if (error instanceof InsufficientStockError) {
-        throw new Error(`Sorry, ${error.productName} is no longer in stock. Please start again.`);
-      }
-      throw new Error("Stock could not be reserved. Please contact Fresh Stock support.");
-    }
+  return order;
+}
+
+async function createBotPaymentIntent(db: any, sender: string, session: BotSession): Promise<any> {
+  const orderDraft = await buildBotOrderDraft(db, sender, session);
+  const intents = collection(db, "whatsapp_pending_payments");
+  await ensureWhatsAppPendingPaymentIndexes(db);
+
+  let payment;
+  try {
+    payment = await createPaymentLink(orderDraft, logger);
+  } catch (error) {
+    logger.error(
+      { orderId: orderDraft.orderId, error: String((error as Error)?.message ?? "Razorpay error") },
+      "WhatsApp order Razorpay payment link creation failed",
+    );
+    throw new Error("Razorpay could not create the payment link. Please try again or contact Fresh Stock support.");
   }
 
-  const customerId = await createOrFindCustomer(session, sender, deliveryAddress.detail);
-  if (customerId) {
-    await orders.updateOne({ _id: inserted.insertedId }, { $set: { customerId, updatedAt: new Date() } });
+  const now = new Date();
+  const paymentIntent = {
+    _id: payment.id,
+    sender,
+    orderDraft,
+    customerDateOfBirth: String(session.dateOfBirth ?? "").trim(),
+    razorpayPaymentLinkUrl: payment.short_url,
+    status: "pending",
+    createdAt: now,
+    updatedAt: now,
+    expiresAt: new Date(now.getTime() + 7 * 24 * 60 * 60_000),
+  };
+  try {
+    await intents.insertOne(paymentIntent);
+  } catch (error) {
+    logger.error(
+      { orderId: orderDraft.orderId, linkId: payment.id, error: String((error as Error)?.message ?? "Database error") },
+      "WhatsApp payment link could not be saved for webhook reconciliation",
+    );
+    throw new Error("The payment link could not be prepared safely. Please contact Fresh Stock support before paying.");
+  }
+
+  await saveSession(db, sender, {
+    state: "awaiting_payment",
+    lastOrderId: "",
+    lastPaymentLinkId: payment.id,
+  });
+  return { ...orderDraft, razorpayPaymentLinkUrl: payment.short_url };
+}
+
+async function createPaidWhatsAppOrder(
+  db: any,
+  intent: any,
+  payment: {
+    linkId: string;
+    referenceId: string;
+    amount: number;
+    amountPaid: number;
+    currency: string;
+    status: string;
+    paymentId: string;
+  },
+) {
+  const intents = collection(db, "whatsapp_pending_payments");
+  const orders = collection(db, "orders");
+  const validation = validateWhatsAppPaymentLinkPaidEvent(intent.orderDraft, payment);
+  if (!validation.ok) {
+    await intents.updateOne(
+      { _id: intent._id, status: { $ne: "completed" } },
+      {
+        $set: {
+          status: "payment_mismatch",
+          paymentValidationIssue: validation.reason,
+          paymentReportedAt: new Date(),
+          updatedAt: new Date(),
+        },
+        $unset: { processingLeaseUntil: "" },
+      },
+    );
+    logger.error(
+      { linkId: intent._id, issue: validation.reason },
+      "Paid WhatsApp payment link did not match the saved order draft",
+    );
+    return { state: "mismatch" as const };
+  }
+
+  const claimed = await claimWhatsAppPaymentIntent(intents, intent._id);
+  if (!claimed) {
+    const current = await intents.findOne({ _id: intent._id });
+    if (current?.status === "completed") {
+      const existing = current.orderMongoId ? await orders.findOne({ _id: current.orderMongoId }) : null;
+      return { state: "completed" as const, order: existing, inventoryNeedsReview: Boolean(current.inventoryNeedsReview) };
+    }
+    if (current?.status === "processing") return { state: "processing" as const };
+    return { state: String(current?.status ?? "missing") as "missing" };
   }
 
   try {
-    const payment = await createPaymentLink({ ...order, _id: inserted.insertedId }, logger);
-    await orders.updateOne(
-      { _id: inserted.insertedId },
+    const draft = intent.orderDraft;
+    const orderId = draft._id;
+    const existing = await orders.findOne({ _id: orderId });
+    if (existing) {
+      await syncCompletedOrderPayment(orders, orderId);
+      await intents.updateOne(
+        { _id: intent._id },
+        {
+          $set: {
+            status: "completed",
+            orderMongoId: orderId,
+            orderId: String(existing.orderId ?? draft.orderId),
+            inventoryNeedsReview: Boolean(existing.inventoryNeedsReview),
+            updatedAt: new Date(),
+          },
+          $unset: { processingLeaseUntil: "" },
+        },
+      );
+      await collection(db, "whatsapp_bot_sessions").updateOne(
+        { _id: String(intent.sender), lastPaymentLinkId: String(intent._id) },
+        {
+          $set: { state: "main_menu", lastOrderId: String(orderId), updatedAt: new Date() },
+          $unset: { lastPaymentLinkId: "" },
+        },
+      );
+      return { state: "completed" as const, order: existing, inventoryNeedsReview: Boolean(existing.inventoryNeedsReview) };
+    }
+
+    const now = new Date();
+    const paymentAmount = validation.expectedAmount / 100;
+    const order = {
+      ...draft,
+      _id: orderId,
+      paymentStatus: "completed",
+      paymentMode: "razorpay",
+      paidAmount: paymentAmount,
+      dueAmount: 0,
+      paymentCompletedAt: now,
+      razorpayPaymentId: payment.paymentId,
+      razorpayPaymentLinkId: payment.linkId,
+      razorpayPaymentLinkUrl: String(intent.razorpayPaymentLinkUrl ?? ""),
+      razorpayPaymentLinkStatus: "paid",
+      payments: [{
+        mode: "razorpay",
+        amount: paymentAmount,
+        reference: payment.paymentId,
+        paidAt: now,
+      }],
+      inventoryDeducted: draft.orderType !== "preorder",
+      createdAt: now,
+      updatedAt: now,
+    };
+    await orders.insertOne(order);
+
+    let inventoryNeedsReview = false;
+    if (order.orderType !== "preorder") {
+      try {
+        const deducted = await applyOrderInventoryOnCreate({
+          _id: order._id,
+          subHubId: order.subHubId,
+          subHubName: order.subHubName,
+          status: order.status,
+          orderType: order.orderType,
+          items: order.items,
+        });
+        if (!deducted) {
+          inventoryNeedsReview = true;
+          await orders.updateOne(
+            { _id: order._id },
+            {
+              $set: {
+                inventoryDeducted: false,
+                inventoryNeedsReview: true,
+                inventoryReservationIssue: "Stock could not be deducted after payment.",
+                updatedAt: new Date(),
+              },
+            },
+          );
+        }
+      } catch (error) {
+        inventoryNeedsReview = true;
+        await orders.updateOne(
+          { _id: order._id },
+          {
+            $set: {
+              inventoryDeducted: false,
+              inventoryNeedsReview: true,
+              inventoryReservationIssue: error instanceof InsufficientStockError
+                ? `Paid before stock was available: ${error.productName}`
+                : "Stock could not be deducted after payment.",
+              updatedAt: new Date(),
+            },
+          },
+        );
+        if (error instanceof InsufficientStockError) {
+          logger.warn(
+            { orderId: order.orderId, productName: error.productName },
+            "Paid WhatsApp order needs inventory review",
+          );
+        } else {
+          logger.error(
+            { orderId: order.orderId, error: String((error as Error)?.message ?? "Inventory error") },
+            "Paid WhatsApp order stock deduction failed",
+          );
+        }
+      }
+    }
+
+    const addressDetail = order.deliveryAddressDetail;
+    const customerId = await createOrFindCustomer(
+      {
+        _id: String(intent.sender),
+        state: "awaiting_payment",
+        customerName: order.customerName,
+        customerEmail: order.email,
+        dateOfBirth: String(intent.customerDateOfBirth ?? ""),
+      },
+      String(intent.sender),
+      addressDetail,
+    );
+    if (customerId) {
+      await orders.updateOne({ _id: order._id }, { $set: { customerId, updatedAt: new Date() } });
+      order.customerId = customerId;
+    }
+    await syncCompletedOrderPayment(orders, order._id);
+    await intents.updateOne(
+      { _id: intent._id },
       {
         $set: {
-          razorpayPaymentLinkId: payment.id,
-          razorpayPaymentLinkUrl: payment.short_url,
-          razorpayPaymentLinkStatus: payment.status,
-          updatedAt: new Date(),
+          status: "completed",
+          orderMongoId: order._id,
+          orderId: order.orderId,
+          inventoryNeedsReview,
+          paidAt: now,
+          updatedAt: now,
         },
+        $unset: { processingLeaseUntil: "" },
       },
     );
-    return { ...order, _id: inserted.insertedId, razorpayPaymentLinkUrl: payment.short_url };
+    await collection(db, "whatsapp_bot_sessions").updateOne(
+      { _id: String(intent.sender), lastPaymentLinkId: String(intent._id) },
+      {
+        $set: { state: "main_menu", lastOrderId: String(order._id), updatedAt: new Date() },
+        $unset: { lastPaymentLinkId: "" },
+      },
+    );
+    return { state: "completed" as const, order, inventoryNeedsReview };
   } catch (error) {
-    await orders.updateOne(
-      { _id: inserted.insertedId },
+    await intents.updateOne(
+      { _id: intent._id, status: "processing" },
       {
-        $set: {
-          paymentStatus: "failed",
-          paymentFailedAt: new Date(),
-          razorpayInitiationError: "Razorpay payment link could not be created.",
-          updatedAt: new Date(),
-        },
+        $set: { status: "retry", updatedAt: new Date() },
+        $unset: { processingLeaseUntil: "" },
       },
     );
-    logger.error({ orderId, error: String((error as Error)?.message ?? "Razorpay error") }, "WhatsApp order Razorpay payment link creation failed");
-    throw new Error("The order was saved, but Razorpay could not create a payment link. Please contact Fresh Stock support.");
+    throw error;
+  }
+}
+
+export async function handleWhatsAppRazorpayPaymentLinkPaid(payload: any) {
+  const payment = parseRazorpayPaymentLinkPaidEvent(payload);
+  if (!payment) return { state: "ignored" as const };
+  const db = await orderDatabase();
+  const intent = await collection(db, "whatsapp_pending_payments").findOne({ _id: payment.linkId });
+  if (!intent) {
+    logger.info({ linkId: payment.linkId }, "Razorpay payment link event did not match a WhatsApp checkout");
+    return { state: "ignored" as const };
+  }
+  const result = await createPaidWhatsAppOrder(db, intent, payment);
+  if (result.state === "completed" && result.order) {
+    await sendWhatsAppPaymentConfirmationOnce(db, intent, result.order, result.inventoryNeedsReview);
+  }
+  return result;
+}
+
+async function sendWhatsAppPaymentConfirmationOnce(
+  db: any,
+  intent: any,
+  order: any,
+  inventoryNeedsReview: boolean,
+) {
+  const intents = collection(db, "whatsapp_pending_payments");
+  const now = new Date();
+  const claimed = await claimWhatsAppPaymentConfirmation(intents, intent._id, now);
+  if (!claimed) return;
+
+  const confirmation = inventoryNeedsReview
+    ? `Payment received. Order ${order.orderId} is recorded, but stock needs a final check. Fresh Stock support will follow up.`
+    : `Payment confirmed. Your order ${order.orderId} is now placed.`;
+  try {
+    await sendText(String(intent.sender), confirmation);
+    await intents.updateOne(
+      { _id: intent._id, confirmationStatus: "sending" },
+      {
+        $set: { confirmationStatus: "sent", confirmationSentAt: new Date(), updatedAt: new Date() },
+        $unset: { confirmationLeaseUntil: "" },
+      },
+    );
+  } catch (error) {
+    await intents.updateOne(
+      { _id: intent._id, confirmationStatus: "sending" },
+      {
+        $set: { confirmationStatus: "retry", updatedAt: new Date() },
+        $unset: { confirmationLeaseUntil: "" },
+      },
+    );
+    logger.warn(
+      { orderId: String(order.orderId), error: String((error as Error)?.message ?? "WhatsApp notification failed") },
+      "Could not send WhatsApp post-payment confirmation",
+    );
   }
 }
 
@@ -1468,7 +1735,7 @@ async function showOrderConfirmation(db: any, sender: string, session: BotSessio
   await saveSession(db, sender, { state: WHATSAPP_ORDER_CONFIRMATION_STATE, cart });
   await sendButtons(
     sender,
-    `Order summary\n${itemLines.join("\n")}\nDelivery area: ${String(area.name)} (${formatRupees(areaCharge)})\nRecipient: ${address.name} · ${address.phone}\nAddress: ${[address.building, address.street, address.area, address.pincode].filter(Boolean).join(", ")}\n${deliveryDate}\nTotal: ${formatRupees(total)}\n\nConfirm to create the order and get a Razorpay payment link.`,
+    `Order summary\n${itemLines.join("\n")}\nDelivery area: ${String(area.name)} (${formatRupees(areaCharge)})\nRecipient: ${address.name} · ${address.phone}\nAddress: ${[address.building, address.street, address.area, address.pincode].filter(Boolean).join(", ")}\n${deliveryDate}\nTotal: ${formatRupees(total)}\n\nConfirm to get a Razorpay payment link. Your Admin order will be created after payment succeeds.`,
     [
       { id: "order:pay", title: "Confirm order" },
       { id: "order:cancel", title: "Cancel" },
@@ -2005,12 +2272,11 @@ async function handleMenuCommand(db: any, sender: string, text: string, location
         break;
       }
       try {
-        await sendText(sender, "Placing your order and reserving stock…");
-        const order = await createBotOrder(db, sender, session);
-        await saveSession(db, sender, { state: "awaiting_payment", lastOrderId: String(order._id) });
+        await sendText(sender, "Preparing your secure Razorpay payment link…");
+        const order = await createBotPaymentIntent(db, sender, session);
         await sendText(
           sender,
-          `Order ${order.orderId} is ready. Total: ${formatRupees(order.total)}.\nPay securely with Razorpay: ${order.razorpayPaymentLinkUrl}\nAfter paying, reply PAID to check the payment status.`,
+          `Payment link ready. Total: ${formatRupees(order.total)}.\nPay securely with Razorpay: ${order.razorpayPaymentLinkUrl}\nYour Admin order will be created after payment succeeds. Reply PAID if the confirmation does not arrive automatically.`,
         );
       } catch (error) {
         await saveSession(db, sender, { state: "main_menu", lastOrderId: undefined });
@@ -2020,6 +2286,55 @@ async function handleMenuCommand(db: any, sender: string, text: string, location
     }
     case "awaiting_payment": {
       if (["paid", "check", "check payment", "payment status"].includes(command)) {
+        const lastPaymentLinkId = String(session.lastPaymentLinkId ?? "");
+        if (lastPaymentLinkId) {
+          const intents = collection(db, "whatsapp_pending_payments");
+          const intent = await intents.findOne({ _id: lastPaymentLinkId, sender });
+          if (!intent) {
+            await sendText(sender, "There is no pending payment for this chat. Reply MENU to place another order.");
+            break;
+          }
+          if (intent.status === "completed") {
+            const paidOrder = intent.orderMongoId
+              ? await collection(db, "orders").findOne({ _id: intent.orderMongoId })
+              : null;
+            await sendText(sender, paidOrder
+              ? `Payment confirmed. Your order ${paidOrder.orderId} is now placed.`
+              : "Payment is confirmed and your order is being finalized.");
+            break;
+          }
+          if (intent.status === "payment_mismatch") {
+            await sendText(sender, "Razorpay confirmed payment, but the amount needs a manual check. Please contact Fresh Stock support.");
+            break;
+          }
+          const paymentLink = await fetchPaymentLink(lastPaymentLinkId);
+          const payment = normalizeRazorpayPaymentLink(paymentLink);
+          if (payment?.status === "paid") {
+            const result = await createPaidWhatsAppOrder(db, intent, payment);
+            if (result.state === "completed" && result.order) {
+              await sendText(sender, result.inventoryNeedsReview
+                ? `Payment received. Order ${result.order.orderId} is recorded, but stock needs a final check. Fresh Stock support will follow up.`
+                : `Payment confirmed. Your order ${result.order.orderId} is now placed.`);
+            } else if (result.state === "processing") {
+              await sendText(sender, "Payment is confirmed. Your order is being finalized; please wait a moment.");
+            } else {
+              await sendText(sender, "Payment is confirmed, but the order details need a manual check. Please contact Fresh Stock support.");
+            }
+            break;
+          }
+          if (payment?.status === "expired" || payment?.status === "cancelled") {
+            await intents.updateOne(
+              { _id: lastPaymentLinkId, status: "pending" },
+              { $set: { status: "expired", updatedAt: new Date() } },
+            );
+            await sendText(sender, "This payment link has expired or was cancelled. Reply MENU to start a new order.");
+            break;
+          }
+          await sendText(sender, "Razorpay still shows your payment as pending. Please wait a moment and reply PAID to check again.");
+          break;
+        }
+
+        // Keep checking payment links created before the payment-after-order flow was deployed.
         const lastOrderId = String(session.lastOrderId ?? "");
         const pending = await collection(db, "orders").findOne({
           ...(mongoose.isValidObjectId(lastOrderId) ? { _id: new mongoose.Types.ObjectId(lastOrderId) } : { _id: null }),
@@ -2045,7 +2360,7 @@ async function handleMenuCommand(db: any, sender: string, text: string, location
           await sendText(sender, `Razorpay still shows ${pending.orderId} as pending. Please wait a moment and reply PAID to check again.`);
         }
       } else {
-        await sendText(sender, "Reply PAID to check your Razorpay payment, or MENU to place a new order.");
+        await sendText(sender, "Reply PAID to check your Razorpay payment, or MENU to return to the menu.");
       }
       break;
     }

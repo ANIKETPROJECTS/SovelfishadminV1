@@ -3,6 +3,7 @@ import {
   enqueueMetaWebhookPayload,
   getWhatsAppOrderBotEnabled,
   handleWhatsAppOrderFlowDataExchange,
+  handleWhatsAppRazorpayPaymentLinkPaid,
   setWhatsAppOrderBotEnabled,
 } from "../services/whatsapp-order-bot.js";
 import {
@@ -13,6 +14,7 @@ import { assertWhatsAppFlowResponseAllowed } from "../services/whatsapp-flow-rou
 import { verifyMetaWebhookSignature } from "../services/whatsapp-bot-core.mjs";
 import { logger } from "../lib/logger.js";
 import { requireAuth, requireMasterAdmin } from "../middlewares/auth.js";
+import { verifyRazorpayWebhookSignature } from "../services/whatsapp-razorpay-payment.mjs";
 
 type WebhookRequest = Request & { rawBody?: Buffer };
 
@@ -82,6 +84,36 @@ router.post("/webhook", async (req: WebhookRequest, res) => {
     res.status(200).json({ received: true, queued });
   } catch (error) {
     logger.error({ error: String((error as Error)?.message ?? "Unknown error") }, "WhatsApp bot webhook could not queue messages");
+    res.sendStatus(500);
+  }
+});
+
+router.post("/razorpay-webhook", async (req: WebhookRequest, res) => {
+  const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
+  if (!webhookSecret || !req.rawBody) {
+    logger.error(
+      { webhookSecretConfigured: Boolean(webhookSecret), rawBodyPresent: Boolean(req.rawBody) },
+      "Razorpay WhatsApp webhook cannot verify its signature",
+    );
+    res.status(503).json({ error: "Razorpay webhook signature verification is not configured." });
+    return;
+  }
+  if (!verifyRazorpayWebhookSignature(req.rawBody, req.get("x-razorpay-signature"), webhookSecret)) {
+    logger.warn(
+      { signatureHeaderPresent: Boolean(req.get("x-razorpay-signature")) },
+      "Razorpay WhatsApp webhook signature was rejected",
+    );
+    res.sendStatus(401);
+    return;
+  }
+  try {
+    const result = await handleWhatsAppRazorpayPaymentLinkPaid(req.body);
+    res.status(200).json({ received: true, status: result.state });
+  } catch (error) {
+    logger.error(
+      { error: String((error as Error)?.message ?? "Payment webhook processing failed") },
+      "Razorpay WhatsApp payment webhook processing failed",
+    );
     res.sendStatus(500);
   }
 });
