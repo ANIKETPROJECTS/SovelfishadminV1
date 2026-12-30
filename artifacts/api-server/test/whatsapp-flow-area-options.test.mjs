@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   buildWhatsAppFlowAreaPage,
+  filterWhatsAppFlowAreas,
   resolveWhatsAppFlowAreaSelection,
   WHATSAPP_FLOW_AREA_NEXT_ID,
   WHATSAPP_FLOW_AREA_PAGE_SIZE,
@@ -57,4 +58,14 @@ test("selected location is returned only when it belongs to the displayed page",
   const page = buildWhatsAppFlowAreaPage(locations, 1, "Delivery Area 200");
   assert.equal(page.areaValue, "Delivery Area 200");
   assert.equal(buildWhatsAppFlowAreaPage(locations, 0, "Delivery Area 200").areaValue, "");
+});
+
+test("area search matches names without losing access to unfiltered pages", () => {
+  const matching = filterWhatsAppFlowAreas([
+    { name: "Hazratganj" },
+    { name: "Gomti Nagar" },
+    { name: "HAZRATGANJ" },
+  ], "  hazrat ");
+  assert.deepEqual(matching, [{ name: "Hazratganj" }]);
+  assert.equal(filterWhatsAppFlowAreas(locations, "").length, locations.length);
 });

@@ -28,7 +28,11 @@ import {
   buildWhatsAppOrderFlowInteractive,
   sendWhatsAppOrderFlowOrUnavailable,
 } from "./whatsapp-order-flow-launch.mjs";
-import { buildWhatsAppFlowAreaPage, resolveWhatsAppFlowAreaSelection } from "./whatsapp-flow-area-options.mjs";
+import {
+  buildWhatsAppFlowAreaPage,
+  filterWhatsAppFlowAreas,
+  resolveWhatsAppFlowAreaSelection,
+} from "./whatsapp-flow-area-options.mjs";
 import {
   createNormalWhatsAppOrderSession,
   isLegacyChatOrderState,
@@ -589,19 +593,36 @@ function validateFlowDeliveryData(data: Record<string, any>, areas: any[]) {
   return { area, selectedArea: String(area.name), recipientName, recipientPhone, building, street, pincode };
 }
 
-function flowDeliveryData(
+function flowAreaResultsData(
   flowToken: string,
   areas: any[],
   requestedPage = 0,
-  values: Record<string, any> = {},
+  searchTerm = "",
+  errorMessage = "",
 ) {
-  const areaPage = buildWhatsAppFlowAreaPage(areas, requestedPage, String(values.area ?? ""));
+  const matches = filterWhatsAppFlowAreas(areas, searchTerm);
+  const areaPage = buildWhatsAppFlowAreaPage(matches, requestedPage);
   return {
     flow_token: flowToken,
     areas: flowChoices(areaPage.areas),
     area_page: areaPage.page,
-    area_value: areaPage.areaValue,
-    area_page_label: areaPage.hint,
+    area_search: String(searchTerm ?? ""),
+    area_query: String(searchTerm ?? ""),
+    area_page_label: searchTerm
+      ? `${areaPage.hint} Search: ${String(searchTerm).trim()}.`
+      : areaPage.hint,
+    error_message: errorMessage,
+  };
+}
+
+function flowDeliveryData(
+  flowToken: string,
+  selectedArea: string,
+  values: Record<string, any> = {},
+) {
+  return {
+    flow_token: flowToken,
+    selected_area: String(selectedArea ?? ""),
     recipient_name: String(values.recipient_name ?? ""),
     recipient_phone: String(values.recipient_phone ?? ""),
     building: String(values.building ?? ""),
@@ -613,7 +634,6 @@ function flowDeliveryData(
 
 function flowDeliveryInput(data: Record<string, any>) {
   return {
-    area: String(data.area ?? "").trim(),
     recipient_name: String(data.recipient_name ?? ""),
     recipient_phone: String(data.recipient_phone ?? ""),
     building: String(data.building ?? ""),
@@ -720,8 +740,8 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
       return flowError("ORDER_ITEM", itemData(), "Delivery locations are not configured for this hub yet. Please connect with staff.");
     }
     return {
-      screen: "ORDER_DELIVERY",
-      data: flowDeliveryData(flowToken, areas),
+      screen: "ORDER_AREA_RESULTS",
+      data: flowAreaResultsData(flowToken, areas),
     };
   }
   if (screen === "ORDER_ITEM" && event === "add_item") {
@@ -807,33 +827,69 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
       data: initialOrderFlowData(flowToken, catalog, 0, updatedCart),
     };
   }
-  if (screen === "ORDER_DELIVERY" && event === "select_area") {
+  if (screen === "ORDER_AREA_RESULTS" && event === "select_area") {
     const areas = await getAreas(subHub);
+    const searchTerm = String(data.area_search ?? "").trim();
+    const currentQuery = String(data.area_query ?? "").trim();
+    const page = Math.max(0, Number(data.area_page) || 0);
+    if (searchTerm.toLocaleLowerCase("en-IN") !== currentQuery.toLocaleLowerCase("en-IN")) {
+      const matches = filterWhatsAppFlowAreas(areas, searchTerm);
+      return {
+        screen: "ORDER_AREA_RESULTS",
+        data: flowAreaResultsData(
+          flowToken,
+          areas,
+          0,
+          searchTerm,
+          matches.length === 0 ? "No locations match that search. Try another term or leave it blank to browse all." : "",
+        ),
+      };
+    }
+    const matchingAreas = filterWhatsAppFlowAreas(areas, currentQuery);
     const selection = resolveWhatsAppFlowAreaSelection(
-      areas,
+      matchingAreas,
       data.area,
-      Math.max(0, Number(data.area_page) || 0),
-    );
-    const responseData = flowDeliveryData(
-      flowToken,
-      areas,
-      selection.page,
-      { ...flowDeliveryInput(data), area: selection.areaValue },
+      page,
     );
     if (selection.error) {
-      return flowError("ORDER_DELIVERY", responseData, "Choose an active delivery location from the list.");
+      return flowError(
+        "ORDER_AREA_RESULTS",
+        flowAreaResultsData(flowToken, areas, page, currentQuery),
+        "Choose a location from the displayed results.",
+      );
     }
-    return { screen: "ORDER_DELIVERY", data: responseData };
+    if (!selection.areaValue) {
+      return {
+        screen: "ORDER_AREA_RESULTS",
+        data: flowAreaResultsData(flowToken, areas, selection.page, currentQuery),
+      };
+    }
+    const selectedArea = matchingAreas.find((area: any) =>
+      String(area.name ?? "").trim().toLocaleLowerCase("en-IN") ===
+      selection.areaValue.toLocaleLowerCase("en-IN"),
+    );
+    if (!selectedArea) {
+      return flowError(
+        "ORDER_AREA_RESULTS",
+        flowAreaResultsData(flowToken, areas, page, currentQuery),
+        "That location is no longer available. Choose another result.",
+      );
+    }
+    const selectedAreaName = String(selectedArea.name).trim();
+    await saveSession(db, String(session._id), {
+      state: "flow_address",
+      selectedArea: selectedAreaName,
+    });
+    return {
+      screen: "ORDER_DELIVERY",
+      data: flowDeliveryData(flowToken, selectedAreaName),
+    };
   }
   if (screen === "ORDER_DELIVERY" && event === "delivery_submit") {
     const areas = await getAreas(subHub);
-    const delivery = validateFlowDeliveryData(data, areas);
-    const responseData = flowDeliveryData(
-      flowToken,
-      areas,
-      Math.max(0, Number(data.area_page) || 0),
-      flowDeliveryInput(data),
-    );
+    const selectedArea = String(session.selectedArea ?? "");
+    const delivery = validateFlowDeliveryData({ ...data, area: selectedArea }, areas);
+    const responseData = flowDeliveryData(flowToken, selectedArea, flowDeliveryInput(data));
     if ("error" in delivery) {
       return flowError("ORDER_DELIVERY", {
         ...responseData,
@@ -841,7 +897,7 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
     }
     const cart = Array.isArray(session.cart) ? session.cart : [];
     if (cart.length === 0) {
-      return flowError("ORDER_DELIVERY", responseData, "Your cart is empty. Go back and add an item.");
+      return flowError("ORDER_DELIVERY", responseData, "Your cart is empty. Reply MENU and start a new order.");
     }
     const currentCart: CartLine[] = [];
     let subtotal = 0;
@@ -849,7 +905,7 @@ export async function handleWhatsAppOrderFlowDataExchange(payload: any) {
       const option = catalog.find((item) => item.optionKey === line.optionKey);
       if (!option || line.quantity > option.availableQuantity ||
         (line.cuttingMethod && !option.cuttingMethods.includes(line.cuttingMethod))) {
-        return flowError("ORDER_DELIVERY", responseData, "An item or cutting option changed. Go back and update your cart.");
+        return flowError("ORDER_DELIVERY", responseData, "An item changed. Reply MENU and start a new order.");
       }
       currentCart.push({ ...line, quotedPrice: option.price });
       subtotal += option.price * line.quantity;
@@ -907,6 +963,7 @@ async function startOrderFlow(db: any, sender: string, subHub: any) {
     flowToken,
     flowUsedAt: null,
     cart: [],
+    selectedArea: "",
     orderType: "normal",
     preorderDate: "",
   });

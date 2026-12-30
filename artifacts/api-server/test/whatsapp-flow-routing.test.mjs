@@ -39,7 +39,9 @@ test("the endpoint accepts the entry screen, same-screen refreshes, and configur
   const validResponses = [
     [{ action: "INIT" }, { screen: "ORDER_ITEM" }],
     [{ action: "data_exchange", screen: "ORDER_ITEM" }, { screen: "ORDER_ITEM" }],
-    [{ action: "data_exchange", screen: "ORDER_ITEM" }, { screen: "ORDER_DELIVERY" }],
+    [{ action: "data_exchange", screen: "ORDER_ITEM" }, { screen: "ORDER_AREA_RESULTS" }],
+    [{ action: "data_exchange", screen: "ORDER_AREA_RESULTS" }, { screen: "ORDER_AREA_RESULTS" }],
+    [{ action: "data_exchange", screen: "ORDER_AREA_RESULTS" }, { screen: "ORDER_DELIVERY" }],
     [{ action: "data_exchange", screen: "ORDER_DELIVERY" }, { screen: "ORDER_DELIVERY" }],
     [{ action: "data_exchange", screen: "ORDER_DELIVERY" }, { screen: "ORDER_REVIEW" }],
   ];
@@ -88,20 +90,19 @@ test("ORDER_ITEM shows the cart, resets item fields, and offers add-item and che
   );
 });
 
-test("delivery form uses a paged area dropdown with a server action", () => {
-  const deliveryScreen = flow.screens.find((screen) => screen.id === "ORDER_DELIVERY");
-  const components = deliveryScreen.layout.children.flatMap((child) =>
-    child.type === "Form" ? child.children : [child],
-  );
+test("location search uses a paged dropdown outside a Form", () => {
+  const resultsScreen = flow.screens.find((screen) => screen.id === "ORDER_AREA_RESULTS");
+  const components = resultsScreen.layout.children;
+  const search = components.find((component) => component.name === "area_search");
   const area = components.find((component) => component.name === "area");
+  const footer = components.find((component) => component.type === "Footer");
 
+  assert.equal(search["init-value"], "${data.area_search}");
   assert.equal(area["data-source"], "${data.areas}");
-  assert.equal(area["init-value"], "${data.area_value}");
-  assert.equal(area["on-select-action"].payload.event, "select_area");
-  assert.equal(
-    components.find((component) => component.name === "recipient_name")["init-value"],
-    "${data.recipient_name}",
-  );
+  assert.equal("on-select-action" in area, false);
+  assert.equal(footer["on-click-action"].name, "data_exchange");
+  assert.equal(footer["on-click-action"].payload.event, "select_area");
+  assert.ok(!components.some((component) => component.type === "Form"));
 
   const locations = Array.from({ length: 425 }, (_, index) => ({ name: `Location ${index + 1}` }));
   const first = buildWhatsAppFlowAreaPage(locations, 0);
@@ -109,6 +110,18 @@ test("delivery form uses a paged area dropdown with a server action", () => {
   assert.equal(first.areas.length, 181);
   assert.equal(first.areas.at(-1).id, "__flow_areas_next__");
   assert.match(first.hint, /Locations 1–180 of 425/);
+});
+
+test("delivery address inputs use supported init-values outside a Form", () => {
+  const deliveryScreen = flow.screens.find((screen) => screen.id === "ORDER_DELIVERY");
+  const components = deliveryScreen.layout.children;
+
+  assert.equal(
+    components.find((component) => component.name === "recipient_name")["init-value"],
+    "${data.recipient_name}",
+  );
+  assert.ok(!components.some((component) => component.type === "Form"));
+  assert.ok(components.some((component) => component.type === "TextInput" && "init-value" in component));
 });
 
 test("the endpoint rejects unknown, backward, and non-entry INIT screens", () => {
@@ -122,9 +135,9 @@ test("the endpoint rejects unknown, backward, and non-entry INIT screens", () =>
   assert.throws(
     () => assertWhatsAppFlowResponseAllowed(
       { action: "data_exchange", screen: "ORDER_DELIVERY" },
-      { screen: "ORDER_ITEM" },
+      { screen: "ORDER_AREA_RESULTS" },
     ),
-    /cannot route from ORDER_DELIVERY to ORDER_ITEM/,
+    /cannot route from ORDER_DELIVERY to ORDER_AREA_RESULTS/,
   );
   assert.throws(
     () => assertWhatsAppFlowResponseAllowed(

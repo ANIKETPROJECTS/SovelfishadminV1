@@ -2,7 +2,8 @@
   "version": "7.3",
   "data_api_version": "3.0",
   "routing_model": {
-    "ORDER_ITEM": ["ORDER_DELIVERY"],
+    "ORDER_ITEM": ["ORDER_AREA_RESULTS"],
+    "ORDER_AREA_RESULTS": ["ORDER_DELIVERY"],
     "ORDER_DELIVERY": ["ORDER_REVIEW"],
     "ORDER_REVIEW": []
   },
@@ -172,13 +173,10 @@
       }
     },
     {
-      "id": "ORDER_DELIVERY",
-      "title": "Delivery details",
+      "id": "ORDER_AREA_RESULTS",
+      "title": "Delivery location",
       "data": {
         "flow_token": { "type": "string", "__example__": "flow-token" },
-        "area_page": { "type": "number", "__example__": 0 },
-        "area_value": { "type": "string", "__example__": "" },
-        "area_page_label": { "type": "string", "__example__": "All active locations are in the list." },
         "areas": {
           "type": "array",
           "items": {
@@ -190,6 +188,62 @@
           },
           "__example__": [{ "id": "Mumbai", "title": "Mumbai" }]
         },
+        "area_page": { "type": "number", "__example__": 0 },
+        "area_search": { "type": "string", "__example__": "" },
+        "area_query": { "type": "string", "__example__": "" },
+        "area_page_label": { "type": "string", "__example__": "All active locations are in the list." },
+        "error_message": { "type": "string", "__example__": "" }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          { "type": "TextHeading", "text": "Choose your delivery location" },
+          { "type": "TextBody", "text": "${data.area_page_label}" },
+          {
+            "type": "TextBody",
+            "text": "${data.error_message}",
+            "visible": "`${data.error_message} != ''`"
+          },
+          {
+            "type": "TextInput",
+            "label": "Search locations",
+            "name": "area_search",
+            "required": false,
+            "input-type": "text",
+            "max-chars": 100,
+            "helper-text": "Type part of an area name, or leave blank to browse all.",
+            "init-value": "${data.area_search}"
+          },
+          {
+            "type": "Dropdown",
+            "label": "Delivery area",
+            "name": "area",
+            "required": true,
+            "data-source": "${data.areas}"
+          },
+          {
+            "type": "Footer",
+            "label": "Search / choose",
+            "on-click-action": {
+              "name": "data_exchange",
+              "payload": {
+                "event": "select_area",
+                "area": "${form.area}",
+                "area_page": "${data.area_page}",
+                "area_search": "${form.area_search}",
+                "area_query": "${data.area_query}"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "ORDER_DELIVERY",
+      "title": "Delivery details",
+      "data": {
+        "flow_token": { "type": "string", "__example__": "flow-token" },
+        "selected_area": { "type": "string", "__example__": "Mumbai" },
         "recipient_name": { "type": "string", "__example__": "" },
         "recipient_phone": { "type": "string", "__example__": "" },
         "building": { "type": "string", "__example__": "" },
@@ -200,78 +254,52 @@
       "layout": {
         "type": "SingleColumnLayout",
         "children": [
-          { "type": "TextBody", "text": "${data.area_page_label}" },
+          { "type": "TextHeading", "text": "Delivery details" },
+          { "type": "TextBody", "text": "Delivery area: ${data.selected_area}" },
           {
             "type": "TextBody",
             "text": "${data.error_message}",
             "visible": "`${data.error_message} != ''`"
           },
           {
-            "type": "Form",
-            "name": "delivery_form",
-            "children": [
-              {
-                "type": "Dropdown",
-                "label": "Delivery area",
-                "name": "area",
-                "required": true,
-                "data-source": "${data.areas}",
-                "init-value": "${data.area_value}",
-                "on-select-action": {
-                  "name": "data_exchange",
-                  "payload": {
-                    "event": "select_area",
-                    "area": "${form.area}",
-                    "area_page": "${data.area_page}",
-                    "recipient_name": "${form.recipient_name}",
-                    "recipient_phone": "${form.recipient_phone}",
-                    "building": "${form.building}",
-                    "street": "${form.street}",
-                    "pincode": "${form.pincode}"
-                  }
-                }
-              },
-              {
-                "type": "TextInput",
-                "label": "Recipient name",
-                "name": "recipient_name",
-                "required": true,
-                "input-type": "text",
-                "init-value": "${data.recipient_name}"
-              },
-              {
-                "type": "TextInput",
-                "label": "Recipient phone",
-                "name": "recipient_phone",
-                "required": true,
-                "input-type": "phone",
-                "init-value": "${data.recipient_phone}"
-              },
-              {
-                "type": "TextInput",
-                "label": "Building or flat",
-                "name": "building",
-                "required": true,
-                "input-type": "text",
-                "init-value": "${data.building}"
-              },
-              {
-                "type": "TextInput",
-                "label": "Street or landmark",
-                "name": "street",
-                "required": false,
-                "input-type": "text",
-                "init-value": "${data.street}"
-              },
-              {
-                "type": "TextInput",
-                "label": "6-digit pincode",
-                "name": "pincode",
-                "required": true,
-                "input-type": "number",
-                "init-value": "${data.pincode}"
-              }
-            ]
+            "type": "TextInput",
+            "label": "Recipient name",
+            "name": "recipient_name",
+            "required": true,
+            "input-type": "text",
+            "init-value": "${data.recipient_name}"
+          },
+          {
+            "type": "TextInput",
+            "label": "Recipient phone",
+            "name": "recipient_phone",
+            "required": true,
+            "input-type": "phone",
+            "init-value": "${data.recipient_phone}"
+          },
+          {
+            "type": "TextInput",
+            "label": "Building or flat",
+            "name": "building",
+            "required": true,
+            "input-type": "text",
+            "init-value": "${data.building}"
+          },
+          {
+            "type": "TextInput",
+            "label": "Street or landmark",
+            "name": "street",
+            "required": false,
+            "input-type": "text",
+            "init-value": "${data.street}"
+          },
+          {
+            "type": "TextInput",
+            "label": "6-digit pincode",
+            "name": "pincode",
+            "required": true,
+            "input-type": "number",
+            "init-value": "${data.pincode}"
           },
           {
             "type": "Footer",
@@ -280,8 +308,7 @@
               "name": "data_exchange",
               "payload": {
                 "event": "delivery_submit",
-                "area": "${form.area}",
-                "area_page": "${data.area_page}",
+                "area": "${data.selected_area}",
                 "recipient_name": "${form.recipient_name}",
                 "recipient_phone": "${form.recipient_phone}",
                 "building": "${form.building}",
