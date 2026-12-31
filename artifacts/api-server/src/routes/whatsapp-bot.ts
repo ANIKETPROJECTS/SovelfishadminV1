@@ -12,13 +12,43 @@ import {
 } from "../services/whatsapp-flow-crypto.mjs";
 import { assertWhatsAppFlowResponseAllowed } from "../services/whatsapp-flow-routing.mjs";
 import { verifyMetaWebhookSignature } from "../services/whatsapp-bot-core.mjs";
-import { logger } from "../lib/logger.js";
+import { logger, whatsappWelcomeLogger } from "../lib/logger.js";
 import { requireAuth, requireMasterAdmin } from "../middlewares/auth.js";
 import { verifyRazorpayWebhookSignature } from "../services/whatsapp-razorpay-payment.mjs";
 
 type WebhookRequest = Request & { rawBody?: Buffer };
 
 const router = Router();
+
+function logWhatsAppDeliveryStatuses(payload: any) {
+  const entries = Array.isArray(payload?.entry) ? payload.entry : [];
+  for (const entry of entries) {
+    const changes = Array.isArray(entry?.changes) ? entry.changes : [];
+    for (const change of changes) {
+      const statuses = Array.isArray(change?.value?.statuses) ? change.value.statuses : [];
+      for (const status of statuses) {
+        const messageId = String(status?.id ?? "").slice(0, 200);
+        const deliveryStatus = String(status?.status ?? "").slice(0, 40);
+        if (!messageId || !deliveryStatus) continue;
+
+        const errorCodes = Array.isArray(status?.errors)
+          ? status.errors
+              .map((error: any) => String(error?.code ?? "").slice(0, 40))
+              .filter(Boolean)
+          : [];
+        whatsappWelcomeLogger.info(
+          {
+            messageId,
+            deliveryStatus,
+            providerTimestamp: String(status?.timestamp ?? "").slice(0, 40),
+            errorCodes,
+          },
+          "[WhatsApp] Provider delivery status received",
+        );
+      }
+    }
+  }
+}
 
 router.get("/bot-status", requireAuth as any, requireMasterAdmin as any, async (_req, res) => {
   try {
@@ -80,6 +110,7 @@ router.post("/webhook", async (req: WebhookRequest, res) => {
     return;
   }
   try {
+    logWhatsAppDeliveryStatuses(req.body);
     const queued = await enqueueMetaWebhookPayload(req.body);
     res.status(200).json({ received: true, queued });
   } catch (error) {

@@ -100,7 +100,7 @@ export async function deliverWhatsAppWelcome({
         chunkIndex: index + 1,
         accepted: Boolean(result?.ok),
         durationMs: Date.now() - startedAt,
-        messageIdReturned: Boolean(result?.messageId),
+        messageId: result?.messageId,
       });
     } catch (error) {
       inventoryFinishedAt = Date.now();
@@ -128,7 +128,7 @@ export async function deliverWhatsAppWelcome({
         logInfo(label, "send finished", {
           accepted: true,
           durationMs: Date.now() - startedAt,
-          messageIdReturned: Boolean(result.messageId),
+          messageId: result.messageId,
         });
         return { ok: true, error: "", uncertain: false };
       }

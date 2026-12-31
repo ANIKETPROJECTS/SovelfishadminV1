@@ -25,6 +25,7 @@
 - [WhatsApp Razorpay orders](whatsapp-razorpay-orders.md) — create orders only after verified payment; set link expiry above Razorpay’s 15-minute minimum without changing storefront timeout.
 - [WhatsApp bot off behavior](whatsapp-bot-off-behavior.md) — when the shared admin switch is off, suppress every automated customer reply, including Flow data exchanges and payment notices.
 - [WhatsApp message throughput](whatsapp-message-throughput.md) — keep different chats concurrent while preserving each sender’s message order so slow welcomes cannot block everyone.
+- [WhatsApp delivery receipts](whatsapp-delivery-receipts.md) — match sent message IDs to provider status callbacks before diagnosing slow recipient delivery.
 - [WhatsApp direct Flow ordering](whatsapp-category-first-ordering.md) — keep order location selection to one area dropdown and use the required two-button welcome payload.
 - [OpenAPI code generation and Zod 3](openapi-codegen-zod-v3.md) — inspect generated schemas for Zod 4-only methods and start the API after regeneration.
 - [Sub-hub menu shortcut routing](subhub-menu-shortcut.md) — keep each Sub Hub Dashboard button opening its menu admin; add a separate sidebar shortcut for Menu Management.
