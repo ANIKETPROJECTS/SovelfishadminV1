@@ -27,7 +27,10 @@ export function deliverWhatsAppWelcome(input: {
   inventoryChunks?: string[];
   sendText: (sender: string, text: string) => Promise<WhatsAppSendResult>;
   sendInteractive: (sender: string, payload: Record<string, unknown>) => Promise<WhatsAppSendResult>;
-  logger?: { error: (obj: Record<string, unknown>, message?: string) => void };
+  logger?: {
+    info?: (obj: Record<string, unknown>, message?: string) => void;
+    error: (obj: Record<string, unknown>, message?: string) => void;
+  };
 }): Promise<{ delivered: boolean; retryable: boolean }>;
 
 export function buildWhatsAppWelcomeInventoryText(

@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 export const WHATSAPP_WELCOME_HEADING = "Welcome to Fresh Stock Xchange.";
 export const WHATSAPP_ORDER_WEBSITE_URL = "https://freshstockxchange.com/";
 export const WHATSAPP_INTERACTIVE_BODY_MAX_LENGTH = 1024;
@@ -63,9 +65,17 @@ export async function deliverWhatsAppWelcome({
 }) {
   const menuPayload = buildWhatsAppWelcomeMenuInteractive(bodyText);
   const fallbackPayload = buildWhatsAppWelcomeReplyFallback(bodyText);
+  const attemptId = randomUUID();
   let deliveredAny = false;
   let uncertainFailure = false;
+  let inventoryFinishedAt;
   const isUncertainFailure = (error) => /timeout|timed out|fetch failed|network|socket|econn/i.test(String(error ?? ""));
+  const logInfo = (stage, phase, details = {}) => {
+    logger?.info?.(
+      { attemptId, stage, phase, ...details },
+      `[WhatsApp] Welcome ${stage} ${phase}`,
+    );
+  };
 
   const logFailure = (label, error) => {
     logger?.error(
@@ -74,35 +84,69 @@ export async function deliverWhatsAppWelcome({
     );
   };
 
-  for (const chunk of inventoryChunks) {
+  for (const [index, chunk] of inventoryChunks.entries()) {
+    const startedAt = Date.now();
+    logInfo("inventory", "send started", { chunkIndex: index + 1, chunkCount: inventoryChunks.length });
     try {
       const result = await sendText(sender, chunk);
+      inventoryFinishedAt = Date.now();
       if (result?.ok) {
         deliveredAny = true;
       } else {
         logFailure("welcome inventory message", result?.error);
         if (isUncertainFailure(result?.error)) uncertainFailure = true;
       }
+      logInfo("inventory", "send finished", {
+        chunkIndex: index + 1,
+        accepted: Boolean(result?.ok),
+        durationMs: Date.now() - startedAt,
+        messageIdReturned: Boolean(result?.messageId),
+      });
     } catch (error) {
+      inventoryFinishedAt = Date.now();
       logFailure("welcome inventory message", error?.message ?? error);
       if (isUncertainFailure(error?.message ?? error)) uncertainFailure = true;
+      logInfo("inventory", "send finished", {
+        chunkIndex: index + 1,
+        accepted: false,
+        durationMs: Date.now() - startedAt,
+      });
     }
   }
 
   const sendInteractiveSafely = async (label, payload) => {
+    const startedAt = Date.now();
+    logInfo(label, "send started", {
+      msSinceLastInventoryResponse: inventoryFinishedAt === undefined
+        ? undefined
+        : Math.max(0, startedAt - inventoryFinishedAt),
+    });
     try {
       const result = await sendInteractive(sender, payload);
       if (result?.ok) {
         deliveredAny = true;
+        logInfo(label, "send finished", {
+          accepted: true,
+          durationMs: Date.now() - startedAt,
+          messageIdReturned: Boolean(result.messageId),
+        });
         return { ok: true, error: "", uncertain: false };
       }
       logFailure(label, result?.error);
+      logInfo(label, "send finished", {
+        accepted: false,
+        durationMs: Date.now() - startedAt,
+      });
       const error = String(result?.error ?? "");
       const uncertain = isUncertainFailure(error);
       if (uncertain) uncertainFailure = true;
       return { ok: false, error, uncertain };
     } catch (error) {
       logFailure(label, error?.message ?? error);
+      logInfo(label, "send finished", {
+        accepted: false,
+        durationMs: Date.now() - startedAt,
+      });
       const message = String(error?.message ?? error);
       const uncertain = isUncertainFailure(message);
       if (uncertain) uncertainFailure = true;

@@ -3,7 +3,7 @@ import mongoose from "mongoose";
 import { SubHub } from "../db/models/sub-hub.js";
 import { getSubHubDbConnection } from "../db/sub-hub-connections.js";
 import { getCustomersConnection } from "../db/customers-connection.js";
-import { logger } from "../lib/logger.js";
+import { logger, whatsappWelcomeLogger } from "../lib/logger.js";
 import { getTodayISODateIST, getTomorrowISODateIST, isAfterFivePMIST } from "../lib/next-day-order.mjs";
 import { createPaymentLink, fetchPaymentLink } from "./razorpay.js";
 import {
@@ -317,7 +317,7 @@ async function sendWelcomeMenu(sender: string, bodyText: string, inventoryChunks
         inventoryChunks,
         sendText: sendMetaWhatsAppText,
         sendInteractive: sendMetaWhatsAppInteractive,
-        logger,
+        logger: whatsappWelcomeLogger,
       });
     });
     if (enabled && delivery?.retryable) {
