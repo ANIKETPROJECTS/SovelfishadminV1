@@ -73,6 +73,38 @@ export class RazorpayApiError extends Error {
   }
 }
 
+function safeRazorpayDiagnosticText(value: unknown, limit = 240): string | undefined {
+  if (typeof value !== "string" && typeof value !== "number") return undefined;
+  const text = String(value)
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[redacted-email]")
+    .replace(/\+?\d[\d\s().-]{7,}\d/g, "[redacted-number]")
+    .replace(/rzp_(?:live|test)_[A-Za-z0-9]+/gi, "[redacted-key-id]")
+    .trim()
+    .slice(0, limit);
+  return text || undefined;
+}
+
+function razorpayFailureContext(response: Response, data: any, keyId: string, orderId: string) {
+  const providerError = data?.error ?? {};
+  return {
+    orderId,
+    httpStatus: response.status,
+    keyMode: keyId.startsWith("rzp_live_") ? "live" : "test_or_unknown",
+    requestId: safeRazorpayDiagnosticText(
+      response.headers.get("x-razorpay-request-id") ?? response.headers.get("x-request-id"),
+      120,
+    ),
+    providerErrorCode: safeRazorpayDiagnosticText(providerError.code, 100),
+    providerErrorSource: safeRazorpayDiagnosticText(providerError.source, 100),
+    providerErrorStep: safeRazorpayDiagnosticText(providerError.step, 100),
+    providerErrorReason: safeRazorpayDiagnosticText(providerError.reason, 100),
+    providerMessage: safeRazorpayDiagnosticText(
+      providerError.description ?? providerError.error_user_msg,
+    ),
+  };
+}
+
 /**
  * Reads one page of payments from Razorpay. Credentials are only used here on
  * the API server and are never returned to the admin client or included in logs.
@@ -159,10 +191,15 @@ export async function createPaymentLink(
   order: any,
   log?: Logger
 ): Promise<RazorpayPaymentLink> {
+  const logger = log ?? appLogger;
   const keyId = process.env.RAZORPAY_KEY_ID;
   const keySecret = process.env.RAZORPAY_KEY_SECRET;
 
   if (!keyId || !keySecret) {
+    logger.error(
+      { hasKeyId: Boolean(keyId), hasKeySecret: Boolean(keySecret) },
+      "[Razorpay] Payment link credentials are missing",
+    );
     throw new RazorpayApiError("Razorpay API credentials are not configured.", 503);
   }
 
@@ -188,17 +225,21 @@ export async function createPaymentLink(
       body: JSON.stringify(body),
       signal: controller.signal,
     });
-    const data = await response.json().catch(() => null) as RazorpayPaymentLink | null;
-    if (response.status === 401 || response.status === 403) {
-      throw new RazorpayApiError("Razorpay rejected the configured credentials. Check the server-side API keys.");
-    }
+    const data: any = await response.json().catch(() => null);
+    const failureContext = razorpayFailureContext(response, data, keyId, orderId);
     if (isRazorpayIpAllowlistError(data)) {
+      logger.error(failureContext, "[Razorpay] Payment link request blocked by IP allowlisting");
       throw new RazorpayApiError(
         "Razorpay blocked this API request because IP allowlisting is enabled. Review the allowed IPs for both test and live API keys.",
         502,
       );
     }
+    if (response.status === 401 || response.status === 403) {
+      logger.error(failureContext, "[Razorpay] Payment link credentials were rejected");
+      throw new RazorpayApiError("Razorpay rejected the configured credentials. Check the server-side API keys.");
+    }
     if (!response.ok) {
+      logger.error(failureContext, "[Razorpay] Payment link request failed");
       throw new RazorpayApiError(
         `Razorpay could not create a payment link (HTTP ${response.status}).`,
         response.status === 429 ? 503 : 502,
@@ -208,9 +249,23 @@ export async function createPaymentLink(
     const id = String(data?.id ?? "").trim();
     const shortUrl = String(data?.short_url ?? "").trim();
     if (!/^plink_[A-Za-z0-9]+$/.test(id) || !/^https:\/\//i.test(shortUrl)) {
+      logger.error(
+        {
+          orderId,
+          httpStatus: response.status,
+          keyMode: keyId.startsWith("rzp_live_") ? "live" : "test_or_unknown",
+          requestId: safeRazorpayDiagnosticText(
+            response.headers.get("x-razorpay-request-id") ?? response.headers.get("x-request-id"),
+            120,
+          ),
+          hasPaymentLinkId: Boolean(id),
+          hasSecureShortUrl: /^https:\/\//i.test(shortUrl),
+        },
+        "[Razorpay] Payment link response was incomplete",
+      );
       throw new RazorpayApiError("Razorpay returned an invalid payment link.");
     }
-    (log ?? appLogger).info(
+    logger.info(
       { orderId, amount: dueAmount, linkId: id },
       "[Razorpay] Payment link created"
     );
@@ -218,9 +273,21 @@ export async function createPaymentLink(
   } catch (error) {
     if (error instanceof RazorpayApiError) throw error;
     if ((error as Error)?.name === "AbortError") {
+      logger.error(
+        { orderId, timeoutMs: TIMEOUT_MS, keyMode: keyId.startsWith("rzp_live_") ? "live" : "test_or_unknown" },
+        "[Razorpay] Payment link request timed out",
+      );
       throw new RazorpayApiError("Razorpay did not respond in time while creating a payment link.", 503);
     }
-    (log ?? appLogger).error({ orderId, reason: String((error as Error)?.message ?? "request failed") }, "[Razorpay] Payment link creation failed");
+    logger.error(
+      {
+        orderId,
+        errorName: safeRazorpayDiagnosticText((error as Error)?.name, 80),
+        networkCode: safeRazorpayDiagnosticText((error as any)?.cause?.code, 80),
+        keyMode: keyId.startsWith("rzp_live_") ? "live" : "test_or_unknown",
+      },
+      "[Razorpay] Payment link creation failed",
+    );
     throw new RazorpayApiError("Could not connect to Razorpay while creating a payment link.", 503);
   } finally {
     clearTimeout(timer);
