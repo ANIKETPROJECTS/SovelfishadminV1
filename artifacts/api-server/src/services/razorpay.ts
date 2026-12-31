@@ -8,7 +8,7 @@
  * before the delivery partner arrives. The short_url is stored on the
  * order document and embedded in the out-for-delivery WhatsApp message.
  */
-import { logger as appLogger } from "../lib/logger.js";
+import { logger as appLogger, razorpayLogger } from "../lib/logger.js";
 import { FTW_PAYMENT_TIMEOUT_MINUTES } from "./ftw-order-lifecycle.js";
 import { buildRazorpayPaymentLinkPayload, isRazorpayIpAllowlistError } from "./razorpay-payment-core.mjs";
 
@@ -196,7 +196,7 @@ export async function createPaymentLink(
   const keySecret = process.env.RAZORPAY_KEY_SECRET;
 
   if (!keyId || !keySecret) {
-    logger.error(
+    razorpayLogger.error(
       { hasKeyId: Boolean(keyId), hasKeySecret: Boolean(keySecret) },
       "[Razorpay] Payment link credentials are missing",
     );
@@ -228,18 +228,18 @@ export async function createPaymentLink(
     const data: any = await response.json().catch(() => null);
     const failureContext = razorpayFailureContext(response, data, keyId, orderId);
     if (isRazorpayIpAllowlistError(data)) {
-      logger.error(failureContext, "[Razorpay] Payment link request blocked by IP allowlisting");
+      razorpayLogger.error(failureContext, "[Razorpay] Payment link request blocked by IP allowlisting");
       throw new RazorpayApiError(
         "Razorpay blocked this API request because IP allowlisting is enabled. Review the allowed IPs for both test and live API keys.",
         502,
       );
     }
     if (response.status === 401 || response.status === 403) {
-      logger.error(failureContext, "[Razorpay] Payment link credentials were rejected");
+      razorpayLogger.error(failureContext, "[Razorpay] Payment link credentials were rejected");
       throw new RazorpayApiError("Razorpay rejected the configured credentials. Check the server-side API keys.");
     }
     if (!response.ok) {
-      logger.error(failureContext, "[Razorpay] Payment link request failed");
+      razorpayLogger.error(failureContext, "[Razorpay] Payment link request failed");
       throw new RazorpayApiError(
         `Razorpay could not create a payment link (HTTP ${response.status}).`,
         response.status === 429 ? 503 : 502,
@@ -249,7 +249,7 @@ export async function createPaymentLink(
     const id = String(data?.id ?? "").trim();
     const shortUrl = String(data?.short_url ?? "").trim();
     if (!/^plink_[A-Za-z0-9]+$/.test(id) || !/^https:\/\//i.test(shortUrl)) {
-      logger.error(
+      razorpayLogger.error(
         {
           orderId,
           httpStatus: response.status,
@@ -273,13 +273,13 @@ export async function createPaymentLink(
   } catch (error) {
     if (error instanceof RazorpayApiError) throw error;
     if ((error as Error)?.name === "AbortError") {
-      logger.error(
+      razorpayLogger.error(
         { orderId, timeoutMs: TIMEOUT_MS, keyMode: keyId.startsWith("rzp_live_") ? "live" : "test_or_unknown" },
         "[Razorpay] Payment link request timed out",
       );
       throw new RazorpayApiError("Razorpay did not respond in time while creating a payment link.", 503);
     }
-    logger.error(
+    razorpayLogger.error(
       {
         orderId,
         errorName: safeRazorpayDiagnosticText((error as Error)?.name, 80),

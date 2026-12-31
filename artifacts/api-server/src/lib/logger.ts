@@ -24,6 +24,13 @@ export const logger = pino({
   level: process.env.APP_LOG_LEVEL ?? "silent",
 });
 
+// Keep payment-provider failures visible without enabling the muted general API logs.
+export const razorpayLogger = pino({
+  ...sharedOptions,
+  level: process.env.RAZORPAY_LOG_LEVEL ?? "warn",
+  base: { component: "Razorpay" },
+});
+
 // Keep Porter diagnostics available independently of the general API logger.
 export const porterLogger = pino({
   ...sharedOptions,
