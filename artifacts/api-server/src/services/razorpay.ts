@@ -9,7 +9,6 @@
  * order document and embedded in the out-for-delivery WhatsApp message.
  */
 import { logger as appLogger, razorpayLogger } from "../lib/logger.js";
-import { FTW_PAYMENT_TIMEOUT_MINUTES } from "./ftw-order-lifecycle.js";
 import { buildRazorpayPaymentLinkPayload, isRazorpayIpAllowlistError } from "./razorpay-payment-core.mjs";
 
 const RAZORPAY_API = "https://api.razorpay.com/v1";
@@ -207,7 +206,7 @@ export async function createPaymentLink(
   const dueAmount = Number(order.dueAmount ?? order.total ?? 0);
   let body: ReturnType<typeof buildRazorpayPaymentLinkPayload>;
   try {
-    body = buildRazorpayPaymentLinkPayload(order, undefined, FTW_PAYMENT_TIMEOUT_MINUTES * 60);
+    body = buildRazorpayPaymentLinkPayload(order);
   } catch (error) {
     throw new RazorpayApiError((error as Error)?.message ?? "The Razorpay payment link data is invalid.", 400);
   }

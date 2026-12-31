@@ -13,15 +13,25 @@ test("WhatsApp Razorpay links contain the correct amount, order reference, and e
     total: 250,
     phone: "9876543210",
     customerName: "Test Customer",
-    paymentExpiresAt: new Date(1_800_000_600_000),
+    paymentExpiresAt: new Date(1_800_001_200_000),
   }, 1_800_000_000);
 
   assert.equal(payload.amount, 25_000);
   assert.equal(payload.reference_id, "FTW20261230WA12345678");
   assert.equal(payload.accept_partial, false);
-  assert.equal(payload.expire_by, 1_800_000_600);
+  assert.equal(payload.expire_by, 1_800_001_200);
   assert.equal(payload.customer.contact, "+919876543210");
   assert.deepEqual(payload.notes, { orderId: "#FTW20261230WA12345678", source: "whatsapp" });
+});
+
+test("WhatsApp payment links default to a 20-minute expiry", () => {
+  const nowSeconds = 1_800_000_000;
+  const payload = buildRazorpayPaymentLinkPayload({
+    orderId: "#FTW20261231WA12345678",
+    total: 250,
+  }, nowSeconds);
+
+  assert.equal(payload.expire_by, nowSeconds + 20 * 60);
 });
 
 test("Razorpay payment links reject invalid amounts and expired windows", () => {
@@ -31,6 +41,15 @@ test("Razorpay payment links reject invalid amounts and expired windows", () => 
     total: 1,
     paymentExpiresAt: new Date(99_000),
   }, 100), /payment window has expired/);
+});
+
+test("Razorpay payment links reject an expiry shorter than 15 minutes", () => {
+  const nowSeconds = 1_800_000_000;
+  assert.throws(() => buildRazorpayPaymentLinkPayload({
+    orderId: "FTW20261231WA12345678",
+    total: 1,
+    paymentExpiresAt: new Date((nowSeconds + 14 * 60) * 1000),
+  }, nowSeconds), /at least 15 minutes in the future/);
 });
 
 test("WhatsApp payment mode prevents using live Razorpay keys in test mode", () => {

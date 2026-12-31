@@ -1,3 +1,4 @@
+export const WHATSAPP_RAZORPAY_LINK_TIMEOUT_MINUTES: 20;
 export function buildRazorpayPaymentLinkPayload(order: any, nowSeconds?: number, timeoutSeconds?: number): {
   amount: number;
   currency: "INR";

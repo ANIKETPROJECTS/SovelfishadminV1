@@ -22,7 +22,7 @@
 - [Secrets in process configuration](secrets-in-process-config.md) — after managing a Replit secret, check tracked process configs for plaintext copies and pass values through the environment.
 - [Admark template variables in chats](admark-chat-template-rendering.md) — Admark messages can carry `variables.bodyN`; resolve them against raw template text and avoid displaying unresolved tokens.
 - [AtWassup Live Chat](atwassup-live-chat.md) — keep FSX’s native inbox and confirm authorized AtWassup conversation access; do not embed the provider login.
-- [WhatsApp Razorpay orders](whatsapp-razorpay-orders.md) — create Admin orders only after verified payment; reserve stock afterward and flag paid orders if stock is unavailable.
+- [WhatsApp Razorpay orders](whatsapp-razorpay-orders.md) — create orders only after verified payment; set link expiry above Razorpay’s 15-minute minimum without changing storefront timeout.
 - [WhatsApp bot off behavior](whatsapp-bot-off-behavior.md) — when the shared admin switch is off, suppress every automated customer reply, including Flow data exchanges and payment notices.
 - [WhatsApp message throughput](whatsapp-message-throughput.md) — keep different chats concurrent while preserving each sender’s message order so slow welcomes cannot block everyone.
 - [WhatsApp direct Flow ordering](whatsapp-category-first-ordering.md) — keep order location selection to one area dropdown and use the required two-button welcome payload.

@@ -6,7 +6,11 @@ import { getCustomersConnection } from "../db/customers-connection.js";
 import { logger } from "../lib/logger.js";
 import { getTodayISODateIST, getTomorrowISODateIST, isAfterFivePMIST } from "../lib/next-day-order.mjs";
 import { createPaymentLink, fetchPaymentLink } from "./razorpay.js";
-import { getRazorpayPaymentLinkResult, razorpayKeyMatchesBotMode } from "./razorpay-payment-core.mjs";
+import {
+  getRazorpayPaymentLinkResult,
+  razorpayKeyMatchesBotMode,
+  WHATSAPP_RAZORPAY_LINK_TIMEOUT_MINUTES,
+} from "./razorpay-payment-core.mjs";
 import { ensureCityAreasInitialized } from "./city-areas.mjs";
 import { sendMetaWhatsAppInteractive, sendMetaWhatsAppText } from "./meta-whatsapp-sender.js";
 import { buildWhatsAppCatalogOptions } from "./whatsapp-bot-catalog.mjs";
@@ -50,7 +54,6 @@ import {
 } from "./whatsapp-order-entry.mjs";
 import { applyOrderInventoryOnCreate, InsufficientStockError } from "../routes/inventory.js";
 import { syncOrderBankPayments } from "../routes/banking.js";
-import { FTW_PAYMENT_TIMEOUT_MINUTES } from "./ftw-order-lifecycle.js";
 import { createWhatsAppEventSweepScheduler } from "./whatsapp-event-sweep-scheduler.mjs";
 import { runWhatsAppEventWorkerPool } from "./whatsapp-event-worker-pool.mjs";
 import { getWhatsAppEventRetryDelayMs } from "./whatsapp-event-retry.mjs";
@@ -1330,7 +1333,7 @@ async function buildBotOrderDraft(db: any, sender: string, session: BotSession):
       ? session.preorderDate
       : nextDay ? getTomorrowISODateIST(now) : today,
     ...(nextDay ? { nextDayOrder: true } : {}),
-    paymentExpiresAt: new Date(now.getTime() + FTW_PAYMENT_TIMEOUT_MINUTES * 60_000),
+    paymentExpiresAt: new Date(now.getTime() + WHATSAPP_RAZORPAY_LINK_TIMEOUT_MINUTES * 60_000),
     ftwPaymentLifecycleVersion: 2,
     inventoryDeducted: orderType !== "preorder",
     createdAt: now,
