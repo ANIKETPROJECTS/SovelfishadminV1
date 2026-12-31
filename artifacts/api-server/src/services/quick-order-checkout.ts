@@ -1,11 +1,12 @@
 import crypto from "node:crypto";
 import mongoose from "mongoose";
 import { SubHub } from "../db/models/sub-hub.js";
+import { SuperHub } from "../db/models/super-hub.js";
 import { getSubHubDbConnection } from "../db/sub-hub-connections.js";
 import { razorpayLogger } from "../lib/logger.js";
 import { getTodayISODateIST, getTomorrowISODateIST, isAfterFivePMIST } from "../lib/next-day-order.mjs";
 import { ensureCityAreasInitialized } from "./city-areas.mjs";
-import { buildWhatsAppCatalogOptions } from "./whatsapp-bot-catalog.mjs";
+import { buildProductOrderOptions } from "./product-order-catalog.mjs";
 import {
   buildQuickOrderId,
   normalizeQuickOrderCart,
@@ -37,26 +38,34 @@ function quickOrderError(status: number, code: string, message: string): never {
   throw new QuickOrderError(status, code, message);
 }
 
-async function getQuickOrderContext(subHubId: unknown) {
-  const id = String(subHubId ?? "").trim();
-  if (!mongoose.isValidObjectId(id)) {
-    quickOrderError(400, "InvalidSubHub", "A valid store is required.");
+async function getQuickOrderContext() {
+  const configuredSubHubs = await SubHub.find({
+    status: "Active",
+    dbName: { $exists: true, $nin: ["", null] },
+  })
+    .select("name dbName superHubId")
+    .sort({ createdAt: 1 })
+    .limit(2)
+    .lean() as any[];
+  if (configuredSubHubs.length === 0) {
+    quickOrderError(503, "StoreNotConfigured", "The Quick Order store is not configured.");
+  }
+  if (configuredSubHubs.length !== 1) {
+    quickOrderError(503, "StoreNotConfigured", "Quick Order requires exactly one active configured store.");
   }
 
-  const subHub = await SubHub.findById(id)
-    .select("name dbName superHubId superHubName")
-    .lean() as any;
-  if (!subHub?.dbName) {
-    quickOrderError(404, "StoreNotFound", "This store is not available.");
-  }
-
+  const subHub = configuredSubHubs[0];
+  const superHub = await SuperHub.findById(subHub.superHubId).select("name").lean() as any;
   const connection = await getSubHubDbConnection(String(subHub.dbName));
   if (!connection.db) quickOrderError(503, "StoreUnavailable", "This store is temporarily unavailable.");
-  return { subHub, db: connection.db };
+  return {
+    subHub: { ...subHub, _id: String(subHub._id), superHubName: String(superHub?.name ?? "") },
+    db: connection.db,
+  };
 }
 
-async function loadQuickOrderCatalog(subHubId: unknown) {
-  const context = await getQuickOrderContext(subHubId);
+async function loadQuickOrderCatalog() {
+  const context = await getQuickOrderContext();
   const [products, combos] = await Promise.all([
     context.db.collection("products")
       .find({ isDailyWholeFish: { $ne: true } })
@@ -68,7 +77,7 @@ async function loadQuickOrderCatalog(subHubId: unknown) {
       .toArray(),
   ]);
 
-  const options = buildWhatsAppCatalogOptions(products, combos, "normal", "");
+  const options = buildProductOrderOptions(products, combos);
   await ensureCityAreasInitialized(context.db);
   const areaEntries = await context.db.collection("city_areas")
     .find({ isActive: { $ne: false } })
@@ -91,10 +100,9 @@ async function loadQuickOrderCatalog(subHubId: unknown) {
   };
 }
 
-export async function getQuickOrderCatalog(subHubId: unknown) {
-  const catalog = await loadQuickOrderCatalog(subHubId);
+export async function getQuickOrderCatalog() {
+  const catalog = await loadQuickOrderCatalog();
   return {
-    subHubId: String(catalog.context.subHub._id),
     products: catalog.options.map((option: any) => ({
       optionKey: String(option.optionKey),
       name: String(option.name),
@@ -310,9 +318,9 @@ async function ensureQuickOrderInventory(db: any, order: any) {
   return refreshed;
 }
 
-export async function createQuickOrderCheckout(subHubId: unknown, body: any) {
+export async function createQuickOrderCheckout(body: any) {
   const customer = normalizeCustomer(body?.customer);
-  const catalog = await loadQuickOrderCatalog(subHubId);
+  const catalog = await loadQuickOrderCatalog();
   const selectedArea = catalog.areas.find(
     (area: any) => area.name.toLocaleLowerCase("en-IN") === customer.cityArea.toLocaleLowerCase("en-IN"),
   );

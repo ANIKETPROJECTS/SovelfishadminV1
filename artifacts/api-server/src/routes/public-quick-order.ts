@@ -53,19 +53,19 @@ function sendQuickOrderError(res: Response, error: unknown) {
   res.status(500).json({ error: "InternalError", message: "Quick Order is temporarily unavailable." });
 }
 
-router.get("/:subHubId/catalog", async (req, res) => {
+router.get("/catalog", async (_req, res) => {
   try {
     res.setHeader("Cache-Control", "no-store");
-    res.json(await getQuickOrderCatalog(req.params.subHubId));
+    res.json(await getQuickOrderCatalog());
   } catch (error) {
     sendQuickOrderError(res, error);
   }
 });
 
-router.post("/:subHubId/checkouts", rateLimit(CHECKOUTS_PER_WINDOW), async (req, res) => {
+router.post("/checkouts", rateLimit(CHECKOUTS_PER_WINDOW), async (req, res) => {
   try {
     res.setHeader("Cache-Control", "no-store");
-    res.status(201).json(await createQuickOrderCheckout(req.params.subHubId, req.body));
+    res.status(201).json(await createQuickOrderCheckout(req.body));
   } catch (error) {
     sendQuickOrderError(res, error);
   }
