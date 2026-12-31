@@ -145,3 +145,17 @@ mtime_ms = 1796830995137
 storage_uri = "gcs://replit-rams-assets-sisko/rams/assets/repl:9206d6a1-2156-498e-a766-e1cb594d813b/e27abfda-0191-436d-adf4-f45329fb67ee/9165e9cf-c856-4d68-9b9a-8f89097eecaa"
 storage_version_token = "1796831075444947"
 content_type = "text/markdown"
+
+[[outputs]]
+id = "cPZv6JwCcqejShBKtyKiz"
+uri = "file://generated-artifacts/customer-phone-numbers.csv"
+type = "table"
+title = "Customer phone numbers"
+description = "CSV export containing 130 unique customer phone numbers and no other customer details."
+logical_id = "e9708a64-ba47-4d4c-995e-c4adfd869d6d"
+content_hash = "sha256:58874cc4b40fbd05982f62c1c9ed350035e90f53341c64ede511e00c47fb6fcd"
+size = 1834
+mtime_ms = 1798692623300
+storage_uri = "gcs://replit-rams-assets-pike/rams/assets/repl:b127f11e-98e8-47f6-92f4-b10694eab256/e9708a64-ba47-4d4c-995e-c4adfd869d6d/2f512e2f-b52b-4966-8622-2699487541dd"
+storage_version_token = "1798692647648983"
+content_type = "text/csv"
