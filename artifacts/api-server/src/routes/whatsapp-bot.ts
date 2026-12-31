@@ -16,6 +16,7 @@ import { verifyMetaWebhookSignature } from "../services/whatsapp-bot-core.mjs";
 import { logger, whatsappWelcomeLogger } from "../lib/logger.js";
 import { requireAuth, requireMasterAdmin } from "../middlewares/auth.js";
 import { verifyRazorpayWebhookSignature } from "../services/whatsapp-razorpay-payment.mjs";
+import { handleQuickOrderPaymentCapturedWebhook } from "../services/quick-order-checkout.js";
 
 type WebhookRequest = Request & { rawBody?: Buffer };
 
@@ -143,6 +144,11 @@ router.post("/razorpay-webhook", async (req: WebhookRequest, res) => {
     return;
   }
   try {
+    if (String(req.body?.event ?? "") === "payment.captured") {
+      const result = await handleQuickOrderPaymentCapturedWebhook(req.body);
+      res.status(200).json({ received: true, status: result.state });
+      return;
+    }
     const result = await handleWhatsAppRazorpayPaymentLinkPaid(req.body);
     res.status(200).json({ received: true, status: result.state });
   } catch (error) {
