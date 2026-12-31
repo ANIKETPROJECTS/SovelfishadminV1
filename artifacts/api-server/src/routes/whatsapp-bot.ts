@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Router, type Request } from "express";
 import {
   enqueueMetaWebhookPayload,
@@ -20,6 +21,10 @@ type WebhookRequest = Request & { rawBody?: Buffer };
 
 const router = Router();
 
+function hashWhatsAppMessageId(messageId: string) {
+  return createHash("sha256").update(messageId).digest("hex").slice(0, 16);
+}
+
 function logWhatsAppDeliveryStatuses(payload: any) {
   const entries = Array.isArray(payload?.entry) ? payload.entry : [];
   for (const entry of entries) {
@@ -38,7 +43,7 @@ function logWhatsAppDeliveryStatuses(payload: any) {
           : [];
         whatsappWelcomeLogger.info(
           {
-            messageId,
+            messageRef: hashWhatsAppMessageId(messageId),
             deliveryStatus,
             providerTimestamp: String(status?.timestamp ?? "").slice(0, 40),
             errorCodes,

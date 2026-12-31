@@ -1,4 +1,9 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+
+function messageReference(messageId) {
+  if (!messageId) return undefined;
+  return createHash("sha256").update(String(messageId)).digest("hex").slice(0, 16);
+}
 
 export const WHATSAPP_WELCOME_HEADING = "Welcome to Fresh Stock Xchange.";
 export const WHATSAPP_ORDER_WEBSITE_URL = "https://freshstockxchange.com/";
@@ -100,7 +105,7 @@ export async function deliverWhatsAppWelcome({
         chunkIndex: index + 1,
         accepted: Boolean(result?.ok),
         durationMs: Date.now() - startedAt,
-        messageId: result?.messageId,
+        messageRef: messageReference(result?.messageId),
       });
     } catch (error) {
       inventoryFinishedAt = Date.now();
@@ -128,7 +133,7 @@ export async function deliverWhatsAppWelcome({
         logInfo(label, "send finished", {
           accepted: true,
           durationMs: Date.now() - startedAt,
-          messageId: result.messageId,
+          messageRef: messageReference(result.messageId),
         });
         return { ok: true, error: "", uncertain: false };
       }
