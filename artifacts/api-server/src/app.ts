@@ -31,7 +31,7 @@ app.use(
 app.use(cors());
 app.use(express.json({
   verify(req, _res, buffer) {
-    if ((req as any).url?.startsWith("/api/whatsapp-bot/")) {
+    if ((req as any).url?.startsWith("/api/razorpay/")) {
       (req as typeof req & { rawBody?: Buffer }).rawBody = Buffer.from(buffer);
     }
   },

@@ -32,22 +32,17 @@ The frontend proxies `/api` requests to the API at port 8080 (configured in `vit
 | `CLOUDINARY_API_SECRET` | Optional: Cloudinary image uploads |
 | `QZ_CERTIFICATE` | Optional: QZ Tray print certificate |
 | `QZ_PRIVATE_KEY` | Optional: QZ Tray print signing key |
-| `META_WHATSAPP_ACCESS_TOKEN` | Server-only token for Meta WhatsApp payment templates |
-| `META_WHATSAPP_PHONE_NUMBER_ID` | Meta WhatsApp Cloud API sender ID |
-| `META_WHATSAPP_FLOW_PRIVATE_KEY` | Server-only RSA private key for encrypted WhatsApp Flow data exchange |
+| `META_WHATSAPP_ACCESS_TOKEN` | Server-only token for WhatsApp order/payment notifications and Live Chat media |
+| `META_WHATSAPP_PHONE_NUMBER_ID` | WhatsApp Cloud API sender used by notifications and Live Chat |
 | `AIRAVATA_API_BASE_URL` | AtWassup service base URL used by the server |
 | `AIRAVATA_API_KEY` | Server-only AtWassup API key; never expose it to the browser |
-| `WHATSAPP_APP_SECRET` | Verifies Meta webhook signatures |
-| `WHATSAPP_WEBHOOK_VERIFY_TOKEN` | Verifies Meta webhook setup handshakes |
 | `RAZORPAY_KEY_ID` | Server-side Razorpay API key ID |
 | `RAZORPAY_KEY_SECRET` | Server-only Razorpay API key secret |
 | `RAZORPAY_WEBHOOK_SECRET` | Server-only signing secret for Razorpay webhook verification |
 
-`META_WHATSAPP_ORDER_FLOW_ID`, `META_WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_BOT_MODE`, and `FRESHSTOCK_SUPPORT_PHONE_NUMBER` are non-secret configuration values. WhatsApp orders use Razorpay Payment Links; create the Admin order only after a verified `payment_link.paid` webhook. Keep `PAID` replies as a recovery check. The WhatsApp webhook endpoint is `/api/whatsapp-bot/razorpay-webhook`; configure it for `payment_link.paid`. `WHATSAPP_BOT_MODE` defaults to `test` and blocks live Razorpay keys for checkout until the mode is explicitly changed after verification.
+The automated WhatsApp chatbot, inbound webhook, and WhatsApp Flow have been removed. Staff Live Chat and the independent order/payment notification templates remain. The notification sender still requires a working Meta WhatsApp Cloud API access token and phone-number ID; deleting or disabling their Meta app can stop those messages.
 
 The public guest Quick Order API is mounted at `/api/public/quick-order`. Its catalog is `GET /catalog`, checkout creation is `POST /checkouts`, and browser payment verification is `POST /verify-payment`. The API resolves the single active configured store internally; do not require a sub-hub ID from the customer-facing page. It uses the existing website product, stock, and area-fee rules, and creates the Admin order only after Razorpay confirms capture. Keep the existing instant-delivery rule: the API calculates today's delivery date or the next day after the 5 PM IST cutoff; it does not offer time slots. Configure `/api/razorpay/webhook` for Razorpay's `payment.captured` event, using the configured `RAZORPAY_WEBHOOK_SECRET`, so a closed browser can still complete the order.
-
-The scripted WhatsApp order flow uses no AI and has no sender allowlist: any person messaging the connected WhatsApp number can use it. Webhook messages must start processing immediately; handle up to 10 different senders concurrently while preserving message order within each chat. Keep the 2-second sweep as recovery and log queued, processed, delayed, disabled, and phone-number-mismatch events without logging message text or customer phone numbers. WhatsApp Flows open in the Android/iOS app, not WhatsApp Web; when a Flow fails, explain this and provide the website and support fallback. The welcome message lists in-stock items under bold category headings as compact `Name (weight): price` lines, then shows the website CTA and WhatsApp-order reply as two buttons in one Direct Send interactive message. Mixed buttons require top-level `category: "utility"` and the CTA button before the reply button; parse its reply taps from `button.payload`. Do not show “What would you like to do?” or a separate label message above the WhatsApp button. Do not show a visible staff button in the welcome menu. Tapping **Order from WhatsApp** opens a native Flow for a regular order; the bot does not offer preorders or fall back to the old category-by-category chat picker. On the delivery screen, show Central Line, Harbour Line, and Western Line in a railway-line dropdown; selecting one updates a City dropdown on the same screen. Do not add an “Other location” choice, a separate line/city screen, map embed, map pin prompt, or text search. Keep Meta `init-value` properties outside `Form` components. Upload `artifacts/api-server/flows/whatsapp-order-form.json` as a Flow in Meta, set its HTTPS data endpoint to `/api/whatsapp-bot/flow-endpoint`, and configure the matching public key with Meta. Meta webhook URL: `/api/whatsapp-bot/webhook`. WhatsApp checkout creates the shared Admin order only after verified payment; no stock is held before payment. Deduct stock after payment and keep a paid order visible with an inventory-review flag if current stock cannot be deducted. Test with a dedicated test product.
 
 ## Project structure
 ```

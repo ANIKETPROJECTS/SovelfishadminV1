@@ -1,4 +1,3 @@
-export const WHATSAPP_RAZORPAY_LINK_TIMEOUT_MINUTES: 20;
 export function buildRazorpayPaymentLinkPayload(order: any, nowSeconds?: number, timeoutSeconds?: number): {
   amount: number;
   currency: "INR";
@@ -9,9 +8,8 @@ export function buildRazorpayPaymentLinkPayload(order: any, nowSeconds?: number,
   expire_by: number;
   notify: { sms: false; email: false };
   reminder_enable: false;
-  notes: { orderId: string; source: "whatsapp" };
+  notes: { orderId: string; source?: string };
 };
-export function razorpayKeyMatchesBotMode(keyId: unknown, mode: unknown): boolean;
 export function isRazorpayIpAllowlistError(responseBody: unknown): boolean;
 export function getRazorpayPaymentLinkResult(paymentLink: unknown): {
   state: "COMPLETED" | "FAILED" | "PENDING";

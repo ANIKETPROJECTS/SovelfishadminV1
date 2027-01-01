@@ -3,7 +3,7 @@
 - [Storefront payment lifecycle differs by source](storefront-order-payment-status.md) — Preserve FTN's legacy paid-on-arrival behavior and keep FTW pending/completed/failed states separate.
 - [Read-only sub-resources in edit forms](product-edit-batch-expiry-bug.md) — never round-trip a read-only nested resource (e.g. batches) back to its own update endpoint from a parent edit form.
 - [WhatsApp template param newlines unreliable](whatsapp-template-param-newlines.md) — `\n` in a template variable can get collapsed (e.g. to " | "); number list entries instead of relying on line breaks.
-- [WhatsApp payment template scope](whatsapp-payment-template-scope.md) — wire only the two payment templates until the user asks to add the other order notifications.
+- [WhatsApp payment template scope](whatsapp-payment-template-scope.md) — keep the six approved order/payment templates; exclude unrelated marketing or authentication templates.
 - [Wallet deduction per order-type payment path](wallet-deduction-per-order-type.md) — per-order-type payment overrides must derive from wallet-aware `paymentEntries`, not rebuild from `mainPaymentMode` alone.
 - [Two delivery-charge fields on orders](order-delivery-charge-fields.md) — admin orders use `deliveryCharge`, storefront/FTW orders use `slotCharge`; UI must check both, not just one.
 - [Admark media transfer contract](admark-media-sending.md) — use separate APIs for outbound attachments and inbound media-ID downloads; keep the Admark API key server-side.
@@ -22,8 +22,6 @@
 - [Secrets in process configuration](secrets-in-process-config.md) — after managing a Replit secret, check tracked process configs for plaintext copies and pass values through the environment.
 - [Admark template variables in chats](admark-chat-template-rendering.md) — Admark messages can carry `variables.bodyN`; resolve them against raw template text and avoid displaying unresolved tokens.
 - [AtWassup Live Chat](atwassup-live-chat.md) — keep FSX’s native inbox and confirm authorized AtWassup conversation access; do not embed the provider login.
-- [WhatsApp Razorpay orders](whatsapp-razorpay-orders.md) — create orders only after verified payment; set link expiry above Razorpay’s 15-minute minimum without changing storefront timeout.
-- [WhatsApp bot off behavior](whatsapp-bot-off-behavior.md) — when the shared admin switch is off, suppress every automated customer reply, including Flow data exchanges and payment notices.
 - [WhatsApp message throughput](whatsapp-message-throughput.md) — keep different chats concurrent while preserving each sender’s message order so slow welcomes cannot block everyone.
 - [WhatsApp delivery receipts](whatsapp-delivery-receipts.md) — correlate hashed message IDs with provider statuses before diagnosing delays; raw IDs may expose recipient data.
 - [WhatsApp direct Flow ordering](whatsapp-category-first-ordering.md) — keep order location selection to one area dropdown and use the required two-button welcome payload.

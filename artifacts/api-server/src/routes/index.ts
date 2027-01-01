@@ -29,7 +29,6 @@ import locationSearchRouter from "./location-search";
 import orderVoiceNotesRouter from "./order-voice-notes";
 import { porterJobsAdminRouter, porterJobsWorkerRouter } from "./porter-jobs";
 import purchaseHistoryRouter from "./purchase-history";
-import whatsappBotRouter from "./whatsapp-bot";
 
 const router: IRouter = Router();
 
@@ -61,7 +60,6 @@ router.use("/upi-variants", upiVariantsRouter);
 router.use("/payment-types", paymentTypesRouter);
 router.use("/fish-calculator", fishCalculatorRouter);
 router.use("/live-chat", liveChatRouter);
-router.use("/whatsapp-bot", whatsappBotRouter);
 router.use(razorpayPaymentsRouter);
 router.use("/location-search", locationSearchRouter);
 router.use("/order-voice-notes", orderVoiceNotesRouter);

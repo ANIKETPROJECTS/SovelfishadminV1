@@ -1,10 +1,9 @@
-export const WHATSAPP_RAZORPAY_LINK_TIMEOUT_MINUTES = 20;
 const RAZORPAY_MIN_PAYMENT_LINK_TIMEOUT_SECONDS = 15 * 60;
 
 export function buildRazorpayPaymentLinkPayload(
   order,
   nowSeconds = Math.floor(Date.now() / 1000),
-  timeoutSeconds = WHATSAPP_RAZORPAY_LINK_TIMEOUT_MINUTES * 60,
+  timeoutSeconds = 20 * 60,
 ) {
   const orderId = String(order?.orderId ?? "").trim() || String(order?._id ?? "");
   const amountRupees = Number(order?.dueAmount ?? order?.total ?? 0);
@@ -38,14 +37,11 @@ export function buildRazorpayPaymentLinkPayload(
     expire_by: configuredExpiry,
     notify: { sms: false, email: false },
     reminder_enable: false,
-    notes: { orderId, source: "whatsapp" },
+    notes: {
+      orderId,
+      ...(String(order?.source ?? "").trim() ? { source: String(order.source).trim() } : {}),
+    },
   };
-}
-
-export function razorpayKeyMatchesBotMode(keyId, mode) {
-  const isLiveKey = String(keyId ?? "").startsWith("rzp_live_");
-  const normalizedMode = String(mode ?? "").trim().toLowerCase();
-  return normalizedMode === "live" ? isLiveKey : normalizedMode === "test" && !isLiveKey;
 }
 
 export function isRazorpayIpAllowlistError(responseBody) {

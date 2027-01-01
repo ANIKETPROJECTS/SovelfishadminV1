@@ -4,10 +4,9 @@ import {
   buildRazorpayPaymentLinkPayload,
   getRazorpayPaymentLinkResult,
   isRazorpayIpAllowlistError,
-  razorpayKeyMatchesBotMode,
 } from "../src/services/razorpay-payment-core.mjs";
 
-test("WhatsApp Razorpay links contain the correct amount, order reference, and expiry", () => {
+test("Razorpay links contain the correct amount, order reference, and expiry", () => {
   const payload = buildRazorpayPaymentLinkPayload({
     orderId: "#FTW20261230WA12345678",
     total: 250,
@@ -21,10 +20,10 @@ test("WhatsApp Razorpay links contain the correct amount, order reference, and e
   assert.equal(payload.accept_partial, false);
   assert.equal(payload.expire_by, 1_800_001_200);
   assert.equal(payload.customer.contact, "+919876543210");
-  assert.deepEqual(payload.notes, { orderId: "#FTW20261230WA12345678", source: "whatsapp" });
+  assert.deepEqual(payload.notes, { orderId: "#FTW20261230WA12345678" });
 });
 
-test("WhatsApp payment links default to a 20-minute expiry", () => {
+test("Razorpay payment links default to a safe 20-minute expiry", () => {
   const nowSeconds = 1_800_000_000;
   const payload = buildRazorpayPaymentLinkPayload({
     orderId: "#FTW20261231WA12345678",
@@ -50,13 +49,6 @@ test("Razorpay payment links reject an expiry shorter than 15 minutes", () => {
     total: 1,
     paymentExpiresAt: new Date((nowSeconds + 14 * 60) * 1000),
   }, nowSeconds), /at least 15 minutes in the future/);
-});
-
-test("WhatsApp payment mode prevents using live Razorpay keys in test mode", () => {
-  assert.equal(razorpayKeyMatchesBotMode("rzp_test_example", "test"), true);
-  assert.equal(razorpayKeyMatchesBotMode("rzp_live_example", "test"), false);
-  assert.equal(razorpayKeyMatchesBotMode("rzp_live_example", "live"), true);
-  assert.equal(razorpayKeyMatchesBotMode("rzp_test_example", "live"), false);
 });
 
 test("Razorpay access-denied response is recognized as an IP allowlist block", () => {

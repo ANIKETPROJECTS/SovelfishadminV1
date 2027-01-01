@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Search, RefreshCw, Send, MessageSquare, Check, CheckCheck,
-  Clock, X, ChevronLeft, Phone, AlertCircle, Power,
+  Clock, X, ChevronLeft, Phone, AlertCircle,
   Image, Video, FileText, Music2, Smile,
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
@@ -458,38 +458,6 @@ export default function LiveChatPage() {
   const messageInputRef = useRef<HTMLTextAreaElement>(null);
   const initialScrollNumberRef = useRef<string | null>(null);
 
-  const botStatusQuery = useQuery<{ enabled: boolean }>({
-    queryKey: ["whatsapp-order-bot-status"],
-    queryFn: () => apiFetch("/api/whatsapp-bot/bot-status"),
-    refetchInterval: 15_000,
-  });
-  const botStatusMutation = useMutation({
-    mutationFn: (enabled: boolean) => apiFetch("/api/whatsapp-bot/bot-status", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ enabled }),
-    }),
-    onSuccess: (data: { enabled: boolean }) => {
-      queryClient.setQueryData(["whatsapp-order-bot-status"], data);
-      toast({ title: data.enabled ? "Order bot turned on" : "Order bot turned off" });
-    },
-    onError: (error: Error) => toast({
-      title: "Could not change bot status",
-      description: error.message,
-      variant: "destructive",
-    }),
-  });
-  const botStatusLabel = botStatusQuery.isLoading
-    ? "Bot…"
-    : botStatusQuery.isError || typeof botStatusQuery.data?.enabled !== "boolean"
-      ? "Bot unavailable"
-      : `Bot ${botStatusQuery.data.enabled ? "On" : "Off"}`;
-  const botStatusTitle = botStatusQuery.data
-    ? botStatusQuery.data.enabled
-      ? "Turn off the WhatsApp order bot"
-      : "Turn on the WhatsApp order bot"
-    : "Could not load the WhatsApp order bot status";
-
   // ── Templates (fetch once for body text lookup) ───────────────────────────
   const { data: templatesList = [], isLoading: loadingTemplates } = useQuery<{
     name: string;
@@ -700,22 +668,6 @@ export default function LiveChatPage() {
               </div>
             </div>
             <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => botStatusMutation.mutate(!botStatusQuery.data?.enabled)}
-                disabled={botStatusQuery.isLoading || botStatusQuery.isError || !botStatusQuery.data || botStatusMutation.isPending}
-                aria-pressed={botStatusQuery.data?.enabled ?? false}
-                title={botStatusTitle}
-                className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                  botStatusQuery.data?.enabled
-                    ? "bg-green-50 text-green-700 hover:bg-green-100"
-                    : "bg-gray-100 text-gray-600 hover:bg-gray-200"
-                }`}
-                data-testid="whatsapp-order-bot-toggle"
-              >
-                <Power className="h-3 w-3" />
-                {botStatusLabel}
-              </button>
               <button onClick={() => refetchContacts()} disabled={fetchingContacts}
                 className="p-1.5 rounded-full hover:bg-gray-100" title="Refresh">
                 <RefreshCw className={`w-3.5 h-3.5 text-gray-500 ${fetchingContacts ? "animate-spin" : ""}`} />

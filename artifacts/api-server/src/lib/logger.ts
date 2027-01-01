@@ -31,12 +31,6 @@ export const razorpayLogger = pino({
   base: { component: "Razorpay" },
 });
 
-export const whatsappWelcomeLogger = pino({
-  ...sharedOptions,
-  level: process.env.WHATSAPP_WELCOME_LOG_LEVEL ?? "info",
-  base: { component: "WhatsAppWelcome" },
-});
-
 // Keep Porter diagnostics available independently of the general API logger.
 export const porterLogger = pino({
   ...sharedOptions,

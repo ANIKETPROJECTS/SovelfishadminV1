@@ -49,9 +49,6 @@ export default function PorterSetup() {
   const [savingFolder, setSavingFolder] = useState(false);
   const [savingToolsFolder, setSavingToolsFolder] = useState(false);
   const [savingAutoBooking, setSavingAutoBooking] = useState(false);
-  const [botEnabled, setBotEnabled] = useState<boolean | null>(null);
-  const [savingBotStatus, setSavingBotStatus] = useState(false);
-  const [botStatusError, setBotStatusError] = useState("");
   const [disconnecting, setDisconnecting] = useState(false);
   const [resumingQueue, setResumingQueue] = useState(false);
   const [cancellingConnection, setCancellingConnection] = useState(false);
@@ -87,41 +84,6 @@ export default function PorterSetup() {
       window.clearInterval(interval);
     };
   }, []);
-
-  useEffect(() => {
-    let active = true;
-    const refreshBotStatus = async () => {
-      try {
-        const result = await apiFetch("/api/whatsapp-bot/bot-status") as { enabled?: unknown };
-        if (active) setBotEnabled(typeof result.enabled === "boolean" ? result.enabled : null);
-      } catch {
-        if (active) setBotEnabled(null);
-      }
-    };
-
-    void refreshBotStatus();
-    const interval = window.setInterval(() => void refreshBotStatus(), 15_000);
-    return () => {
-      active = false;
-      window.clearInterval(interval);
-    };
-  }, []);
-
-  const setWhatsAppBotEnabled = async (enabled: boolean) => {
-    setBotStatusError("");
-    setSavingBotStatus(true);
-    try {
-      const result = await apiFetch("/api/whatsapp-bot/bot-status", {
-        method: "PUT",
-        body: JSON.stringify({ enabled }),
-      }) as { enabled: boolean };
-      setBotEnabled(result.enabled);
-    } catch (err) {
-      setBotStatusError(err instanceof Error ? err.message : "Could not update the WhatsApp bot.");
-    } finally {
-      setSavingBotStatus(false);
-    }
-  };
 
   const connectMobile = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -393,38 +355,6 @@ export default function PorterSetup() {
               aria-label="Start Porter workflow automatically after accepting an order"
             />
           </div>
-        </CardContent>
-      </Card>
-
-      <Card className="border-slate-200 shadow-sm">
-        <CardHeader>
-          <CardTitle className="text-lg text-[#162B4D]">WhatsApp chat bot</CardTitle>
-          <CardDescription>
-            Turn off automated customer replies while staff handle chats. Staff can still reply from Live Chat.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-2">
-          <div className="flex items-center justify-between gap-4">
-            <div className="space-y-1">
-              <Label htmlFor="whatsapp-chat-bot">Allow the bot to reply to customers</Label>
-              <p className="text-xs text-slate-500">
-                When off, new customer messages are ignored and the bot will not send automated replies.
-              </p>
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
-              <span className="text-sm text-slate-600">
-                {botEnabled === null ? "Unavailable" : savingBotStatus ? "Saving…" : botEnabled ? "On" : "Off"}
-              </span>
-              <Switch
-                id="whatsapp-chat-bot"
-                checked={botEnabled === true}
-                disabled={botEnabled === null || savingBotStatus}
-                onCheckedChange={(enabled) => void setWhatsAppBotEnabled(enabled)}
-                aria-label="Allow the WhatsApp bot to reply to customers"
-              />
-            </div>
-          </div>
-          {botStatusError && <p role="alert" className="text-sm text-red-600">{botStatusError}</p>}
         </CardContent>
       </Card>
 
