@@ -2,10 +2,10 @@ import {
   buildOrderTemplateVariables,
 } from "./meta-whatsapp-template.mjs";
 import {
-  sendMetaWhatsAppTemplate,
-  type MetaWhatsAppLogger,
-  type MetaWhatsAppSendResult,
-} from "./meta-whatsapp-sender.js";
+  sendWhatsAppTemplate,
+  type WhatsAppLogger,
+  type WhatsAppSendResult,
+} from "./whatsapp-template-sender.js";
 
 type OrderTemplateName =
   | "order_confirmed"
@@ -15,7 +15,7 @@ type OrderTemplateName =
 
 const DEDUP_TTL_MS = 30_000;
 const recentlySent = new Map<string, number>();
-const inFlight = new Map<string, Promise<MetaWhatsAppSendResult>>();
+const inFlight = new Map<string, Promise<WhatsAppSendResult>>();
 
 function formatAmount(value: unknown): string {
   const amount = Number(value);
@@ -60,7 +60,7 @@ export function buildMetaOrderTemplateVariables(
 async function sendOrderTemplate(
   templateName: OrderTemplateName,
   order: any,
-  log?: MetaWhatsAppLogger,
+  log?: WhatsAppLogger,
 ): Promise<void> {
   const identity = String(order?._id ?? order?.orderId ?? "unknown");
   const dedupKey = `${identity}:${templateName}`;
@@ -74,7 +74,7 @@ async function sendOrderTemplate(
     return;
   }
 
-  const sendPromise = sendMetaWhatsAppTemplate(
+  const sendPromise = sendWhatsAppTemplate(
     templateName,
     order,
     buildMetaOrderTemplateVariables(templateName, order),
@@ -96,14 +96,14 @@ async function sendOrderTemplate(
   }
 }
 
-export const sendOrderConfirmed = (order: any, log?: MetaWhatsAppLogger) =>
+export const sendOrderConfirmed = (order: any, log?: WhatsAppLogger) =>
   sendOrderTemplate("order_confirmed", order, log);
 
-export const sendOutForDelivery = (order: any, log?: MetaWhatsAppLogger) =>
+export const sendOutForDelivery = (order: any, log?: WhatsAppLogger) =>
   sendOrderTemplate("order_out_for_delivery", order, log);
 
-export const sendOrderDelivered = (order: any, log?: MetaWhatsAppLogger) =>
+export const sendOrderDelivered = (order: any, log?: WhatsAppLogger) =>
   sendOrderTemplate("order_delivered", order, log);
 
-export const sendOrderCancelled = (order: any, log?: MetaWhatsAppLogger) =>
+export const sendOrderCancelled = (order: any, log?: WhatsAppLogger) =>
   sendOrderTemplate("order_cancelled", order, log);

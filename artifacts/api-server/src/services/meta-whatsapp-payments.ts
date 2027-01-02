@@ -2,13 +2,13 @@ import {
   buildPaymentTemplateVariables,
 } from "./meta-whatsapp-template.mjs";
 import {
-  sendMetaWhatsAppTemplate,
-  type MetaWhatsAppLogger,
-  type MetaWhatsAppSendResult,
-} from "./meta-whatsapp-sender.js";
+  sendWhatsAppTemplate,
+  type WhatsAppLogger,
+  type WhatsAppSendResult,
+} from "./whatsapp-template-sender.js";
 
 export type MetaPaymentTemplateName = "payment_successful" | "payment_failed_retry";
-export type MetaPaymentSendResult = MetaWhatsAppSendResult;
+export type MetaPaymentSendResult = WhatsAppSendResult;
 
 function formatAmount(value: unknown): string {
   const amount = Number(value);
@@ -45,9 +45,9 @@ export function buildMetaPaymentVariables(
 export function sendMetaPaymentTemplate(
   templateName: MetaPaymentTemplateName,
   order: any,
-  log?: MetaWhatsAppLogger,
+  log?: WhatsAppLogger,
 ): Promise<MetaPaymentSendResult> {
-  return sendMetaWhatsAppTemplate(
+  return sendWhatsAppTemplate(
     templateName,
     order,
     buildMetaPaymentVariables(templateName, order),
@@ -55,8 +55,8 @@ export function sendMetaPaymentTemplate(
   );
 }
 
-export const sendPaymentSuccessful = (order: any, log?: MetaWhatsAppLogger) =>
+export const sendPaymentSuccessful = (order: any, log?: WhatsAppLogger) =>
   sendMetaPaymentTemplate("payment_successful", order, log);
 
-export const sendPaymentFailedRetry = (order: any, log?: MetaWhatsAppLogger) =>
+export const sendPaymentFailedRetry = (order: any, log?: WhatsAppLogger) =>
   sendMetaPaymentTemplate("payment_failed_retry", order, log);

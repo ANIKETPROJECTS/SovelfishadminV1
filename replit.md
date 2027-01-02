@@ -32,15 +32,15 @@ The frontend proxies `/api` requests to the API at port 8080 (configured in `vit
 | `CLOUDINARY_API_SECRET` | Optional: Cloudinary image uploads |
 | `QZ_CERTIFICATE` | Optional: QZ Tray print certificate |
 | `QZ_PRIVATE_KEY` | Optional: QZ Tray print signing key |
-| `META_WHATSAPP_ACCESS_TOKEN` | Server-only token for WhatsApp order/payment notifications and Live Chat media |
-| `META_WHATSAPP_PHONE_NUMBER_ID` | WhatsApp Cloud API sender used by notifications and Live Chat |
+| `META_WHATSAPP_ACCESS_TOKEN` | Server-only token for retrieving inbound Live Chat media from Meta |
+| `META_WHATSAPP_PHONE_NUMBER_ID` | WhatsApp number ID shared by AtWassup Live Chat and order/payment notifications |
 | `AIRAVATA_API_BASE_URL` | AtWassup service base URL used by the server |
 | `AIRAVATA_API_KEY` | Server-only AtWassup API key; never expose it to the browser |
 | `RAZORPAY_KEY_ID` | Server-side Razorpay API key ID |
 | `RAZORPAY_KEY_SECRET` | Server-only Razorpay API key secret |
 | `RAZORPAY_WEBHOOK_SECRET` | Server-only signing secret for Razorpay webhook verification |
 
-The automated WhatsApp chatbot, inbound webhook, and WhatsApp Flow have been removed. Staff Live Chat and the independent order/payment notification templates remain. The notification sender still requires a working Meta WhatsApp Cloud API access token and phone-number ID; deleting or disabling their Meta app can stop those messages.
+The automated WhatsApp chatbot, inbound webhook, and WhatsApp Flow have been removed. Staff Live Chat and independent order/payment notification templates remain. Both staff replies and order/payment templates send through AtWassup so outbound messages appear in its conversation history used by Live Chat. Meta's access token remains server-side for inbound media retrieval only.
 
 The public guest Quick Order API is mounted at `/api/public/quick-order`. Its catalog is `GET /catalog`, checkout creation is `POST /checkouts`, and browser payment verification is `POST /verify-payment`. The API resolves the single active configured store internally; do not require a sub-hub ID from the customer-facing page. It uses the existing website product, stock, and area-fee rules, and creates the Admin order only after Razorpay confirms capture. Keep the existing instant-delivery rule: the API calculates today's delivery date or the next day after the 5 PM IST cutoff; it does not offer time slots. Configure `/api/razorpay/webhook` for Razorpay's `payment.captured` event, using the configured `RAZORPAY_WEBHOOK_SECRET`, so a closed browser can still complete the order.
 
